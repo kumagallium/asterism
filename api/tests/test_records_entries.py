@@ -643,7 +643,7 @@ def test_relation_catalog_add_update_retire_delete_write_records(tmp_path: Path)
 
 
 def test_confirm_from_the_answer_band_marks_unnamed_pairs(tmp_path: Path) -> None:
-    """答えの帯: 名前を出していなかった組は decided・unnamed。印も欄も無いなら no-fingerprint のまま。"""
+    """答えの帯: 名前を出していなかった組は decided・unnamed。"""
     _env, client = _ready(tmp_path)
     with client:
         row = _live(client)
