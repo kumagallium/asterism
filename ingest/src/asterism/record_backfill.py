@@ -915,13 +915,13 @@ def _replay(ctx: _Ctx, row: LineRow, turn: _Turn, decided: Callable[..., _Decisi
         return _Decision("unknown", R_UNMAPPED)
     key = mapped[0]
     names = _rel_names(row.relation)
-    tail = _tail(other).lower()
+    tail = re.split(r"[#/:]", other)[-1].lower()
     for t, op in ctx.chat.relation_ops(turn.sid):
         ends = (str(op.get("from") or ""), str(op.get("to") or ""))
         if key not in ends or str(op.get("rel") or "") not in names:
             continue
         far = ends[1] if ends[0] == key else ends[0]
-        if far.rsplit(":", 1)[-1].lower() == tail:
+        if re.split(r"[#/:]", far)[-1].lower() == tail:
             d = decided()
             if t.batch != turn.batch:
                 d.detail = DETAIL_SWEPT
