@@ -651,3 +651,65 @@ def test_confirm_from_the_answer_band_marks_unnamed_pairs(tmp_path: Path) -> Non
         assert client.post(f"{_URL}/review", json=body).status_code == 200
         (got,) = _records(client, entry="knowledge")
         assert got["kind"] == records.KIND_DECIDED_BY_PERSON and got["basis"] == "unnamed"
+
+
+def test_every_declaring_entry_has_a_sweep_rule(tmp_path: Path) -> None:
+    """確かめを宣言する入口の全部に、片づけの決まりが登録されている（決まりの無い入口の
+    ``pending`` が残らない）。"""
+    from tests.test_upper_questions import _app
+
+    app, _ = _app(tmp_path)
+    with TestClient(app, headers=_AUTH):
+        registered = set(app.state.record_sweepers)
+        assert registered >= records.DECLARING_ENTRIES, records.DECLARING_ENTRIES - registered
+        assert registered <= set(records.ENTRIES)
+
+
+def test_store_state_sweep_settles_what_matches_and_aborts_what_does_not(
+    tmp_path: Path,
+) -> None:
+    """表・つながり・用語の片づけ: 公開のあと③だけ落ちた物は閉じ、②が起きなかった物は消す。"""
+    import asyncio
+
+    from tests.test_upper_questions import _app, _dataset, _stage
+
+    dsid = _dataset(tmp_path)
+    app, store = _app(tmp_path)
+    _stage(tmp_path, store, dsid)
+    real = record_store.settle
+
+    async def boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("write failed")
+
+    with TestClient(app, headers=_AUTH) as client:
+        record_store.settle = boom  # type: ignore[assignment]
+        try:
+            assert client.post(f"/api/datasets/{dsid}/promote").status_code == 200
+        finally:
+            record_store.settle = real  # type: ignore[assignment]
+        assert [r["state"] for r in _records(client, entry="table")] == ["pending"]
+        c = app.state.client
+        out = asyncio.run(record_store.sweep_pending(c, app.state.record_sweepers))
+        assert out["settled"] == 1
+        assert asyncio.run(record_store.sweep_pending(c, app.state.record_sweepers))["pending"] == 0
+        # 公開が起きなかった（版がストアに無い）書きかけは消す
+        from asterism import record_ticket as rt
+
+        async def go() -> None:
+            async with record_store.person_ticket(c, records.ENTRY_TABLE) as t:
+                t.declare(
+                    rt.Declaration(
+                        verb=records.VERB_CONFIRM,
+                        fact=rt.design_fact("nope", "https://example.org/v1"),
+                        at="2026-12-01T00:00:00+00:00",
+                        says="design",
+                        kind=records.KIND_DECIDED_BY_PERSON,
+                        basis=records.BASIS_NO_FINGERPRINT,
+                    )
+                )
+                await record_store.begin(c, t)
+                t.leave_pending = True
+
+        asyncio.run(go())
+        out = asyncio.run(record_store.sweep_pending(c, app.state.record_sweepers))
+        assert out["aborted"] == 1

@@ -6393,6 +6393,18 @@ def build_app(
         """機械の処理の記録の札（合言葉つきの札を運ぶ内部の呼びなら、その札に乗る）。"""
         return record_tickets.machine(request, entry, **kw)
 
+    # 起動時の片づけの決まり（線・用語・版の入口は、ストアが確かめの言葉のとおりかで決める）
+    if not hasattr(app.state, "record_sweepers"):
+        app.state.record_sweepers = {}
+    for _entry in (
+        records_mod.ENTRY_TABLE,
+        records_mod.ENTRY_MANUAL_LINE,
+        records_mod.ENTRY_VOCAB,
+        records_mod.ENTRY_SUGGESTED_LINES,
+        records_mod.ENTRY_CONSULT,
+    ):
+        app.state.record_sweepers.setdefault(_entry, record_store_mod.store_state_sweep)
+
     @app.get("/health")
     async def health() -> JSONResponse:
         client: OxigraphClient = app.state.client

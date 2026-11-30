@@ -1373,6 +1373,33 @@ async def sweep_pending(
     return result
 
 
+_EXPECT_PRESENT: Final[frozenset[str]] = frozenset({rec.VERB_CONFIRM, rec.VERB_REINSTATE})
+_EXPECT_ABSENT: Final[frozenset[str]] = frozenset({rec.VERB_UNCONFIRM, rec.VERB_RETRACT})
+
+
+async def store_state_sweep(client: Any, items: list[PendingItem]) -> dict[str, str]:
+    """線・用語・版の入口に共通の片づけの決まり（契約 §3.3「線のそのほかの道・用語」「公開」
+    「取り下げ・戻す・削除」）。ストアが確かめの言葉のとおりなら閉じ・違えば消す。
+    確認・戻す＝その事実がストアにある／取り消し・取り下げ・削除＝無い。"""
+    cache: dict[str, dict[str, rt.FactRef]] = {}
+    out: dict[str, str] = {}
+    for it in items:
+        f = it.fact
+        sk = f.store_kind if f is not None else None
+        if f is None or sk is None or sk == rt.KIND_CATALOG:
+            continue
+        if it.verb in _EXPECT_PRESENT:
+            expect = True
+        elif it.verb in _EXPECT_ABSENT:
+            expect = False
+        else:
+            continue
+        if sk not in cache:
+            cache[sk] = await read_store_facts(client, sk)
+        out[it.id] = SWEEP_SETTLE if (f.id in cache[sk]) == expect else SWEEP_ABORT
+    return out
+
+
 async def _proposals_of(client: Any, conf_iris: list[str]) -> list[str]:
     values = " ".join(f"<{c}>" for c in conf_iris)
     rows = await _rows(

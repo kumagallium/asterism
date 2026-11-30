@@ -155,6 +155,21 @@ ENTRY_STARTUP: Final[str] = "startup"
 ENTRY_SEED: Final[str] = "seed"
 ENTRY_SCRIPT: Final[str] = "script"
 ENTRY_HUB_REBUILD: Final[str] = "hub-rebuild"
+#: 確かめを宣言する入口（①で書く）。起動時の片づけに、この全部の決まりが登録されていなければならない
+#: （決まりの無い入口の ``pending`` が残らない）。入口を足すときはここと片づけの登録を揃える。
+DECLARING_ENTRIES: Final[frozenset[str]] = frozenset(
+    {
+        "knowledge",
+        "chat",
+        "paper",
+        "relation-catalog",
+        "table",
+        "manual-line",
+        "vocab",
+        "suggested-lines",
+        "consult",
+    }
+)
 ENTRIES: Final[frozenset[str]] = frozenset(
     {
         ENTRY_VOCAB,
