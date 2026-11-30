@@ -232,3 +232,25 @@ def test_accumulate_json_lone_object_is_one_more_row(tmp_path: Path) -> None:
     (sdir / "o.json").write_text('[{"a": 1}]')
     _accumulate_source_batch(sdir, "o.json", b'{"a": 2}')
     assert json.loads((sdir / "o.json").read_text()) == [{"a": 1}, {"a": 2}]
+
+
+@pytest.mark.asyncio
+async def test_append_rows_writes_only_a_batch_record(tmp_path: Path, monkeypatch) -> None:
+    """追記は、まとまり（入口・送り手・件数・回の種類）だけを書く。確かめは作らない。"""
+    from asterism import record_store, records
+
+    dataset_id, _ = _promoted_json_dataset(tmp_path)
+    monkeypatch.setattr(substrate, "materialize_to_nt_file", _fake_nt_materializer(triples=2))
+    seen: list[dict] = []
+
+    async def spy(client, **kw):
+        seen.append(kw)
+
+    monkeypatch.setattr(record_store, "try_record_batch", spy)
+    args = {"dataset_id": dataset_id, "file_name": "judgments.json", "rows": [{"id": "c"}]}
+    await _call(tmp_path, args)
+    assert len(seen) == 1
+    got = seen[0]
+    assert got["entry"] == records.ENTRY_OUTSIDE and got["round_kind"] == records.ROUND_APPEND
+    assert got["sender"] == (records.AGENT_UNKNOWN, "unknown") and got["self_reported"] is True
+    assert got["count"] == 2 and got["batch_key"].startswith(f"append:{dataset_id}:")

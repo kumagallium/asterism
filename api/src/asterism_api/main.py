@@ -5369,6 +5369,14 @@ async def _append_watch_loop(
                 rebuilder=crosswalk_rebuilder,
             )
             await asyncio.to_thread(path.unlink)  # consume the transient drop file
+            await record_store_mod.try_record_batch(
+                client,
+                entry=records_mod.ENTRY_WATCH,
+                batch_key=f"append:{dataset_id}:{result.get('append_seq')}",
+                sender=(records_mod.AGENT_MACHINE, "watch"),
+                round_kind=records_mod.ROUND_APPEND,
+                count=result.get("triples_in_batch"),
+            )
             _log_job(
                 cfg,
                 {
@@ -11215,6 +11223,15 @@ def build_app(
                 },
             )
             raise HTTPException(exc.status, exc.detail) from exc
+        # 記録: 人の追記のまとまり（確かめは作らない。行が足された事実だけ）
+        await record_store_mod.try_record_batch(
+            app.state.client,
+            entry=records_mod.ENTRY_TABLE,
+            batch_key=f"append:{dataset_id}:{result.get('append_seq')}",
+            sender=record_tickets.confirmer(cfg.single_user),
+            round_kind=records_mod.ROUND_APPEND,
+            count=result.get("triples_in_batch"),
+        )
         _log_job(
             cfg,
             {

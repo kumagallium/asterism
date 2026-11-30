@@ -1419,6 +1419,17 @@ async def record_batch(
     return bid
 
 
+async def try_record_batch(client: Any, **kw: Any) -> None:
+    """:func:`record_batch` を、失敗しても操作を失敗にしない形で呼ぶ（追記・上げ直し・見張りは、
+    置いた記録も確かめも作らない。まとまりの記録だけが書けなかったときはログに残す）。"""
+    if client is None:
+        return
+    try:
+        await record_batch(client, **kw)
+    except Exception:
+        logger.warning("record batch (%s) could not be written", kw.get("entry"), exc_info=True)
+
+
 #: X3 の入力を読む口（入口の側が渡す）。``(確認済みの組の事実の一覧, 読めない台帳の数)``。
 #: 一覧の各要素は ``{fact: FactRef, at: 確かめた時刻}``（T0 より後の物だけ読む側が選ぶ）。
 LedgerReader = Callable[[str], Awaitable[tuple[list[dict[str, Any]], int]]]

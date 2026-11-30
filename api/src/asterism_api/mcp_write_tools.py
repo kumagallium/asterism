@@ -109,6 +109,16 @@ def register_write_tools(
                     }
                 )
             return fail(exc.status, exc.detail)
+        # 記録: まとまりだけ（送り手は自己申告・確かめは作らない）
+        await record_store.try_record_batch(
+            get_client(),
+            entry=records.ENTRY_OUTSIDE,
+            batch_key=f"append:{dataset_id}:{result.get('append_seq')}",
+            sender=(records.AGENT_UNKNOWN, "unknown"),
+            self_reported=True,
+            round_kind=records.ROUND_APPEND,
+            count=result.get("triples_in_batch"),
+        )
         if log_job:
             log_job(
                 {
@@ -255,6 +265,15 @@ def register_write_tools(
                         ),
                     }
                 body = res.json()
+            await record_store.try_record_batch(
+                app.state.client,
+                entry=records.ENTRY_OUTSIDE,
+                batch_key=f"resync:{dataset_id}:{body.get('live_graph')}",
+                sender=(records.AGENT_UNKNOWN, "unknown"),
+                self_reported=True,
+                round_kind=records.ROUND_RESYNC,
+                count=triples,
+            )
             return {
                 "dataset_id": dataset_id,
                 "version": body.get("live_graph"),

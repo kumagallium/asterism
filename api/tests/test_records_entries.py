@@ -113,7 +113,7 @@ def test_knowledge_confirm_with_the_shown_relation_is_seen_by_person(tmp_path: P
 def test_knowledge_confirm_without_the_field_is_decided_without_a_fingerprint(
     tmp_path: Path,
 ) -> None:
-    env, client = _ready(tmp_path)
+    _env, client = _ready(tmp_path)
     with client:
         row = _live(client)
         assert _review(client, "confirm", [row["key"]]).status_code == 200
@@ -139,7 +139,7 @@ def test_a_changed_relation_is_not_confirmed(tmp_path: Path) -> None:
 
 
 def test_unconfirm_reject_restore_write_the_words(tmp_path: Path) -> None:
-    env, client = _ready(tmp_path)
+    _env, client = _ready(tmp_path)
     with client:
         row = _live(client)
         sh = _shown(row)
@@ -173,7 +173,7 @@ def test_the_first_write_failing_fails_the_confirm_and_leaves_the_ledger(
 def test_a_failure_in_the_middle_removes_the_first_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    env, client = _ready(tmp_path)
+    _env, client = _ready(tmp_path)
     with client:
         row = _live(client)
 
@@ -301,7 +301,7 @@ def _one_row_confirm(tmp_path: Path):
     from tests.test_chat_api import _say
     from tests.test_chat_scope import _approved_session
 
-    client, store = _chat_env(tmp_path)
+    client, _store = _chat_env(tmp_path)
     root = tmp_path / "registry"
     client.__enter__()
     sid, iris = _approved_session(client)
@@ -384,3 +384,41 @@ def test_revert_of_a_confirmed_turn_writes_unconfirm_only_where_a_proposal_exist
         assert un["basis"] == records.BASIS_NO_FINGERPRINT
         rep = _check(client)
         assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+
+
+def test_a_batch_record_is_written_without_a_confirmation(tmp_path: Path) -> None:
+    import asyncio
+
+    store = ox.Store()
+    c = _OxClient(store)
+
+    async def go() -> None:
+        await record_store.try_record_batch(
+            c,
+            entry=records.ENTRY_WATCH,
+            batch_key="append:ds:1",
+            sender=(records.AGENT_MACHINE, "watch"),
+            round_kind=records.ROUND_APPEND,
+            count=7,
+        )
+
+    asyncio.run(go())
+    res = asyncio.run(
+        c.sparql_select(
+            f"SELECT ?k ?c ?e WHERE {{ GRAPH <{records.RECORDS_GRAPH}> {{ ?b a "
+            f"<{records.rec('Batch')}> ; <{records.rec('roundKind')}> ?k ; "
+            f"<{records.rec('count')}> ?c ; <{records.rec('entry')}> ?e }} }}"
+        )
+    )
+    (row,) = res["results"]["bindings"]
+    assert (row["k"]["value"], row["c"]["value"], row["e"]["value"]) == ("append", "7", "watch")
+    assert asyncio.run(record_store.pending_confirmations(c)) == []
+    # 確かめも置いた記録も作らない
+    assert asyncio.run(record_store.list_confirmations(c)) == []
+    assert asyncio.run(record_store.list_placements(c)) == []
+    # 壊れた引数でも操作を失敗にしない（ログだけ）
+    asyncio.run(
+        record_store.try_record_batch(
+            c, entry="x", batch_key="k", sender=("a", "b"), round_kind="bogus", count=1
+        )
+    )
