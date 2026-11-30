@@ -317,16 +317,13 @@
       "pickAll": "Pick one for every column to enable this."
     },
     "trap": {
-      "T1": "Row IDs would overlap (overlapping rows collapse into one record)",
       "T2": "CSV files saved from Excel could end up garbled",
-      "T3": "Some data is still left without a name (ID)",
       "T4": "Not enough search tags (the words used to find this data)",
       "T5": "The design's overview diagram doesn't render",
-      "T6": "The design's worked examples don't match the actual design",
       "T7": "The design's reasoning notes are missing",
-      "T8": "The AI tried to use a column that isn't in your file",
       "T9": "The conversion rules contain operations outside the safety-vetted set",
       "T10": "The example searches attached to the design don't run (they will be replaced automatically)",
+      "missingColumn": "The AI tried to use a column that isn't in your file",
       "mieBroken": "The notes attached to the design are malformed",
       "function": "The conversion settings contain something that can't be used",
       "source": "The design points at a file name different from the one you dropped",

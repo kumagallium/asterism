@@ -844,7 +844,7 @@ export async function cancelJob(jobId: string): Promise<void> {
   if (!res.ok) await throwApiError(res, 'cancel')
 }
 
-/** One trap result from the 8-trap validator. */
+/** One trap result from the trap validator. */
 export interface TrapResult {
   id: string
   name: string
@@ -1268,7 +1268,7 @@ export interface MaterializeHandle {
 }
 
 /**
- * Split a proposal Markdown into the 4 artifacts and run the 8-trap validator.
+ * Split a proposal Markdown into the 4 artifacts and run the trap validator.
  * Synchronous on the server (no LLM); returns artifact contents + trap report.
  *
  * `datasetId` (the redesign path) re-materializes that EXISTING dataset in place

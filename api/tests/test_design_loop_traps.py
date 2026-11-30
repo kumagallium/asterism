@@ -234,10 +234,74 @@ def test_a_legacy_section_8_no_longer_costs_a_round(tmp_path: Path) -> None:
 def test_spec_repairable_trap_keeps_the_surgical_path(tmp_path: Path) -> None:
     """A trap that lives in §9 must NOT knock the round onto the whole-document
     path — that path is the one weak models fail worst. Only traps in other
-    artifacts (T4 in the §7 MIE, T2 in §8) do."""
+    artifacts (T4 in the §7 MIE) or in the machine-owned ``dialects:`` (T2) do."""
     from asterism_api.design_loop import _SPEC_REPAIRABLE_TRAPS
 
-    assert "T1" in _SPEC_REPAIRABLE_TRAPS  # §9 subject.template
     assert "T9" in _SPEC_REPAIRABLE_TRAPS  # §9 function: closed set
-    for elsewhere in ("T2", "T4", "T5", "T6", "T7", "T10"):
+    for elsewhere in ("T2", "T4", "T5", "T7", "T10"):
         assert elsewhere not in _SPEC_REPAIRABLE_TRAPS
+    # 外した検査（ADR trap-checks-tidy）は、どの組にも残さない。
+    for retired in ("T1", "T3", "T6", "T8"):
+        assert retired not in _SPEC_REPAIRABLE_TRAPS
+
+
+# ---- T2 を今の道で走らせる（元データを渡す） ---------------------------------------
+
+_BOM_SPEC_MD = (
+    "## Schema proposal\n\n### 9. Mapping spec\n\n```yaml\n"
+    "version: 1\n"
+    "prefixes:\n"
+    '  ex: "https://example.org/x#"\n'
+    '  exr: "https://example.org/r/"\n'
+    "dialects:\n"
+    "  data.csv:\n"
+    "    encoding: {encoding}\n"
+    "maps:\n"
+    "  - name: row\n"
+    "    source: data.csv\n"
+    "    subject:\n"
+    '      template: "exr:row/{{SID}}"\n'
+    "      classes: [ex:Row]\n"
+    "    properties:\n"
+    "      - predicate: ex:composition\n"
+    "        column: composition\n"
+    "```\n"
+) + _CLEAN_MIE
+
+_BOM_CSV = b"\xef\xbb\xbfSID,composition\n1,Bi2Te3\n2,PbTe\n"
+
+
+def _trap_ids(issues) -> set[str]:
+    return {i.subject for i in issues if i.category == "trap"}
+
+
+def test_a_bom_file_pinned_to_plain_utf8_passes_every_gate(tmp_path: Path) -> None:
+    """設計が ``encoding: utf-8`` と書いた BOM つきファイル。読む段が BOM を落とすので、
+    列 ``SID`` は見つかり（取り込みの入口）、T2 も落ちない。直す前はどちらも落ちていた。"""
+    (tmp_path / "data.csv").write_bytes(_BOM_CSV)
+    _ir, issues = _verdict(_BOM_SPEC_MD.format(encoding="utf-8"), tmp_path)
+    assert "T2" not in _trap_ids(issues)
+    assert not any("is not in data.csv" in i.message for i in issues), issues
+
+
+def test_t2_stops_the_loop_when_a_bom_would_reach_a_column_name(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """わざと落とす: 読む段の BOM 落としを止めると、自動修正の判定に T2 が出る
+    （＝今の道は元データを T2 に渡している。渡していなければ skip で素通りする）。"""
+    from asterism_step0 import dialect
+
+    monkeypatch.setattr(dialect, "_skip_bom", lambda fh: None)
+    (tmp_path / "data.csv").write_bytes(_BOM_CSV)
+    _ir, issues = _verdict(_BOM_SPEC_MD.format(encoding="utf-8"), tmp_path)
+    t2 = [i for i in issues if i.category == "trap" and i.subject == "T2"]
+    assert len(t2) == 1, issues
+    assert "utf-8-sig" in t2[0].message  # 直し方が一緒に渡る
+
+
+def test_t2_stops_the_loop_on_a_utf8_bom_file_read_as_latin1(tmp_path: Path) -> None:
+    """読む段が救えない形（BOM の 3 バイトがふつうの文字として読めてしまう文字コード）は、
+    今の道で実際に止まる。"""
+    (tmp_path / "data.csv").write_bytes(_BOM_CSV)
+    _ir, issues = _verdict(_BOM_SPEC_MD.format(encoding="latin-1"), tmp_path)
+    assert "T2" in _trap_ids(issues), issues

@@ -602,3 +602,32 @@ def test_dialect_rows_broadcast_keyvalue_cells_preamble_names_renames(tmp_path: 
     )
     rows = list(dialect_rows(src, dialect))
     assert rows[0] == ["T(C)", "Rho(Ohm m)", "試料名", "熱電対タイプ", "Distance"]
+
+
+# ---- 先頭の BOM は、どの文字コードで読んでも列名に入らない --------------------------
+
+
+def test_dialect_rows_drops_a_bom_whatever_encoding_is_pinned(tmp_path: Path) -> None:
+    """設計側の twin（``asterism_step0.dialect.iter_rows``）と同じ決まり。設計が
+    ``utf-8`` と書いた BOM つきファイルでも、取り込みの列名に U+FEFF は入らない。"""
+    from asterism.dialect import SourceDialect, dialect_rows
+
+    p = tmp_path / "bom.csv"
+    p.write_bytes(b"\xef\xbb\xbfSID,name\n1,a\n")
+    for encoding in ("utf-8", "utf-8-sig"):
+        rows = list(dialect_rows(p, SourceDialect(encoding=encoding)))
+        assert rows == [["SID", "name"], ["1", "a"]], encoding
+    p.write_bytes("\ufeffSID,name\n1,a\n".encode("utf-16-le"))
+    assert next(dialect_rows(p, SourceDialect(encoding="utf-16-le"))) == ["SID", "name"]
+    p.write_bytes(b"\xef\xbb\xbfSample: A1\nSID,v\n1,2\n")
+    for preamble in ("drop", "keyvalue"):
+        d = SourceDialect(encoding="utf-8", skip_rows=1, preamble=preamble)
+        assert not any("\ufeff" in c for c in next(dialect_rows(p, d))), preamble
+
+
+def test_dialect_rows_without_a_bom_is_unchanged(tmp_path: Path) -> None:
+    from asterism.dialect import SourceDialect, dialect_rows
+
+    p = tmp_path / "plain.csv"
+    p.write_bytes("SID,名前\n1,あ\n".encode("cp932"))
+    assert list(dialect_rows(p, SourceDialect(encoding="cp932"))) == [["SID", "名前"], ["1", "あ"]]

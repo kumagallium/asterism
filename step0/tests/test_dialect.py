@@ -929,3 +929,63 @@ def test_read_preamble_origins_header_columns_not_included() -> None:
     # meta columns are joined, and origins must stay scoped to the meta side.
     origins = read_preamble_origins(["Al3V_bulk"], "lines")
     assert all(o.name != "2θ (deg)" for o in origins)
+
+
+# ---- 先頭の BOM は、どの文字コードで読んでも列名に入らない --------------------------
+
+
+def test_iter_rows_drops_a_bom_whatever_encoding_is_pinned(tmp_path: Path) -> None:
+    from asterism_step0.dialect import SourceDialect, iter_rows
+
+    p = tmp_path / "bom.csv"
+    p.write_bytes(b"\xef\xbb\xbfSID,name\n1,a\n")
+    for encoding in ("utf-8", "utf-8-sig"):
+        rows = list(iter_rows(p, SourceDialect(encoding=encoding)))
+        assert rows == [["SID", "name"], ["1", "a"]], encoding
+    p.write_bytes("\ufeffSID,name\n1,a\n".encode("utf-16-le"))
+    assert next(iter_rows(p, SourceDialect(encoding="utf-16-le"))) == ["SID", "name"]
+
+
+def test_iter_rows_without_a_bom_is_unchanged(tmp_path: Path) -> None:
+    from asterism_step0.dialect import SourceDialect, iter_rows
+
+    p = tmp_path / "plain.csv"
+    p.write_bytes("SID,名前\n1,あ\n".encode("cp932"))
+    assert list(iter_rows(p, SourceDialect(encoding="cp932"))) == [["SID", "名前"], ["1", "あ"]]
+    p.write_bytes(b"")
+    assert list(iter_rows(p, SourceDialect(encoding="utf-8"))) == []
+
+
+def test_a_bom_never_becomes_a_preamble_column_name(tmp_path: Path) -> None:
+    """前置きを列にする読み方でも、先頭の BOM は前置きの名前に入らない。"""
+    from asterism_step0.dialect import SourceDialect, iter_rows
+
+    p = tmp_path / "pre.csv"
+    p.write_bytes(b"\xef\xbb\xbfSample: A1\nSID,v\n1,2\n")
+    for preamble in ("drop", "keyvalue"):
+        d = SourceDialect(encoding="utf-8", skip_rows=1, preamble=preamble)
+        header = next(iter_rows(p, d))
+        assert not any("\ufeff" in c for c in header), (preamble, header)
+
+
+def test_preamble_sniff_reads_the_same_first_line_as_the_reader(tmp_path: Path) -> None:
+    """前置きの形を見分ける所も、先頭の BOM を前置きの 1 文字目に数えない。"""
+    from asterism_step0 import inspect
+    from asterism_step0.dialect import SourceDialect
+
+    seen: list[list[str]] = []
+    real = inspect.detect_preamble_form
+
+    def spy(lines, *, delimiter=","):
+        seen.append(list(lines))
+        return real(lines, delimiter=delimiter)
+
+    p = tmp_path / "pre.csv"
+    p.write_bytes(b"\xef\xbb\xbfSample: A1\nSID,v\n1,2\n")
+    orig = inspect.detect_preamble_form
+    inspect.detect_preamble_form = spy
+    try:
+        inspect._sniff_preamble_form(p, SourceDialect(encoding="utf-8", skip_rows=1))
+    finally:
+        inspect.detect_preamble_form = orig
+    assert seen and seen[0][0].startswith("Sample"), seen

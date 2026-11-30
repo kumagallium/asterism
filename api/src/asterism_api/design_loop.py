@@ -25,7 +25,7 @@ Design (ADR ``propose-self-correction-loop.md``)
   RML) keep the original pipeline: ``substitute_run_id`` then ``assert_rml_safe`` FIRST
   (the ONLY layer that flags invalid Turtle — ``validate_rml_design`` silently returns
   [] on unparseable Turtle), then ``validate_rml_design`` against the REAL uploaded
-  source dir. FINALLY the **bundle trap validator** (T1-T10) runs on the SAME
+  source dir. FINALLY the **bundle trap validator** runs on the SAME
   materialized bundle — the second gate ``/api/materialize`` runs and the kantan
   wizard stops on. Until 2026-08-16 the loop did not run it, so a trap failure
   surfaced only AFTER "converged" and the human's "AI に直してもらう" click WAS the
@@ -117,7 +117,7 @@ from asterism_step0.staged_propose import (
     take_in_columns,
     value_catalog_owns,
 )
-from asterism_step0.validate import SchemaBundle, validate_schema
+from asterism_step0.validate import SchemaBundle, spec_source_files, validate_schema
 
 # Column-checkable delimited files: classic CSV/TSV plus the legacy instrument
 # export suffixes (ADR source-dialect.md) whose read rules a pinned dialect carries.
@@ -853,9 +853,8 @@ def _collect_rml_issues(rml_ttl: str, source_dir: Path) -> list[Issue]:
     return _dedup(issues)
 
 
-def trap_issues(mat: Any) -> list[Issue]:
-    """The BLOCKING failures of the bundle trap validator (T1-T10), as
-    loop-feedable issues.
+def trap_issues(mat: Any, source_dir: Path | None = None) -> list[Issue]:
+    """The BLOCKING failures of the bundle trap validator, as loop-feedable issues.
 
     Why the loop runs this at all: ``/api/materialize`` runs the SAME validator,
     and the kantan wizard stops on a blocking failure with a one-click
@@ -866,9 +865,10 @@ def trap_issues(mat: Any) -> list[Issue]:
     (live, 2026-08-16: ~5 clicks on a 70-line XRD file).
 
     The bundle carries the SAME fields ``/api/materialize`` passes, so the loop
-    converges iff the wizard's gate would pass: no source CSVs, hence T1/T6
-    report ``skip`` here exactly as they do there. Only ``fail`` counts — a
-    ``warn`` (the T5 classDiagram lint) does not stop the wizard either.
+    converges iff the wizard's gate would pass — including the source files the
+    §9 spec names (``spec_source_files``), which is what lets T2 read each
+    header the way the ingest will. Only ``fail`` counts — a ``warn`` (the T5
+    classDiagram lint) does not stop the wizard either.
 
     Each issue's message is the wizard's own fix shape: symptom + the trap's
     deterministic repair recipe. A symptom-only line loops weak models forever
@@ -882,6 +882,7 @@ def trap_issues(mat: Any) -> list[Issue]:
                 mie_yaml=paths.get("mie_yaml") or paths.get("mie"),
                 rml_ttl=paths.get("rml_ttl"),
                 mapping_ir_yaml=paths.get("mapping_ir"),
+                source_csvs=spec_source_files(paths.get("mapping_ir"), source_dir),
             )
         )
     except Exception as exc:  # PyYAML / rdflib / pyoxigraph missing, or a check crash
@@ -904,12 +905,12 @@ def trap_issues(mat: Any) -> list[Issue]:
 
 
 #: Traps whose fix recipe edits the §9 mapping spec ONLY — exactly the block a
-#: surgical repair round regenerates and splices. Everything else fires in
-#: another artifact (T4/T6/T7/T10 §7 MIE, T5 diagram doc) or the TBox (T3), so
-#: it still needs the whole-document path. Keep this set
-#: conservative: a trap listed here wrongly costs a wasted round, not a wrong
-#: design — the round checks re-run either way.
-_SPEC_REPAIRABLE_TRAPS = frozenset({"T1", "T9"})
+#: surgical repair round regenerates and splices (T9: the `function:` closed
+#: set). Everything else fires in another artifact (T4/T7/T10 §7 MIE, T5 diagram
+#: doc), or in the machine-owned `dialects:` block (T2), so it still needs the
+#: whole-document path. Keep this set conservative: a trap listed here wrongly
+#: costs a wasted round, not a wrong design — the round checks re-run either way.
+_SPEC_REPAIRABLE_TRAPS = frozenset({"T9"})
 
 
 def _verdict(schema_md: str, base: Path) -> tuple[str | None, list[Issue]]:
@@ -933,7 +934,7 @@ def _verdict(schema_md: str, base: Path) -> tuple[str | None, list[Issue]]:
         # A T9 mole is reported by both gates under different keys (the closed-set
         # check and the trap). Harmless: they name the same function and are fixed
         # by the same edit; dedup only collapses exact key matches.
-        issues = _dedup(issues + trap_issues(mat))
+        issues = _dedup(issues + trap_issues(mat, base))
     return ir_yaml, issues
 
 
@@ -2294,7 +2295,7 @@ def run_design_loop(
         #
         # Which traps force the whole-document path: surgical repair regenerates
         # ONLY the §9 spec, so a trap that fires in ANOTHER artifact (T4/T7/T10
-        # in the §7 MIE, T5 in the diagram doc, T3 in the TBox) cannot be
+        # in the §7 MIE, T5 in the diagram doc) cannot be
         # cleared by splicing §9 — a surgical round would burn a call and change
         # nothing, and the no-progress detector would stop the loop one round
         # later with the trap still open. T2 reads §9 `dialects:`, but that

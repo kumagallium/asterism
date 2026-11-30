@@ -177,3 +177,18 @@ def test_iri_bases_header_empty_without_iri_columns(tmp_path: Path) -> None:
         r = client.post("/api/inspect", files={"files": ("clean.csv", _CLEAN_CSV, "text/csv")})
     assert r.status_code == 200, r.text
     assert json.loads(r.headers["X-Asterism-Iri-Bases"]) == {}
+
+
+def test_preamble_origin_names_never_carry_a_bom(tmp_path: Path) -> None:
+    """読む段（iter_rows）と同じ決まり: 設計が ``utf-8`` と書いた BOM つきファイルでも、
+    前置きの行から作る名前に U+FEFF は入らない（画面の名前と取り込みの列名がずれない）。"""
+    from asterism_step0.dialect import SourceDialect
+
+    from asterism_api.main import _read_source_preamble_origins
+
+    p = tmp_path / "pre.csv"
+    p.write_bytes(b"\xef\xbb\xbfSample: A1\nSID,v\n1,2\n")
+    dialect = SourceDialect(encoding="utf-8", skip_rows=1, preamble="keyvalue")
+    origins = _read_source_preamble_origins(p, dialect, log_tag="test")
+    assert origins, "前置きの行が読めていない"
+    assert "﻿" not in repr(origins)
