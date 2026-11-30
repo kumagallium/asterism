@@ -440,9 +440,7 @@ def test_one_row_confirm_failing_in_the_middle_removes_the_first_write(
         assert r.status_code == 502, r.text
         monkeypatch.undo()
         assert [x for x in _records(client) if x["state"] == "pending"] == []
-        assert not [x for x in _records(client, entry="chat") if x["verb"] == "confirm"][
-            -1:
-        ] or all(x["state"] == "settled" for x in _records(client, entry="chat"))
+        assert [x for x in _records(client, entry="chat") if x["verb"] == "confirm"] == []
         rep = _check(client)
         assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
 
