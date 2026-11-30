@@ -196,7 +196,8 @@ def _stage_words(tmp_path: Path, store: Any, dsid: str, ns: str) -> None:
 def test_deleting_a_dataset_leaves_its_upper_line_and_it_is_not_a_human_line(
     tmp_path: Path,
 ) -> None:
-    from tests.test_upper_questions import SV, _app as u_app, _dataset, _mint
+    from tests.test_upper_questions import SV, _dataset, _mint
+    from tests.test_upper_questions import _app as u_app
 
     ns, ir = _dataset_word_ir()
     dsid = _dataset(tmp_path, **{"mapping.yaml": ir})
@@ -345,6 +346,7 @@ def test_the_route_refuses_a_wrong_registry_and_hides_the_path(tmp_path: Path) -
 
     from asterism import substrate as sub
     from asterism.records_testing import testing_ticket
+
     from tests.test_upper_questions import _OxClient
 
     aio.run(
@@ -376,4 +378,4 @@ def test_the_check_is_fast_by_default_and_deep_runs_the_whole_preview(tmp_path: 
         deep = client.get("/api/records/check", params={"deep": 1}).json()["mismatches"]["X5"]
         assert fast["to_add"] is None and deep["to_add"] == 0
         assert fast["count"] == 0 and deep["count"] == 0
-        assert substrate  # noqa: B018
+        assert substrate
