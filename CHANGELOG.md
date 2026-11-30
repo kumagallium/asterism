@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.74.0](https://github.com/kumagallium/asterism/compare/v0.73.0...v0.74.0) - 2026-11-30
+
+- feat: チャットの右の「問い」と用語のタブに、取り込み元の答えられる問いを出す（問いの入口） by @kumagallium in https://github.com/kumagallium/asterism/pull/859
+- feat: 写し直しの結果に、前回から増えた分と新しい用語がつながった割合を出す（14f 育つ） by @kumagallium in https://github.com/kumagallium/asterism/pull/860
+
 ## [v0.73.0](https://github.com/kumagallium/asterism/compare/v0.72.0...v0.73.0) - 2026-11-22
 
 - feat: 「言えない」に関係の種類の名前を書かせて台帳に残す（R1） by @kumagallium in https://github.com/kumagallium/asterism/pull/850
