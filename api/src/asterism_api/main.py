@@ -52,6 +52,7 @@ from asterism import (
     crosswalk_runtime,
     documents,
     grounding,
+    relation_catalog,
     reshape,
     shapes,
     substrate,
@@ -12417,7 +12418,22 @@ def build_app(
         body: CrosswalkAlignBody, ticket: record_ticket_mod.RecordTicket
     ) -> JSONResponse:
         client: OxigraphClient = app.state.client
+        at = datetime.now(UTC).isoformat()  # 確かめた時刻＝線に入れる時刻（1 度だけ作る）
         try:
+            if body.remove or body.relation in relation_catalog.align_relations():
+                s_, t_ = crosswalk_runtime.canonical_ends(body.relation, body.source, body.target)
+                await record_tickets.decide(
+                    client,
+                    ticket,
+                    record_tickets.decision(
+                        records_mod.VERB_UNCONFIRM if body.remove else records_mod.VERB_CONFIRM,
+                        record_ticket_mod.line_fact(s_, body.relation, t_),
+                        at,
+                        single_user=cfg.single_user,
+                        on="fact" if body.remove else "proposal",
+                        says="" if body.remove else "relation",
+                    ),
+                )
             if body.remove:
                 await crosswalk_runtime.remove_alignment(
                     client, body.source, body.target, body.relation, ticket=ticket
@@ -12437,7 +12453,7 @@ def build_app(
                 body.source,
                 body.target,
                 body.relation,
-                at=datetime.now(UTC).isoformat(),
+                at=at,
                 from_perspective=body.from_perspective,
                 to_perspective=body.to_perspective,
                 cq=body.cq,

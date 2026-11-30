@@ -564,3 +564,30 @@ def test_table_publish_retract_reinstate_delete_write_decided_records(tmp_path: 
         assert d1["proposals"][0]["replaces"] == []  # 最初の版は何も置き換えない
         rep = _check(client)
         assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+
+
+def test_no_screen_entries_write_decided_records(tmp_path: Path) -> None:
+    """画面が無い人の入口（つながり・用語）は「人が決めた・画面なし」。誰が＝鍵を持つ呼び手。"""
+    from tests.test_upper_questions import _app, _mint
+
+    app, _ = _app(tmp_path)
+    with TestClient(app, headers=_AUTH) as client:
+        body = {
+            "source": "https://example.org/onto#A",
+            "target": "https://example.org/onto#B",
+            "relation": "equivalentClass",
+        }
+        assert client.post("/api/crosswalk/align", json=body).status_code == 200
+        assert client.post("/api/crosswalk/align", json={**body, "remove": True}).status_code == 200
+        _mint(client, "specimen")
+        client.put("/api/vocab/terms/specimen/role", json={"role": "material"})
+        assert client.delete("/api/vocab/shared/specimen").status_code == 204
+        rows = _records(client)
+        got = sorted((r["entry"] if "entry" in r else r["batch"]["entry"], r["verb"]) for r in rows)
+        assert ("manual-line", "confirm") in got and ("manual-line", "unconfirm") in got
+        assert ("vocab", "confirm") in got and ("vocab", "unconfirm") in got
+        assert all(r["kind"] == records.KIND_DECIDED_BY_PERSON for r in rows)
+        assert all(r["basis"] == records.BASIS_NO_SCREEN for r in rows)
+        assert {r["who"]["name"] for r in rows} == {"key-holder"}
+        assert all(r["state"] == "settled" for r in rows)
+        assert _check(client)["mismatches"]["X1"]["count"] == 0

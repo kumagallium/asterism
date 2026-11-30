@@ -25,10 +25,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from asterism import grounding, records, shared_vocab, substrate
+from asterism import record_ticket as rt
 from asterism.query_tools import read_registry_raw_tools, upsert_registry_query_tools_by_name
 from asterism.shared_vocab import CQSpec, SharedTerm
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -140,8 +142,27 @@ def register_vocab(
     def _ticket(request: Request) -> Any:
         """人の操作の記録の札（用語）。"""
         return record_tickets.person(
-            request, records.ENTRY_VOCAB, single_user=bool(getattr(cfg, "single_user", True))
+            request,
+            records.ENTRY_VOCAB,
+            single_user=bool(getattr(cfg, "single_user", True)),
+            auto_decide=True,
         )
+
+    async def _decide(
+        ticket: Any, verb: str, slug: str, at: str, *, on: str, detail: str = ""
+    ) -> None:
+        """①「人が決めた」確かめ（画面が無い入口）。自分で開いた札だけ。"""
+        decl = record_tickets.decision(
+            verb,
+            rt.term_fact(shared_vocab.term_iri(slug)),
+            at,
+            single_user=bool(getattr(cfg, "single_user", True)),
+            on=on,
+            says="term" if on == "proposal" else "",
+        )
+        if detail:
+            decl = replace(decl, detail=detail)
+        await record_tickets.decide(_client(), ticket, decl)
 
     @app.get("/api/vocab/shared")
     async def vocab_shared_list() -> JSONResponse:
@@ -156,8 +177,10 @@ def register_vocab(
     async def vocab_shared_mint(body: SharedTermBody, request: Request) -> JSONResponse:
         """語と最初の問いを**1 操作で**作る。問いが空なら 422（語だけ作って「何も答えない
         語」にしない）、同じ slug は 409、slug / kind の形が不正なら 422。"""
+        at = _now()
         try:
             async with _ticket(request) as ticket:
+                await _decide(ticket, records.VERB_CONFIRM, body.slug, at, on="proposal")
                 term = await shared_vocab.mint_term(
                     _client(),
                     cfg.registry_root,
@@ -174,10 +197,12 @@ def register_vocab(
                         body.declined_standard.reason if body.declined_standard else None
                     ),
                     cqs=[CQSpec(title=c.title, op=c.op) for c in body.cqs],
-                    at=_now(),
+                    at=at,
                     role=body.role,
                     ticket=ticket,
                 )
+        except HTTPException:
+            raise
         except shared_vocab.TermExists as exc:
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:  # TermError も含む（問い無し・op 不一致・slug/kind 不正）
@@ -191,11 +216,17 @@ def register_vocab(
     async def vocab_term_role(slug: str, body: RoleBody, request: Request) -> JSONResponse:
         """語の役割の札を置き換える（``role: null`` で外す）。無い語は 404・項目の語や
         ROLES に無い値は 422。札を変えても既にある線は調べ直さない。更新後の語を返す。"""
+        at = _now()
         try:
             async with _ticket(request) as ticket:
-                term = await shared_vocab.set_term_role(
-                    _client(), slug, body.role, at=_now(), by="human", ticket=ticket
+                await _decide(
+                    ticket, records.VERB_CONFIRM, slug, at, on="proposal", detail=str(body.role)
                 )
+                term = await shared_vocab.set_term_role(
+                    _client(), slug, body.role, at=at, by="human", ticket=ticket
+                )
+        except HTTPException:
+            raise
         except shared_vocab.TermNotFound as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
@@ -210,7 +241,10 @@ def register_vocab(
         """語を外す。線（alignment）が 1 本でも残っていれば 409（先に線を外す）。"""
         try:
             async with _ticket(request) as ticket:
+                await _decide(ticket, records.VERB_UNCONFIRM, slug, _now(), on="fact")
                 await shared_vocab.remove_term(_client(), cfg.registry_root, slug, ticket=ticket)
+        except HTTPException:
+            raise
         except shared_vocab.TermNotFound as exc:
             raise HTTPException(404, str(exc)) from exc
         except shared_vocab.TermHasLines as exc:
