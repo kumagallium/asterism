@@ -275,7 +275,21 @@ def register_knowledge_review_routes(
                     )
                 )
             elif action == "unconfirm":
-                for pid in await record_store.proposal_ids_of_fact(client, fact.id):
+                pids = await record_store.proposal_ids_of_fact(client, fact.id)
+                if not pids:
+                    # この PR より前に確認された組（記録に提案が無い）: 前の確かめは作らず、
+                    # その組の事実への言葉だけを書く（契約 §4.3）
+                    decls.append(
+                        rt.Declaration(
+                            verb=records.VERB_UNCONFIRM,
+                            fact=fact,
+                            at=at,
+                            on="fact",
+                            kind=kind,
+                            basis=basis,
+                        )
+                    )
+                for pid in pids:
                     decls.append(
                         rt.Declaration(
                             verb=records.VERB_UNCONFIRM,

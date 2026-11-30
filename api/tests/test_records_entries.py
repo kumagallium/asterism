@@ -591,3 +591,52 @@ def test_no_screen_entries_write_decided_records(tmp_path: Path) -> None:
         assert {r["who"]["name"] for r in rows} == {"key-holder"}
         assert all(r["state"] == "settled" for r in rows)
         assert _check(client)["mismatches"]["X1"]["count"] == 0
+
+
+def test_unconfirm_of_a_pair_confirmed_before_the_records_writes_a_word_on_the_pair(
+    tmp_path: Path,
+) -> None:
+    """記録の無い時代に確認された組を取り消す: 前の確かめは作らず、組の事実への言葉だけを書く。"""
+    env, client = _ready(tmp_path)
+    with client:
+        row = _live(client)
+        led = pr.load_ledger(env.root, "lab")
+        led["pairs"][row["key"]]["confirmed"] = {
+            "rel": row["rel"],
+            "from": row["from"]["id"],
+            "to": row["to"]["id"],
+            "at": "2020-01-01T00:00:00+00:00",
+            "by": "user",
+            "evidence": [],
+        }
+        pr.save_ledger(env.root, led, at="2020-01-01T00:00:00+00:00")
+        assert _review(client, "unconfirm", [row["key"]]).json()["changed"] == [row["key"]]
+        rows = _records(client, entry="knowledge")
+        assert [r["verb"] for r in rows] == ["unconfirm"]
+        assert rows[0]["proposal"] is None and rows[0]["fact"]["kind"] == "ledger-pair"
+        assert _check(client)["mismatches"]["X2"]["count"] == 0
+
+
+def test_relation_catalog_add_update_retire_delete_write_records(tmp_path: Path) -> None:
+    from tests.test_upper_questions import _app
+
+    app, _ = _app(tmp_path)
+    with TestClient(app, headers=_AUTH) as client:
+        r = client.post(
+            "/api/relations",
+            json={"label": {"ja": "試す"}, "definition": {"ja": "AがBを試す"}},
+        )
+        assert r.status_code == 201, r.text
+        name = r.json()["relation"]["name"]
+        assert (
+            client.patch(f"/api/relations/{name}", json={"label": {"ja": "確かめる"}}).status_code
+            == 200
+        )
+        assert client.post(f"/api/relations/{name}/retire").status_code == 200
+        assert client.delete(f"/api/relations/{name}").status_code == 200
+        rows = _records(client, entry="relation-catalog")
+        assert sorted(x["verb"] for x in rows) == ["confirm", "confirm", "retire", "retract"]
+        assert all(x["kind"] == records.KIND_SEEN_BY_PERSON for x in rows)
+        assert {x["outcome"] for x in rows} == {"", "deleted"}
+        rep = _check(client)
+        assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0

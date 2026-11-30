@@ -97,7 +97,8 @@ def register_relations(
             raise HTTPException(503, "確かめの記録を書けませんでした") from exc
 
     def _decl(
-        verb: str, name: str, at: str, *, on: str, label: str = "", outcome: str = ""
+        verb: str, name: str, at: str, *, on: str, label: str = "", outcome: str = "",
+        detail: str = "",
     ) -> rt.Declaration:
         fact = rt.catalog_fact(str(relation_store.relation_iri(name)), label or name)
         return rt.Declaration(
@@ -109,6 +110,7 @@ def register_relations(
             evidence_text=label,
             proposer=record_tickets.confirmer(single_user),
             outcome=outcome,
+            detail=detail,
         )
 
     async def _sweep(client: Any, items: list[record_store.PendingItem]) -> dict[str, str]:
@@ -226,8 +228,13 @@ def register_relations(
             kwargs["exact_match"] = body.exact_match
         try:
             async with _ticket(request) as ticket:
+                # 直す: 前の提案を指す欄（rec:replaces は事実を指す）が使えないので、提案の
+                # detail に直した項目を書く
+                changed = "update:" + ",".join(sorted(kwargs))
                 await _begin(
-                    client, ticket, _decl(records.VERB_CONFIRM, name, _now(), on="proposal")
+                    client,
+                    ticket,
+                    _decl(records.VERB_CONFIRM, name, _now(), on="proposal", detail=changed),
                 )
                 rel = await relation_store.update_relation(client, name, ticket=ticket, **kwargs)
             await relation_store.refresh_human(client)
