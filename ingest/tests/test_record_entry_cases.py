@@ -348,7 +348,7 @@ def test_b_a_line_the_person_removed_is_awaiting_sync_until_the_sync_places_it_a
     assert out["after"]["mismatches"]["X2"]["count"] == 0
 
 
-def test_c_unconfirming_the_knowledge_that_placed_the_line_hides_the_chat_confirmation_from_r1() -> (
+def test_c_unconfirming_the_knowledge_that_placed_the_line_hides_the_chat_check_from_r1() -> (
     None
 ):
     """契約 §8 (c) は「話の確かめが R1『別の入口の操作で外れた』」と書くが、今の ``_r1`` は、
@@ -458,3 +458,63 @@ def test_e_a_line_a_turn_before_the_records_supports_stays_and_is_reported_as_pr
     r2 = rep["reports"]["R2"]
     assert r2["by_kind"]["line"] == {"pre-model": 1}
     assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# begin を札ごとに複数回・取りやめ・取り下げの片づけ
+
+
+def test_begin_can_be_called_twice_and_discard_removes_only_the_named_ones() -> None:
+    c = _Client()
+    f1, f2 = _line(A, B), _line(A, C)
+
+    async def go() -> dict[str, Any]:
+        async with rs.person_ticket(c, rec.ENTRY_PAPER, batch_key="b") as t:
+            t.declare(_confirm(f1))
+            await rs.begin(c, t)
+            first = list(t.written_confirmations)
+            t.declare(_confirm(f2, at="2026-11-30T01:00:00+00:00"))
+            await rs.begin(c, t)
+            await rs.begin(c, t)  # 書いた物は重ねない
+            assert len(t.written_confirmations) == 2 and t.written_confirmations[0] == first[0]
+            await rs.discard_written(c, t, first)  # 1 つ目だけ取りやめる
+            await cw.assert_alignment(c, A, C, REL, at=AT, ticket=t)
+        return {"rows": await rs.list_confirmations(c), "check": await _report(c)}
+
+    out = _run(go())
+    assert [r["fact"]["id"] for r in out["rows"]] == [f2.id]
+    assert out["rows"][0]["state"] == "settled"
+    assert out["check"]["mismatches"]["X2"]["count"] == 0
+
+
+def test_the_sweep_tells_a_retract_the_rebuild_put_back_from_one_that_never_happened() -> None:
+    c = _Client()
+    fact = rt.design_fact("ds", "https://example.org/g/ds/v1")
+
+    async def go() -> dict[str, str]:
+        # 取り下げが meta.json だけ落ちた形: 確かめは書きかけ・旗は外れ（removed）→ 立て直しが戻した（placed）
+        async with rs.person_ticket(c, rec.ENTRY_TABLE, batch_key="r") as t:
+            t.declare(
+                rt.Declaration(
+                    verb=rec.VERB_RETRACT, fact=fact, at="2026-11-30T05:00:00+00:00", on="fact",
+                    kind=rec.KIND_DECIDED_BY_PERSON, basis=rec.BASIS_NO_SCREEN,
+                )
+            )  # fmt: skip
+            await rs.begin(c, t)
+            t.leave_pending = True
+        items = await rs.pending_details(c)
+        assert len(items) == 1
+        out: dict[str, str] = {}
+        # 履歴: 取り下げのあと「外れた」→「置かれた」
+        for outcome, at in ((rec.REMOVED, "2026-11-30T05:00:01+00:00"),
+                            (rec.PLACED, "2026-11-30T06:00:00+00:00")):  # fmt: skip
+            p = rs._placement_triples(fact, outcome, at, by="x", reason="", origin="observed")
+            body = f"{rs._fact_triples(fact)} {p[1]}"
+            await c.sparql_update(f"INSERT DATA {{ GRAPH <{rec.RECORDS_GRAPH}> {{ {body} }} }}")
+        out["rebuilt"] = str(await rs._rebuilt_after(c, fact.id, items[0].at))
+        # 「外れた」の履歴が無ければ（取り下げは起きなかった）立て直しの結果ではない
+        out["never"] = str(await rs._rebuilt_after(c, fact.id, "2026-11-30T07:00:00+00:00"))
+        return out
+
+    got = _run(go())
+    assert got == {"rebuilt": "True", "never": "False"}

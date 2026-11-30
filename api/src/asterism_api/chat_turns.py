@@ -2245,6 +2245,13 @@ async def declare_commit_plan(
             fresh = tuple(e for e in ln.evidence if e not in before)
             intent = rt.INTENT_EVIDENCE if fresh else rt.INTENT_NOTHING
             says, evidence = "evidence-added", fresh
+        from asterism import confirmed_store as cs
+
+        pre = tuple(
+            rt.term_fact(iri)
+            for iri in (ln.source, ln.target)
+            if not cs.is_stage_slug(shared_vocab.slug_of(iri) or "")
+        )
         ticket.declare(
             rt.Declaration(
                 verb=rec.VERB_CONFIRM,
@@ -2253,6 +2260,7 @@ async def declare_commit_plan(
                 says=says,
                 evidence=evidence,
                 evidence_text=ln.reason or "",
+                presupposes=pre,
                 proposer=(rec.AGENT_AI, "unknown-model") if ai_drafted else confirmer,
                 kind=rec.KIND_DECIDED_BY_PERSON,
                 basis=basis,

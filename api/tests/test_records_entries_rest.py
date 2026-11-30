@@ -75,6 +75,7 @@ def test_paper_confirm_writes_the_version_and_the_paper_rows(tmp_path: Path) -> 
         rep = _check(client)
         assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
         assert rep["mismatches"]["X3"]["count"] == 0
+        assert _undeclared(client) == {}
         # 接地の線・用語には確かめを作らない
         assert [x for x in rows if x["fact"]["kind"] == "term"] == []
 
@@ -154,6 +155,7 @@ def test_attached_table_confirm_writes_the_version_and_the_chosen_binding_line(
         assert all(x["state"] == "settled" for x in rows)
         rep = _check(client)
         assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+        assert _undeclared(client) == {}
 
 
 def test_attached_table_binding_the_request_did_not_carry_gets_no_confirmation(
@@ -224,6 +226,7 @@ def test_theme_direct_commit_and_removal_write_decided_no_screen_records(tmp_pat
         }
         assert {x["proposal"]["by"]["kind"] for x in lines} == {"ai"}  # ai_drafted の下書き
         assert _check(client)["mismatches"]["X2"]["count"] == 0
+        assert _undeclared(client) == {}  # 用語は線の提案の前提として確認済み
         # テーマを取り除く: 実際に外した線・用語だけ（ほかのテーマが持つ物は何も書かない）
         rm = client.delete(f"/api/themes/{d['id']}")
         assert rm.status_code == 200, rm.text
@@ -297,6 +300,7 @@ def test_home_consult_apply_writes_decided_no_screen_for_lines_that_were_applied
         assert len(rows) == 1 and rows[0]["verb"] == "confirm"
         assert rows[0]["kind"] == records.KIND_DECIDED_BY_PERSON
         assert rows[0]["basis"] == records.BASIS_NO_SCREEN and rows[0]["placed"] is True
+        assert _undeclared(client) == {}
         rep = _check(client)
         assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
 
@@ -446,6 +450,7 @@ def test_retract_that_never_wrote_the_flag_is_swept_away(
 ) -> None:
     """①のあと旗を書く前に落ちた（旗は公開のまま・meta.json も公開中）→ 片づけが確かめを消す。"""
     from asterism import substrate
+
     from tests.test_upper_questions import _app, _dataset, _stage
 
     dsid = _dataset(tmp_path)
@@ -464,3 +469,229 @@ def test_retract_that_never_wrote_the_flag_is_swept_away(
         assert [x for x in _recs(client, entry="table") if x["verb"] == "retract"] == []
         rep = _check(client)
         assert rep["mismatches"]["X2"]["count"] == 0 and rep["reports"]["R3"]["count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 契約 §8: 4 本の入口が同じ形・(h) 新しい版の公開
+
+
+def _shape(row: dict) -> set[str]:
+    """行の形（鍵の集合）。入れ子の鍵も ``a.b`` で数える。"""
+    out: set[str] = set()
+    for k, v in row.items():
+        out.add(k)
+        if isinstance(v, dict):
+            out |= {f"{k}.{kk}" for kk in v}
+    return out
+
+
+def _ox_app(tmp_path: Path, llm: Any):
+    import pyoxigraph as ox
+    from asterism.oxigraph_client import OxigraphClient  # noqa: F401
+
+    from asterism_api.main import build_app
+    from tests.test_crosswalk_api import _settings
+    from tests.test_upper_questions import _OxClient
+
+    store = ox.Store()
+    app = build_app(
+        _settings(tmp_path),
+        oxigraph_client=_OxClient(store),
+        start_watcher=False,
+        llm_factory=lambda key: llm,
+    )
+    return app
+
+
+def test_four_entries_confirm_once_each_and_come_back_in_the_same_shape(tmp_path: Path) -> None:
+    """知識・話・論文・表で確認を 1 回ずつ。どれも ``GET /api/records`` から同じ形で引ける
+    （4 本とも本物の Oxigraph）。表は「人が決めた（指紋なし）」で満たす。"""
+    from tests.test_records_entries import _live, _one_row_confirm, _ready, _review, _shown
+
+    shapes: dict[str, set[str]] = {}
+    # 知識
+    _env, kc = _ready(tmp_path / "k")
+    with kc:
+        row = _live(kc)
+        assert _review(kc, "confirm", [row["key"]], _shown(row)).status_code == 200
+        (got,) = _recs(kc, entry="knowledge")
+        shapes["knowledge"] = _shape(got)
+        assert got["state"] == "settled" and got["placed"] is not None
+    # 話（1 行の ✓）
+    cc, sid, turn, only = _one_row_confirm(tmp_path / "c")
+    with cc:
+        r = cc.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only})
+        assert r.status_code == 200, r.text
+        lines = [x for x in _recs(cc, entry="chat") if x["fact"]["kind"] == "line"]
+        shapes["chat"] = _shape(lines[0])
+    # 論文
+    app = _ox_app(tmp_path / "p", _TwoStep())
+    with TestClient(app, headers=_AUTH) as pc:
+        psid = _new(pc)
+        pturn = _paper(pc, psid)
+        assert _confirm(pc, psid, pturn["id"]).status_code == 200
+        pl = [x for x in _recs(pc, entry="paper") if x["fact"]["kind"] == "line"]
+        shapes["paper"] = _shape(pl[0])
+    # 表（話に添えた表）
+    app = _ox_app(tmp_path / "t", _Stub())
+    with TestClient(app, headers=_AUTH) as tc:
+        tsid = _new(tc)
+        tturn = _run(tc, tsid, "価格表.csv", PRICES)
+        r = tc.post(f"/api/chat/sessions/{tsid}/turns/{tturn['id']}/confirm", json={}, headers=KEY)
+        assert r.status_code == 200, r.text
+        (tv,) = [x for x in _recs(tc, entry="chat") if x["fact"]["kind"] == "design"]
+        shapes["table"] = _shape(tv)
+        assert tv["kind"] == records.KIND_DECIDED_BY_PERSON
+    first = shapes["knowledge"]
+    assert all(s == first for s in shapes.values()), {
+        k: sorted(v ^ first) for k, v in shapes.items()
+    }
+
+
+def test_h_a_new_version_replaces_the_old_one_without_counting_it_in_r1(tmp_path: Path) -> None:
+    from tests.test_upper_questions import _app as t_app
+    from tests.test_upper_questions import _dataset, _stage
+
+    dsid = _dataset(tmp_path)
+    app, store = t_app(tmp_path)
+    _stage(tmp_path, store, dsid)
+    with TestClient(app, headers=_AUTH) as client:
+        assert client.post(f"/api/datasets/{dsid}/promote").status_code == 200
+        _stage(tmp_path, store, dsid, seq=2)
+        assert client.post(f"/api/datasets/{dsid}/promote").status_code == 200
+        pl = client.get("/api/records/placements", params={"kind": "design", "limit": 100}).json()[
+            "rows"
+        ]
+        v1 = [x for x in pl if x["fact"]["parts"][1].endswith("/v1")]
+        assert v1[0]["outcome"] == "removed"  # 前の版は「外れた」
+        rep = _check(client)
+        assert rep["reports"]["R1"]["count"] == 0  # 確かめの軸では置き換え（R1 に数えない）
+        v2 = next(x for x in _recs(client, entry="table") if x["fact"]["parts"][1].endswith("/v2"))
+        detail = client.get(f"/api/records/facts/{v2['fact']['id']}").json()
+        assert detail["proposals"][0]["replaces"]
+        assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 残った undeclared の実測（人の入口を全部 1 回ずつ通す）
+
+
+def test_knowledge_assign_confirm_and_band_leave_no_undeclared_fact(tmp_path: Path) -> None:
+    """人が関係を付ける・確認・答えの帯: 置かれた線・語に、宣言の無い物が残らない。"""
+    from asterism import pair_relations as pr
+
+    from tests.test_records_entries import _URL, _ready, _review
+
+    env, client = _ready(tmp_path)
+    with client:
+        led = pr.load_ledger(env.root, "lab")
+        key = next(
+            k for k, e in led["pairs"].items() if e["state"] == "relation" and e["rel"] == "eq"
+        )
+        _review(client, "reject", [key])
+        _review(client, "unconfirm", [key])
+        r = client.post(f"{_URL}/assign", json={"key": key, "rel": "competes", "subject": "a"})
+        assert r.status_code == 200, r.text
+        rows = [x for x in _recs(client, entry="knowledge") if x["verb"] == "confirm"]
+        assert rows and rows[-1]["proposal"]["by"]["kind"] == "person"
+        assert _undeclared(client) == {}
+        rep = _check(client)
+        assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+        assert rep["mismatches"]["X3"]["count"] == 0
+
+
+def test_place_commit_opens_its_ticket_with_auto_decide() -> None:
+    """置き場からの公開（と帯「そのまま追加」）は、自分で開いた札で公開を呼ぶ。札が
+    ``auto_decide`` でないと、公開の中の「人が決めた」確かめが宣言されない（AST で固定）。"""
+    import ast
+
+    src = (Path(__file__).resolve().parents[1] / "src/asterism_api/place_routes.py").read_text(
+        encoding="utf-8"
+    )
+    calls = [
+        n
+        for n in ast.walk(ast.parse(src))
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "person"
+        and isinstance(n.func.value, ast.Name)
+        and n.func.value.id == "record_tickets"
+    ]
+    assert calls
+    for c in calls:
+        kw = {k.arg: k.value for k in c.keywords}
+        assert isinstance(kw.get("auto_decide"), ast.Constant) and kw["auto_decide"].value is True
+
+
+#: 「人の操作で入るのに、確かめの形がまだ無い入口」の一覧（``undeclared`` が残る入口 → 種類ごとの件数）。
+#: 後半の宣言が全部入った今は空。増えたら（新しい入口が確かめを宣言し忘れたら）下のテストが落ちる。
+#: 確認の副作用で機械が足す物は ``origin_as(machine-added)``（R2 の ``machine-added``）に出る。
+UNDECLARED_ENTRIES: dict[str, dict[str, int]] = {}
+
+
+def test_undeclared_stays_empty_across_every_human_entry(tmp_path: Path) -> None:
+    from tests.test_sky_suggestions_api import _mint as mint_labeled
+    from tests.test_upper_questions import _app as t_app
+    from tests.test_upper_questions import _dataset, _stage
+    from tests.test_upper_questions import _mint as umint
+
+    def step(name: str, client: TestClient) -> None:
+        assert _undeclared(client) == UNDECLARED_ENTRIES.get(name, {}), name
+
+    # 表の公開・つながり・用語・役割・目録・結べそうな線・取り下げ・戻す・削除
+    dsid = _dataset(tmp_path / "a")
+    app, store = t_app(tmp_path / "a")
+    _stage(tmp_path / "a", store, dsid)
+    with TestClient(app, headers=_AUTH) as client:
+        mint_labeled(client, "specimen2", "試料", "class")
+        assert client.post(f"/api/datasets/{dsid}/promote").status_code == 200
+        step("table:promote", client)
+        body = {
+            "source": "https://example.org/onto#A",
+            "target": "https://example.org/onto#B",
+            "relation": "equivalentClass",
+        }
+        assert client.post("/api/crosswalk/align", json=body).status_code == 200
+        step("manual-line:align", client)
+        assert client.post("/api/crosswalk/align", json={**body, "remove": True}).status_code == 200
+        umint(client, "specimen")
+        step("vocab:mint", client)
+        client.put("/api/vocab/terms/specimen/role", json={"role": "material"})
+        step("vocab:role", client)
+        r = client.post("/api/relations", json={"label": {"ja": "試す"}, "definition": {"ja": "x"}})
+        name = r.json()["relation"]["name"]
+        client.patch(f"/api/relations/{name}", json={"label": {"ja": "確かめる"}})
+        step("relation-catalog:add-update", client)
+        client.post(f"/api/relations/{name}/retire")
+        client.delete(f"/api/relations/{name}")
+        got = client.get("/api/sky/suggestions").json()["suggestions"]
+        if got:
+            item = {k: got[0][k] for k in ("subject", "term", "relation")}
+            assert (
+                client.post("/api/sky/suggestions/apply", json={"items": [item]}).status_code == 200
+            )
+            step("suggested-lines:apply", client)
+        client.post(f"/api/datasets/{dsid}/retract")
+        client.post(f"/api/datasets/{dsid}/reinstate")
+        client.delete(f"/api/datasets/{dsid}", params={"force": "true"})
+        step("table:retract-reinstate-delete", client)
+
+
+def test_undeclared_check_catches_an_entry_that_forgets_to_declare(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """わざと壊す: 公開が確かめを宣言しないと、R2 の ``undeclared`` に版が出る。"""
+    from asterism_api import record_tickets
+    from tests.test_upper_questions import _app as t_app
+    from tests.test_upper_questions import _dataset, _stage
+
+    async def skip(*a: Any, **k: Any) -> list[str]:
+        return []
+
+    monkeypatch.setattr(record_tickets, "decide", skip)
+    dsid = _dataset(tmp_path)
+    app, store = t_app(tmp_path)
+    _stage(tmp_path, store, dsid)
+    with TestClient(app, headers=_AUTH) as client:
+        assert client.post(f"/api/datasets/{dsid}/promote").status_code == 200
+        assert _undeclared(client) == {"design": 1}
