@@ -299,3 +299,102 @@ def test_home_consult_apply_writes_decided_no_screen_for_lines_that_were_applied
         assert rows[0]["basis"] == records.BASIS_NO_SCREEN and rows[0]["placed"] is True
         rep = _check(client)
         assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 話の確認済みの手番の取り消しの片づけ（控え: 何を外すつもりか）
+
+
+def _confirm_whole(tmp_path: Path):
+    from tests.test_records_entries import _one_row_confirm
+
+    client, sid, turn, only = _one_row_confirm(tmp_path)
+    client.__enter__()
+    r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only})
+    assert r.status_code == 200, r.text
+    r2 = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={})
+    assert r2.status_code == 200, r2.text
+    return client, sid, turn
+
+
+def test_revert_declares_what_it_will_remove_and_a_crash_after_removal_keeps_the_unconfirm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from asterism import themes
+
+    client, sid, turn = _confirm_whole(tmp_path)
+    with client:
+        confirms = [x for x in _recs(client, entry="chat") if x["verb"] == "confirm"]
+        assert confirms
+        real = themes._save_themes
+
+        def boom(*a: Any, **k: Any) -> None:
+            raise OSError("disk full")
+
+        monkeypatch.setattr(themes, "_save_themes", boom)
+        r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/revert")
+        assert r.status_code == 502, r.text
+        monkeypatch.setattr(themes, "_save_themes", real)
+        # 線は外れたあとで落ちた: 取り消しの確かめは消さず書きかけで残る（控えに「外す」がある）
+        un = [x for x in _recs(client, entry="chat") if x["verb"] == "unconfirm"]
+        assert un and all(x["state"] == "pending" for x in un)
+        app = client.app
+        out = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
+        assert out["settled"] == len(un) and out["aborted"] == 0
+        un2 = [x for x in _recs(client, entry="chat") if x["verb"] == "unconfirm"]
+        assert un2 and all(x["state"] == "settled" for x in un2)
+        # 何度走らせても同じ
+        again = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
+        assert again["pending"] == 0
+        asyncio.run(record_store.sync_placements(app.state.client))
+        rep = _check(client)
+        assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+
+
+def test_revert_whose_removal_never_happened_is_swept_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """控えは「外す」だが、①のあと何も外す前に落ちた（線は元のまま）→ 片づけが消す。"""
+    from asterism_api import chat_turns
+
+    client, sid, turn = _confirm_whole(tmp_path)
+    with client:
+
+        async def boom(*a: Any, **k: Any) -> Any:
+            raise OSError("killed before the first removal")
+
+        monkeypatch.setattr(chat_turns, "revert_confirmed", boom)
+        r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/revert")
+        assert r.status_code == 502, r.text
+        monkeypatch.undo()
+        un = [x for x in _recs(client, entry="chat") if x["verb"] == "unconfirm"]
+        assert un and all(x["state"] == "pending" for x in un)
+        app = client.app
+        out = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
+        assert out["aborted"] == len(un) and out["settled"] == 0
+        assert [x for x in _recs(client, entry="chat") if x["verb"] == "unconfirm"] == []
+
+
+def test_whole_reply_confirm_killed_after_the_write_is_settled_by_the_sweep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """返事全体の ✓: ②のあと③の前に落ちた作り物。新しく書くつもりだった線がストアにあれば札ごと閉じる。"""
+    from tests.test_records_entries import _one_row_confirm
+
+    client, sid, turn, _only = _one_row_confirm(tmp_path)
+    with client:
+        real = record_store.settle
+
+        async def boom(*a: Any, **k: Any) -> Any:
+            raise RuntimeError("write failed")
+
+        monkeypatch.setattr(record_store, "settle", boom)
+        r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={})
+        assert r.status_code == 200, r.text
+        monkeypatch.setattr(record_store, "settle", real)
+        pend = [x for x in _recs(client, entry="chat") if x["state"] == "pending"]
+        assert pend
+        app = client.app
+        out = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
+        assert out["settled"] == len(pend) and out["aborted"] == 0
+        assert _check(client)["mismatches"]["X2"]["count"] == 0

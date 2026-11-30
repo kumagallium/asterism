@@ -1396,6 +1396,9 @@ def register_chat(
             raise
         except Exception as exc:  # ストアの書き込みの失敗
             logger.warning("chat revert confirmed failed", exc_info=True)
+            # 線は外れたかもしれない: 確かめを消さず書きかけで残し、起動時の片づけが
+            # 控え（何を外すつもりか）と照らして決める（外れた線の取り消しの記録を消さない）
+            ticket.leave_pending = True
             raise HTTPException(502, f"revert failed: {exc}") from exc
         if undone.get("failed"):
             return _revert_failed(session, turn, lang, undone["failed"], undone)
