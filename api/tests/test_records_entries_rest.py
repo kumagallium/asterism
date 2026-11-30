@@ -398,3 +398,69 @@ def test_whole_reply_confirm_killed_after_the_write_is_settled_by_the_sweep(
         out = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
         assert out["settled"] == len(pend) and out["aborted"] == 0
         assert _check(client)["mismatches"]["X2"]["count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 契約 §8 (f): 取り下げが meta.json の書き込みだけ落ちる → 再起動 → R3
+
+
+def test_retract_failing_only_in_meta_json_stays_pending_and_the_restart_reports_r3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from asterism_api import registry
+    from asterism_api.main import build_app
+    from tests.test_upper_questions import _app, _dataset, _OxClient, _settings, _stage
+
+    dsid = _dataset(tmp_path)
+    app, store = _app(tmp_path)
+    _stage(tmp_path, store, dsid)
+    with TestClient(app, headers=_AUTH, raise_server_exceptions=False) as client:
+        assert client.post(f"/api/datasets/{dsid}/promote").status_code == 200
+
+        def boom(*a: Any, **k: Any) -> Any:
+            raise OSError("meta.json is read-only")
+
+        monkeypatch.setattr(registry, "mark_retracted", boom)
+        r = client.post(f"/api/datasets/{dsid}/retract")
+        assert r.status_code == 500
+        monkeypatch.undo()
+        rows = [x for x in _recs(client, entry="table") if x["verb"] == "retract"]
+        assert [x["state"] for x in rows] == ["pending"]  # 書きかけで残る
+        # 置かれているかの写しは行われる（旗は外れた）
+        placed = client.get(
+            "/api/records/placements", params={"kind": "design", "limit": 100}
+        ).json()["rows"]
+        assert placed[0]["outcome"] == "removed"
+    # 再起動: meta.json は「公開中」のまま → 旗の立て直しが戻す → 取り下げは起きて戻った（R3）
+    app2 = build_app(_settings(tmp_path), oxigraph_client=_OxClient(store), start_watcher=False)
+    with TestClient(app2, headers=_AUTH) as client2:
+        rows = [x for x in _recs(client2, entry="table") if x["verb"] == "retract"]
+        assert [x["state"] for x in rows] == ["settled"]
+        rep = _check(client2)
+        assert rep["reports"]["R3"]["count"] == 1
+        assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+
+
+def test_retract_that_never_wrote_the_flag_is_swept_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """①のあと旗を書く前に落ちた（旗は公開のまま・meta.json も公開中）→ 片づけが確かめを消す。"""
+    from asterism import substrate
+    from tests.test_upper_questions import _app, _dataset, _stage
+
+    dsid = _dataset(tmp_path)
+    app, store = _app(tmp_path)
+    _stage(tmp_path, store, dsid)
+    with TestClient(app, headers=_AUTH, raise_server_exceptions=False) as client:
+        assert client.post(f"/api/datasets/{dsid}/promote").status_code == 200
+
+        async def boom(*a: Any, **k: Any) -> Any:
+            raise OSError("store down before the flag")
+
+        monkeypatch.setattr(substrate, "retract_canonical", boom)
+        assert client.post(f"/api/datasets/{dsid}/retract").status_code == 500
+        monkeypatch.undo()
+        # 旗が書けなかった → 札は取りやめ（確かめは消える）
+        assert [x for x in _recs(client, entry="table") if x["verb"] == "retract"] == []
+        rep = _check(client)
+        assert rep["mismatches"]["X2"]["count"] == 0 and rep["reports"]["R3"]["count"] == 0

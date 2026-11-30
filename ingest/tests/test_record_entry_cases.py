@@ -285,3 +285,176 @@ def test_decided_by_person_needs_a_basis() -> None:
     with pytest.raises(ValueError):
         t.declare(_confirm(f, basis=rec.BASIS_NO_SCREEN))
     t.declare(_confirm(f, kind=rec.KIND_DECIDED_BY_PERSON, basis=rec.BASIS_NO_SCREEN))
+
+
+# ---------------------------------------------------------------------------
+# 契約 §8 の例の残り（b）（c）（d）（e）。作り物の入口を record_store の札と宣言で作る
+
+
+async def _place_by_sync(c: _Client, pair: rt.FactRef, a: str, b: str) -> None:
+    """知識の同期（機械の札）が、確認済みの組の結び先の線を置き直す形。"""
+    async with rs.machine_ticket(c, rt.ENTRY_KNOWLEDGE_SYNC) as t:
+        with t.origin_as(rec.ORIGIN_MACHINE_ADDED):
+            await cw.assert_alignment(c, a, b, REL, at=AT, ticket=t)
+        t.note_resolution(pair, _line(a, b))
+
+
+async def _person_removes_line(c: _Client, line: rt.FactRef, a: str, b: str) -> None:
+    """つながりを人が消す: その線の事実への ``unconfirm`` ＋ 線を外す。"""
+    async with rs.person_ticket(c, rec.ENTRY_MANUAL_LINE) as t:
+        t.declare(
+            rt.Declaration(
+                verb=rec.VERB_UNCONFIRM,
+                fact=line,
+                at="2026-11-30T03:00:00+00:00",
+                on="fact",
+                kind=rec.KIND_DECIDED_BY_PERSON,
+                basis=rec.BASIS_NO_SCREEN,
+            )
+        )
+        await rs.begin(c, t)
+        s, tt = cw.canonical_ends(REL, a, b)
+        await cw.remove_alignment(c, s, tt, REL, ticket=t)
+
+
+def test_b_a_line_the_person_removed_is_awaiting_sync_until_the_sync_places_it_again() -> None:
+    c = _Client()
+    pair, line = _pair("s1"), _line(A, B)
+
+    async def go() -> dict[str, Any]:
+        # 話の ✓ が線を置く（話の確かめ）
+        async with rs.person_ticket(c, rec.ENTRY_CHAT, batch_key="sess:t1") as t:
+            t.declare(_confirm(line))
+            await rs.begin(c, t)
+            await cw.assert_alignment(c, A, B, REL, at=AT, ticket=t)
+        # 同じ線を知識でも確認（結び先は同じ線）
+        async with rs.person_ticket(c, rec.ENTRY_KNOWLEDGE) as t:
+            t.declare(_confirm(pair, at="2026-11-30T01:00:00+00:00"))
+            await rs.begin(c, t)
+            t.note_resolution(pair, line)
+        # 人が線を消す（台帳では確認済みのまま）
+        await _person_removes_line(c, line, A, B)
+        mid = await _report(c)
+        # 次の同期が置き直す
+        await _place_by_sync(c, pair, A, B)
+        return {"mid": mid, "after": await _report(c)}
+
+    out = _run(go())
+    r1 = out["mid"]["reports"]["R1"]
+    assert r1["count"] == 1 and r1["by_cause"] == {"awaiting-sync": 1}
+    assert r1["examples"][0]["fact"]["key"] == pair.key
+    assert out["after"]["reports"]["R1"]["count"] == 0
+    assert out["after"]["mismatches"]["X1"]["count"] == 0
+    assert out["after"]["mismatches"]["X2"]["count"] == 0
+
+
+def test_c_unconfirming_the_knowledge_that_placed_the_line_hides_the_chat_confirmation_from_r1() -> (
+    None
+):
+    """契約 §8 (c) は「話の確かめが R1『別の入口の操作で外れた』」と書くが、今の ``_r1`` は、
+    台帳の組の結び先に解決された線（``resolved_lines``）を候補から除く。知識が置いた線は必ず
+    結びを持つので、(c) の話の確かめは R1 に出ない（動きは変えない・実際の動きを固定して報告する）。
+    線の事実の軸（``/facts``）では、確かめはあるのに置かれていない（checked・not placed）。"""
+    c = _Client()
+    pair, line = _pair("s1"), _line(A, B)
+
+    async def go() -> dict[str, Any]:
+        await _confirm_pair_and_place(c, [pair], A, B)  # 知識が線を置く
+        # 話の ✓ が、既にある線に根拠を足す（話の確かめ）
+        async with rs.person_ticket(c, rec.ENTRY_CHAT, batch_key="sess:t1") as t:
+            t.declare(_confirm(line, at="2026-11-30T01:00:00+00:00"))
+            await rs.begin(c, t)
+        # 知識を取り消す → 同期が線を外す
+        pids = await rs.proposal_ids_of_fact(c, pair.id)
+        async with rs.person_ticket(c, rec.ENTRY_KNOWLEDGE) as t:
+            for pid in pids:
+                t.declare(
+                    rt.Declaration(
+                        verb=rec.VERB_UNCONFIRM, fact=pair, at="2026-11-30T02:00:00+00:00",
+                        proposal_id=pid,
+                    )
+                )  # fmt: skip
+            await rs.begin(c, t)
+            s, tt = cw.canonical_ends(REL, A, B)
+            await cw.remove_alignment(c, s, tt, REL, ticket=t)
+        return {"check": await _report(c), "line": await rs.fact_detail(c, line.id)}
+
+    out = _run(go())
+    assert out["line"]["axes"]["checked"] is True and out["line"]["axes"]["placed"] is False
+    assert out["check"]["reports"]["R1"]["count"] == 0  # 契約の例は 1（実際の動きと違う）
+    assert out["check"]["mismatches"]["X1"]["count"] == 0
+    assert out["check"]["mismatches"]["X2"]["count"] == 0
+
+
+def test_d_reverting_the_first_turn_after_the_session_with_the_evidence_turn_was_deleted() -> None:
+    c = _Client()
+    line = _line(A, B)
+
+    async def go() -> dict[str, Any]:
+        # 最初の手番が線を置く
+        async with rs.person_ticket(c, rec.ENTRY_CHAT, batch_key="sess:t1") as t:
+            t.declare(_confirm(line))
+            await rs.begin(c, t)
+            await cw.assert_alignment(c, A, B, REL, at=AT, ticket=t)
+        # 2 番目の手番が根拠を足す（この手番の話はあとで消える。確かめは残る）
+        async with rs.person_ticket(c, rec.ENTRY_CHAT, batch_key="sess:t2") as t:
+            t.declare(
+                _confirm(
+                    line, at="2026-11-30T01:00:00+00:00", evidence=("https://example.org/sent/1",)
+                )
+            )
+            await rs.begin(c, t)
+        # 話を消したので、最初の手番の取り消しは、支える手番を見つけられず線を外す
+        pids = await rs.confirmed_proposals_in_batch_key(c, "sess:t1")
+        async with rs.person_ticket(c, rec.ENTRY_CHAT, batch_key="sess:t1") as t:
+            for pid in pids:
+                t.declare(
+                    rt.Declaration(
+                        verb=rec.VERB_UNCONFIRM, fact=None, at="2026-11-30T02:00:00+00:00",
+                        proposal_id=pid, kind=rec.KIND_DECIDED_BY_PERSON,
+                        basis=rec.BASIS_NO_FINGERPRINT, intent=rt.INTENT_REMOVE,
+                    )
+                )  # fmt: skip
+            await rs.begin(c, t)
+            s, tt = cw.canonical_ends(REL, A, B)
+            await cw.remove_alignment(c, s, tt, REL, ticket=t)
+        return await _report(c)
+
+    rep = _run(go())
+    r1 = rep["reports"]["R1"]
+    assert r1["count"] == 1 and r1["by_cause"] == {"removed-by-other-entry": 1}
+    assert r1["examples"][0]["fact"]["key"] == line.key
+    assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+
+
+def test_e_a_line_a_turn_before_the_records_supports_stays_and_is_reported_as_pre_model() -> None:
+    c = _Client()
+    line = _line(A, B)
+
+    async def go() -> dict[str, Any]:
+        # この PR より前から在る線（記録の前に置かれた物）
+        async with rs.machine_ticket(c, rec.ENTRY_SCRIPT) as t:
+            await cw.assert_alignment(c, A, B, REL, at=AT, ticket=t)
+        await rs.first_copy(c)
+        # あとの手番が、その線に根拠を足す → その手番を取り消す（前の手番が支えるので線は残る）
+        async with rs.person_ticket(c, rec.ENTRY_CHAT, batch_key="sess:t2") as t:
+            t.declare(_confirm(line, at="2026-11-30T01:00:00+00:00"))
+            await rs.begin(c, t)
+        pids = await rs.confirmed_proposals_in_batch_key(c, "sess:t2")
+        async with rs.person_ticket(c, rec.ENTRY_CHAT, batch_key="sess:t2") as t:
+            for pid in pids:
+                t.declare(
+                    rt.Declaration(
+                        verb=rec.VERB_UNCONFIRM, fact=None, at="2026-11-30T02:00:00+00:00",
+                        proposal_id=pid, kind=rec.KIND_DECIDED_BY_PERSON,
+                        basis=rec.BASIS_NO_FINGERPRINT, intent=rt.INTENT_MOVE,
+                    )
+                )  # fmt: skip
+            await rs.begin(c, t)  # 線は外さない（来歴だけ引き継ぐ）
+        return await _report(c)
+
+    rep = _run(go())
+    assert rep["reports"]["R1"]["count"] == 0
+    r2 = rep["reports"]["R2"]
+    assert r2["by_kind"]["line"] == {"pre-model": 1}
+    assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
