@@ -521,3 +521,27 @@ def test_paper_confirm_updates_the_records_three_times(tmp_path: Path) -> None:
             r = _confirm(client, sid, turn["id"])
         assert r.status_code == 200, r.text
         assert n["updates"] == 3
+
+
+# ---------------------------------------------------------------------------
+# 13. 存在しない線を人が消しても、取り消しの確かめを書かない
+
+
+def test_removing_a_line_that_does_not_exist_writes_no_unconfirm(tmp_path: Path) -> None:
+    from tests.test_upper_questions import _app as t_app
+
+    app, _store = t_app(tmp_path)
+    with TestClient(app, headers=_AUTH) as client:
+        body = {
+            "source": "https://example.org/onto#A",
+            "target": "https://example.org/onto#B",
+            "relation": "equivalentClass",
+        }
+        r = client.post("/api/crosswalk/align", json={**body, "remove": True})
+        assert r.status_code == 200 and r.json()["removed"] is True  # 返事は今のまま
+        assert [x for x in _recs(client) if x["verb"] == "unconfirm"] == []
+        # 在る線を消したときは、今までどおり取り消しが書かれる
+        assert client.post("/api/crosswalk/align", json=body).status_code == 200
+        assert client.post("/api/crosswalk/align", json={**body, "remove": True}).status_code == 200
+        un = [x for x in _recs(client) if x["verb"] == "unconfirm"]
+        assert len(un) == 1 and un[0]["state"] == "settled"

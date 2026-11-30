@@ -12442,18 +12442,29 @@ def build_app(
         try:
             if body.remove or body.relation in relation_catalog.align_relations():
                 s_, t_ = crosswalk_runtime.canonical_ends(body.relation, body.source, body.target)
-                await record_tickets.decide(
-                    client,
-                    ticket,
-                    record_tickets.decision(
-                        records_mod.VERB_UNCONFIRM if body.remove else records_mod.VERB_CONFIRM,
-                        record_ticket_mod.line_fact(s_, body.relation, t_),
-                        at,
-                        single_user=cfg.single_user,
-                        on="fact" if body.remove else "proposal",
-                        says="" if body.remove else "relation",
-                    ),
-                )
+                declare = True
+                if body.remove:
+                    # 無い線を消す要求には、確かめ（取り消し）を宣言しない（返事は今のまま）
+                    from asterism import shared_vocab
+
+                    pred = relation_catalog.align_relations().get(body.relation)
+                    declare = bool(pred) and await shared_vocab._ask(
+                        client,
+                        f"ASK {{ GRAPH <{crosswalk_runtime.ALIGNMENT_GRAPH}> {{ <{s_}> <{pred}> <{t_}> }} }}",
+                    )
+                if declare:
+                    await record_tickets.decide(
+                        client,
+                        ticket,
+                        record_tickets.decision(
+                            records_mod.VERB_UNCONFIRM if body.remove else records_mod.VERB_CONFIRM,
+                            record_ticket_mod.line_fact(s_, body.relation, t_),
+                            at,
+                            single_user=cfg.single_user,
+                            on="fact" if body.remove else "proposal",
+                            says="" if body.remove else "relation",
+                        ),
+                    )
             if body.remove:
                 await crosswalk_runtime.remove_alignment(
                     client, body.source, body.target, body.relation, ticket=ticket
