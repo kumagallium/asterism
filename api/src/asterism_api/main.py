@@ -6353,41 +6353,32 @@ def build_app(
         outcome: str = "",
     ) -> None:
         """版の事実への「人が決めた」確かめ（①）。自分で開いた札だけ。運ばれた札には書かない。"""
-        live = version or meta.get("live_graph") or substrate.canonical_graph_iri(dataset_id)
-        fact = record_ticket_mod.design_fact(dataset_id, live)
-        prev = meta.get("live_graph") if meta.get("promoted") else None
-        if verb == records_mod.VERB_CONFIRM and not prev:
-            try:  # 登録簿の印より、ストアの今の版を正とする
-                prev = await substrate.live_graph_of(
-                    app.state.client, substrate.canonical_graph_iri(dataset_id)
-                )
-            except Exception:
-                prev = None
-            if prev == substrate.canonical_graph_iri(dataset_id):
-                prev = None  # 版のグラフではない（まだ公開していない）
-        replaces = (
-            (record_ticket_mod.design_fact(dataset_id, prev),)
-            if verb == records_mod.VERB_CONFIRM and prev and prev != live
-            else ()
-        )
         await record_tickets.decide(
             app.state.client,
             ticket,
-            record_tickets.decision(
+            await record_tickets.design_decision(
+                app.state.client,
                 verb,
-                fact,
+                dataset_id,
+                meta,
                 at,
                 single_user=cfg.single_user,
-                on="proposal" if verb == records_mod.VERB_CONFIRM else "fact",
+                version=version,
                 basis=basis,
-                says="design" if verb == records_mod.VERB_CONFIRM else "",
                 outcome=outcome,
-                replaces=replaces,
-                proposer=(records_mod.AGENT_UNKNOWN, "unknown")
-                if verb == records_mod.VERB_CONFIRM
-                else None,
             ),
         )
+
+    @contextlib.contextmanager
+    def _leave_pending_on_failure(ticket: record_ticket_mod.RecordTicket):
+        """公開・取り下げ・戻す・削除で、ストアの旗は書けたあとの ``meta.json`` の書き込みだけが
+        落ちたとき、確かめを書きかけ（``pending``）のまま残す（契約 §3.1）。置かれているかの写しは
+        札を閉じるときに行われる。片づけは起動時に決める。"""
+        try:
+            yield
+        except Exception:
+            ticket.leave_pending = True
+            raise
 
     def _machine_ticket(request: Request, entry: str, **kw: Any):
         """機械の処理の記録の札（合言葉つきの札を運ぶ内部の呼びなら、その札に乗る）。"""
@@ -11485,19 +11476,20 @@ def build_app(
         meta_triples = await _project_meta_graph(
             client, dataset_id, data.get("artifacts", {}), registry_root=cfg.registry_root
         )
-        meta = registry.mark_promoted(
-            cfg.registry_root,
-            dataset_id,
-            triples_promoted=triples_promoted,
-            alignment=alignment,
-            promoted_at=promoted_at,
-            canonical_graph=dataset_key,
-            live_graph=staged_iri,
-            # What "how ids are made" this publication put on the street. The next
-            # re-design compares against THIS, not against whatever is stored by
-            # then (ADR id-move-after-publish.md).
-            published_subjects=_subjects_of_design(data.get("artifacts", {})),
-        )
+        with _leave_pending_on_failure(ticket):  # 旗は書けた・meta.json だけ落ちた
+            meta = registry.mark_promoted(
+                cfg.registry_root,
+                dataset_id,
+                triples_promoted=triples_promoted,
+                alignment=alignment,
+                promoted_at=promoted_at,
+                canonical_graph=dataset_key,
+                live_graph=staged_iri,
+                # What "how ids are made" this publication put on the street. The next
+                # re-design compares against THIS, not against whatever is stored by
+                # then (ADR id-move-after-publish.md).
+                published_subjects=_subjects_of_design(data.get("artifacts", {})),
+            )
         # 共有の言葉の「答えるデータセット数」（wired.json）は公開で変わる。失敗しても
         # 公開は止めない（warning は _refresh_wired が出す）。
         await _refresh_wired(client)
@@ -11662,6 +11654,16 @@ def build_app(
                 dataset_id,
                 {"names_published_at": datetime.now(UTC).isoformat()},
             )
+            if ticket.auto_decide:  # 人が自分で押した公開だけ。版は変わらないのでまとまりだけ
+                names_at = datetime.now(UTC).isoformat()
+                await record_store_mod.try_record_batch(
+                    client,
+                    entry=records_mod.ENTRY_TABLE,
+                    batch_key=f"publish-names:{dataset_id}:{names_at}",
+                    sender=record_tickets.confirmer(cfg.single_user),
+                    round_kind="",
+                    count=len(changes),
+                )
         # 上位構造 ADR §2.3 / §2.5.3: 名前だけの公開でも、人が受けた当てはめの線（1 回だけ消費）と
         # 自分の問い（q_ ツール）は書く — promote と同じ関数。名前の違いが無くても走る。
         upper_questions = await _apply_upper_and_questions(dataset_id, client, ticket)
@@ -11703,7 +11705,8 @@ def build_app(
         now = datetime.now(UTC).isoformat()
         await _decide_design(ticket, records_mod.VERB_RETRACT, dataset_id, data["meta"], now)
         await substrate.retract_canonical(client, canonical_iri, invalidated_at=now, ticket=ticket)
-        meta = registry.mark_retracted(cfg.registry_root, dataset_id, retracted_at=now)
+        with _leave_pending_on_failure(ticket):  # 旗は書けた・meta.json だけ落ちた
+            meta = registry.mark_retracted(cfg.registry_root, dataset_id, retracted_at=now)
         # 引用対象から外れた分、共有の言葉の「答えるデータセット数」も減る。
         await _refresh_wired(client)
         # A retracted dataset leaves the Ask scope — unlist it from the togomcp
@@ -11731,7 +11734,10 @@ def build_app(
             ticket, records_mod.VERB_REINSTATE, dataset_id, data["meta"], reinstated_at
         )
         await substrate.reinstate_canonical(client, canonical_iri, ticket=ticket)
-        meta = registry.mark_reinstated(cfg.registry_root, dataset_id, reinstated_at=reinstated_at)
+        with _leave_pending_on_failure(ticket):  # 旗は書けた・meta.json だけ落ちた
+            meta = registry.mark_reinstated(
+                cfg.registry_root, dataset_id, reinstated_at=reinstated_at
+            )
         await _refresh_wired(client)  # 引用対象に戻った分、数え直す
         # Reverse the retract-time unlisting: republish the MIE against the live
         # graph that just came back into scope (best-effort).
@@ -11843,7 +11849,8 @@ def build_app(
         # leak the ADR names and this closes alongside the new meta graph).
         await substrate.drop_graph(client, substrate.meta_graph_iri(dataset_id))
         await substrate.drop_graph(client, substrate.ontology_graph_iri(dataset_id))
-        registry.delete_dataset(cfg.registry_root, dataset_id)
+        with _leave_pending_on_failure(ticket):  # 旗は書けた・登録簿だけ落ちた
+            registry.delete_dataset(cfg.registry_root, dataset_id)
         await _refresh_wired(client)
         # A deleted dataset must not linger in the togomcp catalog (best-effort).
         if cfg.togomcp_dir is not None:

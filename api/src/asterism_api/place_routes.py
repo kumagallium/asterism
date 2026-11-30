@@ -492,8 +492,9 @@ def register_place(app: FastAPI, cfg: Settings) -> None:
             ingest_result = await _ingest_own(app, dataset_id)
 
             # ③ promote（既存）。人の操作の札を開き、同じ札で公開を呼ぶ
+            # 置き場の公開は設計が画面に出ない（型の複製）。「人が決めた」確かめを公開の中で宣言する
             async with record_tickets.person(
-                request, records.ENTRY_TABLE, single_user=cfg.single_user
+                request, records.ENTRY_TABLE, single_user=cfg.single_user, auto_decide=True
             ) as ticket:
                 await _promote_own(app, dataset_id, ticket)
         except Exception:

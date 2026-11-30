@@ -961,6 +961,10 @@ async def apply_proposal(
                 }
                 before = None if created else copy.deepcopy(draft)
                 saved = chat_turns._save(root, new, at)
+                try:  # 記録の足す欄: この手番が出した行に手番の id（✓ の見分けに使う）
+                    chat_turns._stamp_rows(root, draft, saved, str(turn.get("id")), at)
+                except Exception:
+                    logger.warning("chat paper: could not stamp the rows", exc_info=True)
                 chat_turns._adopt_draft(session, saved)
                 if fresh_seed is not None:
                     chat_turns._adopt_seed(session, saved, fresh_seed)

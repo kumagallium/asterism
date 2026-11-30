@@ -1375,10 +1375,15 @@ async def confirm_attach(
         d = (decisions or {}).get(b["column"])
         if d in ("bind", "skip"):
             b["decided"] = d
+    is_paper = att.get("kind") == "document"
+    # ①: 公開が書く版（と、表の結ぶ列の線）の確かめ。公開の内部の呼びは札を運ぶだけで宣言しない
+    # （「運ばれた札には宣言しない」の決まりは公開のルートの側。札の持ち主＝この ✓ が宣言する）
+    written = await _declare_publish(
+        app, cfg, ticket, att, reply, decisions, at=at, is_paper=is_paper
+    )
     http = make_http(app, token, llm_headers, ticket=ticket)
     ctx = _Ctx(app, cfg, http, lang, lambda **_: None)
     try:
-        is_paper = att.get("kind") == "document"
         if not is_paper:  # 論文は結ぶ列も公開する名前も無い — promote だけ
             _write_upper(cfg, dataset_id, reply.get("bindings") or [], turn["batch"], at)
             res = await http.post(f"/api/datasets/{dataset_id}/publish-names")
@@ -1394,6 +1399,10 @@ async def confirm_attach(
     except Exception as exc:
         logger.warning("attach publish failed: %s", exc, exc_info=True)
         await http.aclose()
+        # 公開できなかった: ①で書いた確かめは要らない（札が閉じるときに確定させない）
+        if not ticket.leave_pending:  # 旗は書けて meta.json だけ落ちたときは、書きかけのまま残す
+            with contextlib.suppress(Exception):
+                await record_store.discard_written(app.state.client, ticket, written)
         reply["notes"] = [*notes, chat_turns.note("commit_error", text(lang, "commit_error"))]
         return turn, None, None
     await http.aclose()
@@ -1401,6 +1410,85 @@ async def confirm_attach(
     turn["before"] = None
     turn["commit"] = commit
     return turn, commit, followup
+
+
+async def _declare_publish(
+    app: FastAPI,
+    cfg: Settings,
+    ticket: RecordTicket,
+    att: dict,
+    reply: dict,
+    decisions: dict[str, str] | None,
+    *,
+    at: str,
+    is_paper: bool,
+) -> list[str]:
+    """✓ の中の公開の確かめを①で書く（札の持ち主＝この ✓ が宣言する）。返り = 書いた確かめの IRI。
+
+    * 版（表・論文の公開）: 「人が決めた」＋指紋なし（設計を出して指紋を運ぶ形は P1）
+    * 結ぶ列の線（表だけ）: 要求の ``bindings``（画面が出した列ごとの「結ぶ／結ばない」）に
+      載っていて「結ぶ」の列は「人が見て確かめた」。載っていない結ぶ列（機械の既定のまま）は確かめを作らない
+      （公開の副作用の当てはめ＝``machine-added``）。人が選んだか既定のままかは区別できない
+      （画面は全部の列を送る）ので、要求に載った列は見て確かめた扱い
+
+    書けなければ :class:`RecordWriteFailed`（何も書かずに失敗）。人の札でなければ何もしない。"""
+    from asterism import crosswalk_runtime
+    from asterism import record_ticket as rt
+
+    from asterism_api import record_tickets
+
+    if not ticket.is_person:
+        return []
+    dataset_id = str(att.get("dataset_id") or "")
+    data = registry.load_dataset(cfg.registry_root, dataset_id)
+    if data is None:
+        return []
+    meta = data.get("meta") or {}
+    client = app.state.client
+    before = len(ticket.written_confirmations)
+    try:
+        ticket.declare(
+            await record_tickets.design_decision(
+                client,
+                records.VERB_CONFIRM,
+                dataset_id,
+                meta,
+                at,
+                single_user=cfg.single_user,
+                version=meta.get("graph_iri"),
+                basis=records.BASIS_NO_FINGERPRINT,
+            )
+        )
+        if not is_paper:
+            seen_cols = {c for c, d in (decisions or {}).items() if d == "bind"}
+            done: set[str] = set()
+            for b in reply.get("bindings") or []:
+                if b.get("column") not in seen_cols or not b.get("subject") or not b.get("term"):
+                    continue
+                iri = _predicate_iri(data, str(b["subject"]))
+                if not iri:
+                    continue
+                s_, t_ = crosswalk_runtime.canonical_ends("equivalentProperty", iri, b["term"])
+                fact = rt.line_fact(s_, "equivalentProperty", t_)
+                if fact.id in done:
+                    continue
+                done.add(fact.id)
+                ticket.declare(
+                    rt.Declaration(
+                        verb=records.VERB_CONFIRM,
+                        fact=fact,
+                        at=at,
+                        says="relation",
+                        proposer=(records.AGENT_MACHINE, "name-match"),
+                        kind=records.KIND_SEEN_BY_PERSON,
+                        intent=rt.INTENT_WRITE,
+                    )
+                )
+        await record_store.begin(client, ticket)
+    except Exception as exc:
+        logger.warning("chat attach: could not write the record", exc_info=True)
+        raise chat_turns.RecordWriteFailed(str(exc)) from exc
+    return ticket.written_confirmations[before:]
 
 
 def _predicate_iri(data: dict, ref: str) -> str | None:

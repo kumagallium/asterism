@@ -92,19 +92,88 @@ def decision(
     )
 
 
-async def decide(client: Any, ticket: rt.RecordTicket, *decls: rt.Declaration) -> None:
+async def design_decision(
+    client: Any,
+    verb: str,
+    dataset_id: str,
+    meta: dict[str, Any],
+    at: str,
+    *,
+    single_user: bool,
+    version: str | None = None,
+    basis: str = rec.BASIS_NO_SCREEN,
+    outcome: str = "",
+) -> rt.Declaration:
+    """版の事実への「人が決めた」確かめの宣言（公開・取り下げ・戻す・削除）。公開は前の版を
+    ``replaces`` に持つ。"""
+    from asterism import substrate
+
+    live = version or meta.get("live_graph") or substrate.canonical_graph_iri(dataset_id)
+    fact = rt.design_fact(dataset_id, live)
+    prev = meta.get("live_graph") if meta.get("promoted") else None
+    if verb == rec.VERB_CONFIRM and not prev:
+        try:  # 登録簿の印より、ストアの今の版を正とする
+            prev = await substrate.live_graph_of(client, substrate.canonical_graph_iri(dataset_id))
+        except Exception:
+            prev = None
+        if prev == substrate.canonical_graph_iri(dataset_id):
+            prev = None  # 版のグラフではない（まだ公開していない）
+    replaces = (
+        (rt.design_fact(dataset_id, prev),)
+        if verb == rec.VERB_CONFIRM and prev and prev != live
+        else ()
+    )
+    return decision(
+        verb,
+        fact,
+        at,
+        single_user=single_user,
+        on="proposal" if verb == rec.VERB_CONFIRM else "fact",
+        basis=basis,
+        says="design" if verb == rec.VERB_CONFIRM else "",
+        outcome=outcome,
+        replaces=replaces,
+        proposer=(rec.AGENT_UNKNOWN, "unknown") if verb == rec.VERB_CONFIRM else None,
+    )
+
+
+async def decide(
+    client: Any, ticket: rt.RecordTicket, *decls: rt.Declaration, owner: bool = False
+) -> list[str]:
     """①: 自分で開いた人の札だけ、確かめを宣言して書きかけで書く。運ばれた札・機械の札には
-    何もしない。書けなければ 503（今の正には何も書いていない）。"""
-    if client is None or not ticket.is_person or not ticket.auto_decide or not decls:
-        return
+    何もしない。書けなければ 503（今の正には何も書いていない）。返り = 書いた確かめの IRI
+    （宣言と同じ順。②で一部が不成立のとき :func:`drop` で取りやめる）。
+
+    ``owner`` ＝この札の持ち主（札を開いた ✓ のルート）が、運んだ内部の呼びの中身（公開）の
+    確かめを宣言するとき。``auto_decide`` を見ない（運ばれた札の側のルートは、持ち主の宣言を
+    重ねない）。"""
+    if client is None or not ticket.is_person or not decls:
+        return []
+    if not owner and not ticket.auto_decide:
+        return []
     from fastapi import HTTPException
 
+    before = len(ticket.written_confirmations)
     for d in decls:
         ticket.declare(d)
     try:
         await record_store.begin(client, ticket)
     except Exception as exc:
         raise HTTPException(503, "確かめの記録を書けませんでした") from exc
+    return ticket.written_confirmations[before:]
+
+
+async def drop(client: Any, ticket: rt.RecordTicket, iris: list[str]) -> None:
+    """②で不成立だった物の確かめを取りやめる（①で書いた分のうち ``iris``）。失敗は握る
+    （書きかけが残れば、起動時の片づけが決める）。"""
+    if client is None or not iris:
+        return
+    try:
+        await record_store.discard_written(client, ticket, iris)
+    except Exception:
+        import logging
+
+        logging.getLogger(__name__).warning("record: could not drop declarations", exc_info=True)
 
 
 def machine(

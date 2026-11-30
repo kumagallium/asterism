@@ -2219,6 +2219,53 @@ async def _declare_only(
         raise RecordWriteFailed(str(exc)) from exc
 
 
+async def declare_commit_plan(
+    client: Any,
+    ticket: RecordTicket,
+    plan: Any,
+    at: str,
+    *,
+    ai_drafted: bool = False,
+    basis: str = rec.BASIS_NO_SCREEN,
+) -> None:
+    """画面の無い確定（テーマを直に確定）の確かめを①で書く。確定する人の線ごとに「人が決めた」。
+
+    線が今は無い → 新しく置く（``write``）。既にある → 根拠の追加（足す根拠が無ければ
+    ``nothing``）。
+    機械が足す線（接地など）には書かない。失敗は :class:`RecordWriteFailed`。"""
+    confirmer = ticket.confirmer or (rec.AGENT_PERSON, "local-user")
+    for ln in plan.lines:
+        if ln.machine:
+            continue
+        exists = await themes._line_exists(client, ln)
+        if not exists:
+            intent, says, evidence = rt.INTENT_WRITE, "relation", tuple(ln.evidence)
+        else:
+            before = await themes._evidence_of(client, ln) if ln.evidence else set()
+            fresh = tuple(e for e in ln.evidence if e not in before)
+            intent = rt.INTENT_EVIDENCE if fresh else rt.INTENT_NOTHING
+            says, evidence = "evidence-added", fresh
+        ticket.declare(
+            rt.Declaration(
+                verb=rec.VERB_CONFIRM,
+                fact=rt.line_fact(ln.source, ln.relation, ln.target),
+                at=at,
+                says=says,
+                evidence=evidence,
+                evidence_text=ln.reason or "",
+                proposer=(rec.AGENT_AI, "unknown-model") if ai_drafted else confirmer,
+                kind=rec.KIND_DECIDED_BY_PERSON,
+                basis=basis,
+                intent=intent,
+            )
+        )
+    try:
+        await record_store.begin(client, ticket)
+    except Exception as exc:
+        logger.warning("theme commit: could not write the record", exc_info=True)
+        raise RecordWriteFailed(str(exc)) from exc
+
+
 async def confirm_only(
     session: dict,
     turn_id: str,
@@ -2948,6 +2995,59 @@ async def _line_name(client: Any, ln: dict, lg: str) -> str:
     if rel is None or rel not in graph_diff.REL_SENTENCE[lg]:
         return f"{name(ln['source'])} - {name(ln['target'])}"
     return graph_diff.REL_SENTENCE[lg][rel].format(s=name(ln["source"]), o=name(ln["target"]))
+
+
+async def plan_revert(
+    session: dict, turn: dict, *, client: Any, root: Any
+) -> dict[str, str]:
+    """確認済みの手番の取り消しが、事実（線）ごとに何をするつもりかの控え → ``{事実の ID: 控え}``。
+
+    :func:`revert_confirmed` の線の段（1・1b）と同じ決め方で、書き換えの前に読むだけ:
+    線を外す＝``remove``／ほかの手番が支える線＝来歴を引き継ぎ先へ移す（``move``）／既にあった線に
+    足した根拠＝根拠だけ外す（``remove-evidence``）。控えに無い事実は何も外さない（``nothing``）。"""
+    from asterism_api.chat_sweep import INTENT_REMOVE_EVIDENCE
+
+    commit = turn.get("commit") or {}
+    batch = commit.get("batch")
+    batches = {batch} if batch else set()
+    for t in session["turns"]:
+        c = t.get("commit")
+        if isinstance(c, dict) and c.get("batch") == batch:
+            batches |= {
+                str(r["batch"]) for r in t.get("confirmed") or []
+                if isinstance(r, dict) and r.get("batch")
+            }  # fmt: skip
+    plan: dict[str, str] = {}
+    gone: set[tuple[str, str, str]] = set()
+    if batches:
+        mine = [
+            ln for ln in await crosswalk_runtime.list_alignments(client)
+            if ln.get("batch") in batches
+        ]  # fmt: skip
+        index = chat_sessions.supporter_index(root, current=session) if mine else {}
+        for ln in mine:
+            trip = (ln["source"], ln["relation"], ln["target"])
+            supporters = chat_sessions.supporting_commits(
+                index, trip, list(ln.get("evidence") or []), exclude_batches=batches
+            )
+            plan[rt.line_fact(*trip).id] = rt.INTENT_MOVE if supporters else rt.INTENT_REMOVE
+            if not supporters:
+                gone.add(trip)
+    supported = [sp for sp in commit.get("supported") or [] if isinstance(sp, dict)]
+    for t in session["turns"]:
+        c = t.get("commit")
+        if isinstance(c, dict) and c.get("batch") == batch:
+            supported += [
+                sp for r in t.get("confirmed") or [] if isinstance(r, dict)
+                for sp in r.get("supported") or [] if isinstance(sp, dict)
+            ]  # fmt: skip
+    for sp in supported:
+        trip = (str(sp.get("source")), str(sp.get("relation")), str(sp.get("target")))
+        fid = rt.line_fact(*trip).id
+        if trip in gone or fid in plan or not sp.get("evidence"):
+            continue
+        plan[fid] = INTENT_REMOVE_EVIDENCE
+    return plan
 
 
 async def revert_confirmed(

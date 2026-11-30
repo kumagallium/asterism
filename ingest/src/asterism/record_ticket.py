@@ -197,6 +197,8 @@ class RecordTicket:
     closed: bool = False
     #: ①で書いた物（取りやめ・確定が使う）。確かめの IRI と、この札が作った提案の IRI。
     written_confirmations: list[str] = field(default_factory=list)
+    #: ①で書き終えた宣言の数（``begin`` を札ごとに複数回呼べるようにする）。
+    begun: int = 0
     written_proposals: list[str] = field(default_factory=list)
     opened_at: str = ""
     _origin_stack: list[str] = field(default_factory=list)

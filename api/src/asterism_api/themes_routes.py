@@ -31,6 +31,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import io
 import logging
 import re
@@ -49,7 +50,7 @@ from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from asterism_api import chat_seed, record_tickets, registry
+from asterism_api import chat_seed, chat_turns, record_tickets, registry
 from asterism_api.converse_routes import _llm_coords, _llm_max_tokens, _record_usage
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
@@ -701,14 +702,25 @@ def register_themes(
         payload = body.model_dump()
         payload["id"] = theme_id
         try:
+            at = _now()
+
+            async def first_write(plan: Any) -> None:  # 確かめの①（画面が無い確定）
+                if ticket.is_person and ticket.auto_decide:
+                    await chat_turns.declare_commit_plan(
+                        _client(), ticket, plan, at, ai_drafted=bool(payload.get("ai_drafted"))
+                    )
+
             async with lock, record_tickets.person(
-                request, records.ENTRY_CHAT, single_user=cfg.single_user
+                request, records.ENTRY_CHAT, single_user=cfg.single_user, auto_decide=True
             ) as ticket:
                 out = await themes.commit_theme(
-                    _client(), cfg.registry_root, payload, at=_now(), ticket=ticket
-                )
+                    _client(), cfg.registry_root, payload, at=at, ticket=ticket,
+                    before_write=first_write,
+                )  # fmt: skip
         except themes.ThemeError as exc:
             raise _fail(exc) from exc
+        except chat_turns.RecordWriteFailed as exc:
+            raise HTTPException(503, "確かめの記録を書けませんでした") from exc
         except Exception as exc:
             logger.warning("theme commit failed", exc_info=True)
             raise HTTPException(502, f"theme write failed: {exc}") from exc
@@ -832,6 +844,86 @@ def register_themes(
             raise _fail(exc) from exc
         return JSONResponse({"theme": theme})
 
+    async def _declare_theme_removal(
+        theme_id: str, ticket: Any
+    ) -> dict[str, list[tuple[str, str]]]:
+        """テーマを取り除くの確かめ（①・画面なし）。外す見込みの線・用語ごとに、そのテーマのまとまりの
+        提案（線）・事実（用語）への ``unconfirm``。実際に外れなかった物の確かめは、外したあと
+        :func:`_drop_kept` が取りやめる（ほかのテーマが持つ線・消せなかった物は何も書かない）。
+        返り = ``{"lines": [(線の鍵 ``from|rel|to``, 確かめの IRI)], "terms": [(slug, IRI)]}``。"""
+        from asterism import crosswalk_runtime, record_store
+        from asterism import record_ticket as rt
+
+        out: dict[str, list[tuple[str, str]]] = {"lines": [], "terms": []}
+        if not ticket.is_person or not ticket.auto_decide:
+            return out
+        data = themes.ensure_migrated(cfg.registry_root)
+        theme = next((t for t in data["themes"] if t["id"] == theme_id), None)
+        if theme is None:
+            return out
+        client = _client()
+        at = _now()
+        single = cfg.single_user
+        others = [t for t in data["themes"] if t["id"] != theme_id]
+        other_lines = {
+            (str(r.get("from")), str(r.get("relation")), str(r.get("to")))
+            for t in others
+            for r in t.get("relations") or []
+            if isinstance(r, dict)
+        }
+        other_uses = {s for t in others for s in (t.get("uses") or [])}
+        try:
+            batch_of = {
+                (ln["source"], ln["relation"], ln["target"]): str(ln.get("batch") or "")
+                for ln in await crosswalk_runtime.list_alignments(client)
+            }
+        except Exception:
+            batch_of = {}
+        decls: list[Any] = []
+        keys: list[tuple[str, str]] = []
+        for r in theme.get("relations") or []:
+            trip = (str(r.get("from")), str(r.get("relation")), str(r.get("to")))
+            if trip in other_lines:
+                continue
+            fact = rt.line_fact(trip[0], trip[1], trip[2])
+            for pid in await record_store.confirmed_proposals_of_fact_in_batch(
+                client, fact.id, batch_of.get(trip, "")
+            ):
+                d = record_tickets.decision(
+                    records.VERB_UNCONFIRM, fact, at, single_user=single, on="proposal"
+                )
+                decls.append(dataclasses.replace(d, proposal_id=pid, fact=None))
+                keys.append(("line", "|".join(trip)))
+        for slug in theme.get("minted") or []:
+            if slug in other_uses:
+                continue
+            decls.append(
+                record_tickets.decision(
+                    records.VERB_UNCONFIRM,
+                    rt.term_fact(shared_vocab.term_iri(slug)),
+                    at,
+                    single_user=single,
+                )
+            )
+            keys.append(("term", str(slug)))
+        got = await record_tickets.decide(client, ticket, *decls)
+        for (kind, key), iri in zip(keys, got, strict=False):
+            out["lines" if kind == "line" else "terms"].append((key, iri))
+        return out
+
+    async def _drop_kept(
+        declared: dict[str, list[tuple[str, str]]], result: dict, ticket: Any
+    ) -> None:
+        """実際に外れなかった線・用語の確かめを取りやめる（契約 §4.3）。"""
+        gone_lines = {
+            "|".join((str(r.get("from")), str(r.get("relation")), str(r.get("to"))))
+            for r in result.get("removed_relations") or []
+        }
+        gone_terms = {str(c.get("slug")) for c in result.get("removed_concepts") or []}
+        stay = [iri for key, iri in declared["lines"] if key not in gone_lines]
+        stay += [iri for key, iri in declared["terms"] if key not in gone_terms]
+        await record_tickets.drop(_client(), ticket, stay)
+
     @app.delete("/api/themes/{theme_id}", dependencies=list(write_auth))
     async def theme_delete(theme_id: str, request: Request) -> JSONResponse:
         """テーマ単位の取り消し。テーマと、**ほかのテーマの問いにもデータの線にも使われていない**
@@ -840,11 +932,13 @@ def register_themes(
         / ``has_lines``）。"""
         try:
             async with lock, record_tickets.person(
-                request, records.ENTRY_CHAT, single_user=cfg.single_user
+                request, records.ENTRY_CHAT, single_user=cfg.single_user, auto_decide=True
             ) as ticket:
+                declared = await _declare_theme_removal(theme_id, ticket)
                 result = await themes.remove_theme_cascade(
                     _client(), cfg.registry_root, theme_id, ticket=ticket
                 )
+                await _drop_kept(declared, result, ticket)
         except themes.ThemeError as exc:
             raise _fail(exc) from exc
         except Exception as exc:

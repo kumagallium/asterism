@@ -59,6 +59,7 @@ from asterism_api import (
     chat_point,
     chat_reader,
     chat_route,
+    chat_sweep,
     chat_tables,
     chat_turns,
     llm_roles,
@@ -267,40 +268,9 @@ def register_chat(
         return app.state.client
 
     async def _sweep(client: Any, items: list[record_store.PendingItem]) -> dict[str, str]:
-        """起動時の片づけの決まり（契約 §3.3「話・論文の ✓」「話の取り消し」）。
-
-        * ✓ で新しく置くつもりだった線（``write``）: 線がストアにあれば閉じ・無ければ消す
-        * 根拠の追加（``evidence``）: 足すはずだった根拠のどれかが線にあれば閉じ・無ければ消す
-        * 何も足さない（``nothing``）・取り消し（``revert``）: 話の手番が確認済み／取り消し済みに
-          なっていれば閉じ・なっていなければ消す（話が読めなければ書きかけのまま）"""
-        from asterism.crosswalk_runtime import ALIGNMENT_GRAPH, _alignment_iri
-
-        lines = await record_store.read_store_facts(client, rt.KIND_LINES)
-        out: dict[str, str] = {}
-        for it in items:
-            ok: bool | None
-            if it.intent == rt.INTENT_WRITE and it.fact is not None:
-                ok = it.fact.id in lines
-            elif it.intent == rt.INTENT_EVIDENCE and it.fact is not None:
-                s, t, r = it.fact.parts
-                res = await client.sparql_select(
-                    f"SELECT ?e WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{_alignment_iri(s, r, t)}> "
-                    f"<http://www.w3.org/ns/prov#wasDerivedFrom> ?e }} }}"
-                )
-                have = {b["e"]["value"] for b in res.get("results", {}).get("bindings", [])}
-                ok = bool(have & set(it.evidence))
-            elif it.intent in (rt.INTENT_NOTHING, "revert"):
-                found = chat_sessions.turn_of_batch(root, it.batch_key)
-                if found is None:
-                    continue  # 話が無い・読めない。書きかけのまま
-                sess = chat_sessions.load_session(root, found["session_id"]) or {}
-                turns = sess.get("turns") or []
-                st = next((t.get("state") for t in turns if t.get("id") == found["turn_id"]), None)
-                ok = st == ("confirmed" if it.intent == rt.INTENT_NOTHING else "reverted")
-            else:
-                continue
-            out[it.id] = record_store.SWEEP_SETTLE if ok else record_store.SWEEP_ABORT
-        return out
+        """起動時の片づけの決まり（契約 §3.3「話・論文の ✓」「話の取り消し」）。札（＝まとまりの鍵）
+        ごとに決める。詳しい決まりは :mod:`asterism_api.chat_sweep`。"""
+        return await chat_sweep.sweep(client, root, items)
 
     async def _chat_reader(t0: str) -> tuple[list[dict[str, Any]], int]:
         """検査 X3 の入力: T0 より後に 1 行ずつ ✓ した控え（手番の ``confirmed``）。"""
@@ -1158,6 +1128,8 @@ def register_chat(
             )
         except chat_turns.TurnRefused as exc:
             raise _refused(exc) from exc
+        except chat_turns.RecordWriteFailed as exc:  # ①（何も書いていない）
+            raise HTTPException(503, "確かめの記録を書けませんでした") from exc
         saved = _save_after_confirm(session, None, lang)
         return turn, commit, followup, saved
 
@@ -1197,6 +1169,8 @@ def register_chat(
                 )  # fmt: skip
             except chat_turns.TurnRefused as exc:
                 raise _refused(exc) from exc
+            except chat_turns.RecordWriteFailed as exc:  # ①（何も書いていない）
+                raise HTTPException(503, "確かめの記録を書けませんでした") from exc
             if commit is None:  # 公開できなかった（commit_error は手番に付いている）
                 return turn, None, None, _save_after_confirm(session, None, lang)
             paper["promoted"] = True
@@ -1373,8 +1347,13 @@ def register_chat(
         try:
             # その手番のまとまりの提案に確かめがある行だけ、取り消す（提案が無い＝前から在る物は
             # 何も書かない）。①は書き換えの前
-            for pid in await record_store.confirmed_proposals_in_batch_key(
-                _client(), str(target.get("batch") or "")
+            intents = await chat_turns.plan_revert(session, target, client=_client(), root=root)
+            for pid, fid in sorted(
+                (
+                    await record_store.confirmed_proposal_facts_in_batch_key(
+                        _client(), str(target.get("batch") or "")
+                    )
+                ).items()
             ):
                 ticket.declare(
                     rt.Declaration(
@@ -1384,7 +1363,7 @@ def register_chat(
                         proposal_id=pid,
                         kind=records.KIND_DECIDED_BY_PERSON,
                         basis=records.BASIS_NO_FINGERPRINT,
-                        intent="revert",
+                        intent=intents.get(fid, rt.INTENT_NOTHING),
                     )
                 )
             try:

@@ -54,6 +54,7 @@ from asterism import (
     sky_view,
     themes,
 )
+from asterism import record_ticket as rt
 from asterism.grounding import term_display_name
 from asterism.mapping_ir_read import MappingIRView, read_mapping_ir
 from asterism_step0.graph_propose import (
@@ -768,6 +769,7 @@ def register_consult_graph(
                 request,
                 records.ENTRY_CONSULT,
                 single_user=bool(getattr(cfg, "single_user", True)),
+                auto_decide=True,
             ) as ticket:
                 return await _apply_home(body, ticket)
         return await _apply_dataset(body)
@@ -860,6 +862,54 @@ def register_consult_graph(
             symmetric = relation_catalog.symmetric_pair_predicates()  # 足した関係も
             return back if plan["relation"] in symmetric and back in have else None
 
+        # ①: 画面が無い（ホームの相談の図）— 当てる線ごとに「人が決めた」確かめ（画面なし）を
+        # 先に書く。閉じた規則で断られた線の確かめは、②のあとで取りやめる
+        decl_of: dict[int, str] = {}
+        if ticket.is_person:
+            sim = set(have)
+            idx: list[int] = []
+            decls: list[Any] = []
+            for plan in plans:
+                if plan["action"] == "add":
+                    hit = found(plan)
+                    if hit is not None:
+                        continue
+                    s_, t_ = crosswalk_runtime.canonical_ends(
+                        plan["relation"], plan["source"], plan["target"]
+                    )
+                    sim.add((plan["source"], plan["relation"], plan["target"]))
+                    proposer = (
+                        (records.AGENT_AI, "unknown-model")
+                        if body.drafted_by == "ai"
+                        else None
+                    )
+                    decls.append(
+                        record_tickets.decision(
+                            records.VERB_CONFIRM,
+                            rt.line_fact(s_, plan["relation"], t_),
+                            at,
+                            single_user=bool(getattr(cfg, "single_user", True)),
+                            on="proposal",
+                            says="relation",
+                            proposer=proposer,
+                        )
+                    )
+                else:
+                    here0 = found(plan)
+                    if here0 is None:
+                        continue
+                    decls.append(
+                        record_tickets.decision(
+                            records.VERB_UNCONFIRM,
+                            rt.line_fact(here0[0], here0[1], here0[2]),
+                            at,
+                            single_user=bool(getattr(cfg, "single_user", True)),
+                        )
+                    )
+                idx.append(plan["index"])
+            got = await record_tickets.decide(client, ticket, *decls)
+            decl_of = dict(zip(idx, got, strict=False))
+
         for plan in plans:
             here = found(plan)
             if plan["action"] == "add" and here is not None:
@@ -898,6 +948,8 @@ def register_consult_graph(
                     }
                 )
             except ValueError as exc:  # 閉じた規則で断られた（循環・種別・まだ作っていない用語 …）
+                if plan["index"] in decl_of:
+                    await record_tickets.drop(client, ticket, [decl_of[plan["index"]]])
                 msg = str(exc)
                 reason = "invalid"
                 if msg == "cycle":

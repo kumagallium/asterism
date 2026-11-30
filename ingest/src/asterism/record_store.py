@@ -549,8 +549,11 @@ def _agent_iri(kind: str, name: str, self_reported: bool = False) -> tuple[str, 
     )
 
 
-def _confirmation_triples(ticket: rt.RecordTicket, now: str) -> tuple[str, list[str], list[str]]:
-    """確かめの宣言から、①で書く文（1 つの ``INSERT DATA`` の中身）と、確かめ・提案の IRI。"""
+def _confirmation_triples(
+    ticket: rt.RecordTicket, now: str, start: int = 0
+) -> tuple[str, list[str], list[str]]:
+    """確かめの宣言（``start`` 番目から）から、①で書く文（1 つの ``INSERT DATA`` の中身）と、
+    確かめ・提案の IRI。"""
     if ticket.confirmer is None:
         raise ValueError("a person ticket needs a confirmer")
     parts: list[str] = []
@@ -575,7 +578,7 @@ def _confirmation_triples(ticket: rt.RecordTicket, now: str) -> tuple[str, list[
     parts.append(btrip + " .")
     by_iri, by_trip = _agent_iri(*ticket.confirmer)
     parts.append(by_trip)
-    for d in ticket.declarations:
+    for d in ticket.declarations[start:]:
         target_id: str
         triple_target: str
         if d.on == "proposal":
@@ -662,13 +665,30 @@ def _confirmation_triples(ticket: rt.RecordTicket, now: str) -> tuple[str, list[
 async def begin(client: Any, ticket: rt.RecordTicket) -> None:
     """①確かめを書きかけ（``pending``）で書く。**1 回の更新**。宣言が無ければ何も書かない。
 
-    失敗は呼び手へ上げる（その操作を失敗にする。今の正には何も書いていない）。"""
-    if not ticket.declarations:
+    失敗は呼び手へ上げる（その操作を失敗にする。今の正には何も書いていない）。
+
+    1 つの札で複数回呼べる（論文の ✓ は、版の確かめを公開の前に・行の確かめを下書きの確定の前に
+    書く）。2 回目からは、まだ書いていない宣言だけを書く。"""
+    start = ticket.begun
+    if len(ticket.declarations) <= start:
         return
-    body, confirmations, proposals = _confirmation_triples(ticket, now_iso())
+    body, confirmations, proposals = _confirmation_triples(ticket, now_iso(), start)
     await client.sparql_update(f"INSERT DATA {{ GRAPH <{rec.RECORDS_GRAPH}> {{ {body} }} }}")
-    ticket.written_confirmations = confirmations
-    ticket.written_proposals = proposals
+    ticket.written_confirmations = [*ticket.written_confirmations, *confirmations]
+    ticket.written_proposals = [*ticket.written_proposals, *proposals]
+    ticket.begun = len(ticket.declarations)
+
+
+async def discard_written(client: Any, ticket: rt.RecordTicket, iris: list[str]) -> None:
+    """①で書いた確かめのうち ``iris`` を、閉じる前に取りやめる（②が不成立で確かめが要らなく
+    なったとき。札が ``settle`` で一緒に閉じてしまわないように）。書いた提案のうち、ほかの確かめが
+    相手にしていない物も消す。"""
+    iris = [i for i in iris if i in ticket.written_confirmations]
+    if not iris:
+        return
+    stmt = _abort_by_iris(iris, await _proposals_of(client, iris))
+    await client.sparql_update(stmt)
+    ticket.written_confirmations = [i for i in ticket.written_confirmations if i not in iris]
 
 
 def _settle_statement(ticket: rt.RecordTicket) -> str:
@@ -1257,6 +1277,42 @@ async def confirmed_proposals_in_batch_key(client: Any, batch_key: str) -> list[
     return sorted(_v(b, "p").rsplit("/", 1)[-1] for b in rows)
 
 
+async def confirmed_proposals_of_fact_in_batch(
+    client: Any, fact_id: str, batch_key: str
+) -> list[str]:
+    """その事実への提案のうち、そのまとまりの鍵（入口は問わない）で、確かめ（``confirm``・確定）
+    がある物の ID。テーマを取り除くが「そのテーマのまとまりの提案」を探すのに使う。"""
+    if not batch_key:
+        return []
+    R = rec.rec
+    rows = await _rows(
+        client,
+        f"SELECT DISTINCT ?p WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?p a <{R('Proposal')}> ; <{R('fact')}> <{_iri(rec.RESOURCE_FACT, fact_id)}> ; "
+        f"<{R('batch')}> ?b . ?b <{R('batchKey')}> {_lit(batch_key)} . "
+        f"?c <{R('of')}> ?p ; <{R('verb')}> {_lit(rec.VERB_CONFIRM)} ; "
+        f"<{R('state')}> {_lit(rec.STATE_SETTLED)} }} }}",
+    )
+    return sorted(_v(b, "p").rsplit("/", 1)[-1] for b in rows)
+
+
+async def confirmed_proposal_facts_in_batch_key(client: Any, batch_key: str) -> dict[str, str]:
+    """:func:`confirmed_proposals_in_batch_key` と同じ提案を、``{提案の ID: 事実の ID}`` で返す
+    （取り消しが、提案ごとに「何を外すつもりか」を控えるのに使う）。"""
+    if not batch_key:
+        return {}
+    R = rec.rec
+    rows = await _rows(
+        client,
+        f"SELECT DISTINCT ?p ?f WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?p a <{R('Proposal')}> ; <{R('fact')}> ?f ; <{R('batch')}> ?b . "
+        f"?b <{R('batchKey')}> {_lit(batch_key)} . "
+        f"?c <{R('of')}> ?p ; <{R('verb')}> {_lit(rec.VERB_CONFIRM)} ; "
+        f"<{R('state')}> {_lit(rec.STATE_SETTLED)} }} }}",
+    )
+    return {_v(b, "p").rsplit("/", 1)[-1]: _v(b, "f").rsplit("/", 1)[-1] for b in rows}
+
+
 async def facts_with_confirmation(client: Any, fact_ids: list[str]) -> set[str]:
     """確かめ（``confirm``・書きかけを含む）が既にある事実の ID。返事全体の ✓ が、前に 1 行ずつ
     ✓ 済みの行に確かめを重ねて書かないために引く。"""
@@ -1413,8 +1469,31 @@ async def store_state_sweep(client: Any, items: list[PendingItem]) -> dict[str, 
             continue
         if sk not in cache:
             cache[sk] = await read_store_facts(client, sk)
-        out[it.id] = SWEEP_SETTLE if (f.id in cache[sk]) == expect else SWEEP_ABORT
+        present = f.id in cache[sk]
+        if present == expect:
+            out[it.id] = SWEEP_SETTLE
+        elif sk == rt.KIND_VERSIONS and not expect and await _rebuilt_after(client, f.id, it.at):
+            # 取り下げは起きて（旗が外れた）、この起動の旗の立て直しが公開へ戻した（契約 §3.3）
+            out[it.id] = SWEEP_SETTLE
+        else:
+            out[it.id] = SWEEP_ABORT
     return out
+
+
+async def _rebuilt_after(client: Any, fact_id: str, at: str) -> bool:
+    """その版が、確かめの時刻以降に「外れた」と写り、そのあと「置かれた」と写り直したか
+    （取り下げが起きて、旗の立て直しが戻した形）。"""
+    rows = await _rows(
+        client,
+        f"SELECT ?o ?at WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?pl a <{rec.rec(rec.CLASS_PLACEMENT)}> ; "
+        f"<{rec.rec('fact')}> <{_iri(rec.RESOURCE_FACT, fact_id)}> ; "
+        f"<{rec.rec('outcome')}> ?o ; <{_PROV}atTime> ?at }} }}",
+    )
+    cut = rec.normalize_time(at)
+    seq = sorted((rec.normalize_time(_v(b, "at")), _v(b, "o")) for b in rows)
+    after = [o for t, o in seq if t >= cut]
+    return bool(after) and after[-1] == rec.PLACED and rec.REMOVED in after
 
 
 async def _proposals_of(client: Any, conf_iris: list[str]) -> list[str]:
