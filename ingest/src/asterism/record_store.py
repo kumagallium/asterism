@@ -1226,7 +1226,8 @@ async def proposal_ids_of_fact(client: Any, fact_id: str) -> list[str]:
     rows = await _rows(
         client,
         f"SELECT DISTINCT ?p WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
-        f"?p a <{rec.rec('Proposal')}> ; <{rec.rec('fact')}> <{_iri(rec.RESOURCE_FACT, fact_id)}> }} }}",
+        f"?p a <{rec.rec('Proposal')}> ; "
+        f"<{rec.rec('fact')}> <{_iri(rec.RESOURCE_FACT, fact_id)}> }} }}",
     )
     return sorted(_v(b, "p").rsplit("/", 1)[-1] for b in rows)
 
