@@ -518,3 +518,49 @@ def test_x3_catches_a_ledger_confirmation_that_has_no_record(tmp_path: Path) -> 
         # 確認の口を通せば、X3 は 0 に戻る
         assert _review(client, "unconfirm", [row["key"]]).status_code == 200
         assert _check(client)["mismatches"]["X3"]["count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 表（公開・取り下げ・戻す・削除）
+
+
+def test_table_publish_retract_reinstate_delete_write_decided_records(tmp_path: Path) -> None:
+    from tests.test_upper_questions import _app, _dataset, _stage
+
+    dsid = _dataset(tmp_path)
+    app, store = _app(tmp_path)
+    _stage(tmp_path, store, dsid)
+    with TestClient(app, headers=_AUTH) as client:
+        assert client.post(f"/api/datasets/{dsid}/promote").status_code == 200
+        _stage(tmp_path, store, dsid, seq=2)
+        assert client.post(f"/api/datasets/{dsid}/promote").status_code == 200
+        assert client.post(f"/api/datasets/{dsid}/retract").status_code == 200
+        assert client.post(f"/api/datasets/{dsid}/reinstate").status_code == 200
+        assert client.delete(f"/api/datasets/{dsid}", params={"force": "true"}).status_code == 200
+        rows = _records(client, entry="table")
+        by_verb = sorted((r["verb"], r["basis"]) for r in rows)
+        assert by_verb == sorted(
+            [
+                ("confirm", "no-fingerprint"),
+                ("confirm", "no-fingerprint"),
+                ("retract", "no-screen"),
+                ("reinstate", "no-screen"),
+                ("retract", "no-screen"),
+            ]
+        )
+        assert all(r["kind"] == records.KIND_DECIDED_BY_PERSON for r in rows)
+        assert all(r["state"] == "settled" for r in rows)
+        assert {r["outcome"] for r in rows} == {"", "deleted"}
+        # 新しい版の提案は、前の版の事実を置き換える
+        v2 = next(
+            r for r in rows if r["verb"] == "confirm" and r["fact"]["parts"][1].endswith("/v2")
+        )
+        detail = client.get(f"/api/records/facts/{v2['fact']['id']}").json()
+        assert detail["proposals"][0]["replaces"]
+        v1 = next(
+            r for r in rows if r["verb"] == "confirm" and r["fact"]["parts"][1].endswith("/v1")
+        )
+        d1 = client.get(f"/api/records/facts/{v1['fact']['id']}").json()
+        assert d1["proposals"][0]["replaces"] == []  # 最初の版は何も置き換えない
+        rep = _check(client)
+        assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0

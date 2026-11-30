@@ -6336,7 +6336,57 @@ def build_app(
 
     def _person_ticket(request: Request, entry: str, **kw: Any):
         """人の操作の記録の札（合言葉つきの札を運ぶ内部の呼びなら、その札に乗る）。"""
-        return record_tickets.person(request, entry, single_user=cfg.single_user, **kw)
+        return record_tickets.person(
+            request, entry, single_user=cfg.single_user, auto_decide=True, **kw
+        )
+
+    async def _decide_design(
+        ticket: record_ticket_mod.RecordTicket,
+        verb: str,
+        dataset_id: str,
+        meta: dict[str, Any],
+        at: str,
+        *,
+        version: str | None = None,
+        basis: str = records_mod.BASIS_NO_SCREEN,
+        outcome: str = "",
+    ) -> None:
+        """版の事実への「人が決めた」確かめ（①）。自分で開いた札だけ。運ばれた札には書かない。"""
+        live = version or meta.get("live_graph") or substrate.canonical_graph_iri(dataset_id)
+        fact = record_ticket_mod.design_fact(dataset_id, live)
+        prev = meta.get("live_graph") if meta.get("promoted") else None
+        if verb == records_mod.VERB_CONFIRM and not prev:
+            try:  # 登録簿の印より、ストアの今の版を正とする
+                prev = await substrate.live_graph_of(
+                    app.state.client, substrate.canonical_graph_iri(dataset_id)
+                )
+            except Exception:
+                prev = None
+            if prev == substrate.canonical_graph_iri(dataset_id):
+                prev = None  # 版のグラフではない（まだ公開していない）
+        replaces = (
+            (record_ticket_mod.design_fact(dataset_id, prev),)
+            if verb == records_mod.VERB_CONFIRM and prev and prev != live
+            else ()
+        )
+        await record_tickets.decide(
+            app.state.client,
+            ticket,
+            record_tickets.decision(
+                verb,
+                fact,
+                at,
+                single_user=cfg.single_user,
+                on="proposal" if verb == records_mod.VERB_CONFIRM else "fact",
+                basis=basis,
+                says="design" if verb == records_mod.VERB_CONFIRM else "",
+                outcome=outcome,
+                replaces=replaces,
+                proposer=(records_mod.AGENT_UNKNOWN, "unknown")
+                if verb == records_mod.VERB_CONFIRM
+                else None,
+            ),
+        )
 
     def _machine_ticket(request: Request, entry: str, **kw: Any):
         """機械の処理の記録の札（合言葉つきの札を運ぶ内部の呼びなら、その札に乗る）。"""
@@ -11394,6 +11444,11 @@ def build_app(
         alignment = await substrate.alignment_report(client, staged_iri)
         # O(1): point liveGraph at the staged version + flag promoted. Any prior live
         # version is enqueued for a background drop (reclaimed off the request path).
+        promoted_at = datetime.now(UTC).isoformat()  # 確かめた時刻＝公開の時刻（1 度だけ作る）
+        await _decide_design(
+            ticket, records_mod.VERB_CONFIRM, dataset_id, data["meta"], promoted_at,
+            version=staged_iri, basis=records_mod.BASIS_NO_FINGERPRINT,
+        )  # fmt: skip
         await substrate.promote_to_canonical(client, dataset_key, staged_iri, ticket=ticket)
         # Triple count is recorded at ingest (mark_ingested) — read it rather than
         # COUNT the (possibly multi-million-triple) graph, keeping promote O(1).
@@ -11422,7 +11477,7 @@ def build_app(
             dataset_id,
             triples_promoted=triples_promoted,
             alignment=alignment,
-            promoted_at=datetime.now(UTC).isoformat(),
+            promoted_at=promoted_at,
             canonical_graph=dataset_key,
             live_graph=staged_iri,
             # What "how ids are made" this publication put on the street. The next
@@ -11633,6 +11688,7 @@ def build_app(
         canonical_iri = substrate.canonical_graph_iri(dataset_id)
         client: OxigraphClient = app.state.client
         now = datetime.now(UTC).isoformat()
+        await _decide_design(ticket, records_mod.VERB_RETRACT, dataset_id, data["meta"], now)
         await substrate.retract_canonical(client, canonical_iri, invalidated_at=now, ticket=ticket)
         meta = registry.mark_retracted(cfg.registry_root, dataset_id, retracted_at=now)
         # 引用対象から外れた分、共有の言葉の「答えるデータセット数」も減る。
@@ -11657,10 +11713,12 @@ def build_app(
             raise HTTPException(404, f"dataset {dataset_id!r} not found")
         canonical_iri = substrate.canonical_graph_iri(dataset_id)
         client: OxigraphClient = app.state.client
-        await substrate.reinstate_canonical(client, canonical_iri, ticket=ticket)
-        meta = registry.mark_reinstated(
-            cfg.registry_root, dataset_id, reinstated_at=datetime.now(UTC).isoformat()
+        reinstated_at = datetime.now(UTC).isoformat()
+        await _decide_design(
+            ticket, records_mod.VERB_REINSTATE, dataset_id, data["meta"], reinstated_at
         )
+        await substrate.reinstate_canonical(client, canonical_iri, ticket=ticket)
+        meta = registry.mark_reinstated(cfg.registry_root, dataset_id, reinstated_at=reinstated_at)
         await _refresh_wired(client)  # 引用対象に戻った分、数え直す
         # Reverse the retract-time unlisting: republish the MIE against the live
         # graph that just came back into scope (best-effort).
@@ -11742,6 +11800,11 @@ def build_app(
         # staged pointer names, so the two adds above would miss them. Enumerated by the
         # graph-name index (cheap), so delete stays complete without waiting for a
         # restart's reconciliation pass.
+        deleted_at = datetime.now(UTC).isoformat()
+        if promoted:  # 版の事実があるのは公開済みだけ
+            await _decide_design(
+                ticket, records_mod.VERB_RETRACT, dataset_id, meta, deleted_at, outcome="deleted"
+            )
         to_drop.update(await substrate.all_version_graphs(client, dataset_id=dataset_id))
         # 13a: 論文の文を指す根拠（prov:wasDerivedFrom）を関係から外す（関係は残す）。
         # 版 graph が消える前に引く。外せなくても削除は止めない。
@@ -11754,7 +11817,7 @@ def build_app(
         if promoted:
             # Replaces the live pointer with a deleted tombstone (one control write).
             await substrate.tombstone_deleted(
-                client, dataset_key, deleted_at=datetime.now(UTC).isoformat(), ticket=ticket
+                client, dataset_key, deleted_at=deleted_at, ticket=ticket
             )
         else:
             # Never citable — just drop its staged pointer (no tombstone needed).
