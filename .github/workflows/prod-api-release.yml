@@ -110,7 +110,7 @@ jobs:
       # サーバ側は infra/dewy/verify-latest.sh が before-deploy-hook で検証する。
       - name: Install cosign
         if: ${{ inputs.source_tag == '' }}
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign image (keyless, OIDC)
         if: ${{ inputs.source_tag == '' }}
         run: cosign sign --yes "$IMAGE@${{ steps.build.outputs.digest }}"
