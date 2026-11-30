@@ -403,12 +403,14 @@ def make_http(
     token: str | None,
     llm_headers: dict[str, str],
     *,
-    ticket: RecordTicket | None = None,
+    ticket: RecordTicket | None,
 ) -> httpx.AsyncClient:
     """自分のルートを叩く client。Host は loopback の名前にする（local.py の門を通る）。
 
-    ``ticket`` があれば、開いている記録の札の ID を、プロセスの中だけの合言葉つきで運ぶ
-    （ルートは新しい札を開かず、この札に乗る）。"""
+    ``ticket`` は**必須**（キーワード）。開いている記録の札の ID を、プロセスの中だけの合言葉つきで
+    運ぶ（ルートは新しい札を開かず、この札に乗る）。呼ぶ先のルートが記録の札を開かない
+    （取り込み・設計の道具・却下など）ときだけ ``None`` を明示する。AST の検査で、札の引数の
+    無い呼びを禁じている（``tests/test_make_http_carries_a_ticket.py``）。"""
     headers = dict(llm_headers)
     if token:
         headers["X-Asterism-Token"] = token
@@ -972,7 +974,8 @@ async def run_attach(
     取り込んだデータセットの meta に ``source_paper`` として残し、手番の ``attachment`` にも持つ。
     """
     lang = _lg(lang)
-    http = make_http(app, token, llm_headers)
+    # 取り込み・設計の道具だけを呼ぶ（記録の札を開くルートは呼ばない）
+    http = make_http(app, token, llm_headers, ticket=None)
     ctx = _Ctx(app, cfg, http, lang, emit)
     lock: asyncio.Lock = app.state.themes_lock
     root = cfg.registry_root
@@ -1176,7 +1179,8 @@ async def run_document_attach(
     （:mod:`asterism_api.chat_paper`）、話の下書きに当てる。無い・失敗したら論文だけ（12a のまま）。
     ``on_usage`` = AI を呼んだあとの使用量の記録。"""
     lang = _lg(lang)
-    http = make_http(app, token, llm_headers)
+    # 取り込み・設計の道具だけを呼ぶ（記録の札を開くルートは呼ばない）
+    http = make_http(app, token, llm_headers, ticket=None)
     ctx = _Ctx(app, cfg, http, lang, emit)
     lock: asyncio.Lock = app.state.themes_lock
     root = cfg.registry_root
@@ -1487,7 +1491,7 @@ async def suggest_questions(
     """10a — 公開のあとの問いの提案（AI の失敗・未設定は空）。**ロックの外**で呼ぶ。
     ``screen``: 表は ``"dataset"``・論文は ``"paper"``（10b）。"""
     lang = _lg(lang)
-    http = make_http(app, token, llm_headers)
+    http = make_http(app, token, llm_headers, ticket=None)  # 問いの提案（札を開かない）
     try:
         res = await http.post(
             "/api/consult/suggest-questions",
@@ -1546,7 +1550,7 @@ async def confirm_suggestion(
 async def revert_suggestion(app: FastAPI, turn: dict, *, token: str | None) -> bool:
     """機械の手番の戻す — 外して次から出さない（``/api/sky/suggestions/dismiss``）。
     返り = 成否。失敗（通信・``status`` が 4xx/5xx）なら手番は戻さない（もう一度押せる）。"""
-    http = make_http(app, token, {})
+    http = make_http(app, token, {}, ticket=None)  # 却下（札を開かない）
     try:
         resp = await http.post(
             "/api/sky/suggestions/dismiss", json={"items": turn["reply"]["suggestions"]}
