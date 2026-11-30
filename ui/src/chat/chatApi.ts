@@ -704,8 +704,14 @@ export interface SourceItem {
   folder: string | null
 }
 
-/** 取り込み元の MCP サーバにある表のファイルの一覧。拡張子はドット付き小文字。 */
-export async function fetchSourceItems(server: string, exts: string[]): Promise<SourceItem[]> {
+/** 取り込み元のファイルの一覧と、相手にまだ続きがありうるか（サーバが頼んだ上限ちょうど返ってきた）。 */
+export interface SourceList {
+  items: SourceItem[]
+  truncated: boolean
+}
+
+/** 取り込み元の MCP サーバにある表と論文のファイルの一覧。拡張子はドット付き小文字。 */
+export async function fetchSourceItems(server: string, exts: string[]): Promise<SourceList> {
   const res = await call(
     `/api/mcp-servers/${encodeURIComponent(server)}/source-items`,
     { method: 'POST', headers: json(), body: JSON.stringify({ exts }) },
@@ -725,7 +731,7 @@ export async function fetchSourceItems(server: string, exts: string[]): Promise<
       folder: strOrNull(it.folder),
     })
   }
-  return out
+  return { items: out, truncated: body.truncated === true }
 }
 
 /** 取り込み元のファイルを添える（📎 と同じ返り）。 */

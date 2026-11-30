@@ -324,7 +324,7 @@ def test_the_call_route_uses_the_servers_own_roles(tmp_path: Path) -> None:
     assert fake.calls == [
         ("lab-db", "db_list_tables", {}),
         ("graphium", "list_media", {}),
-        ("lab-db", "db_list_tables", {"exts": [".csv"]}),
+        ("lab-db", "db_list_tables", {"exts": [".csv"], "limit": 1000}),
     ]
 
 

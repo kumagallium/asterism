@@ -11,7 +11,7 @@ import { HandForm } from './HandForm'
 import { WAYS, targetsFor } from './handWays'
 import { NoteLine, ReplyCard, SENTENCE_LIMIT } from './ReplyCard'
 import { SourcePickerView } from './SourcePicker'
-import { allDocumentNames, formatSize } from './sourcePickerUtil'
+import { addIds, allDocumentNames, extLabel, filterItems, formatSize, kindOf, rangeIds, removeIds } from './sourcePickerUtil'
 import { evidenceOf, fetchSourceItems, normalizeTurn } from './chatApi'
 import { SessionList } from './SessionList'
 
@@ -636,37 +636,92 @@ describe('取り込み元の切り替え', () => {
     expect(html).toContain('data-testid="chat-attach-input"')
   })
 
+  const pickerProps = { server: 'drive', busy: false, query: '', kind: 'all' as const, onQuery: noop, onKind: noop, onToggle: noop, onToggleVisible: noop, onClear: noop, onAttach: noop, onClose: noop }
+
   it('SourcePickerView: 一覧を出し、選んだ id だけ checked', () => {
     const items = [
       { id: 'a', name: '価格表.csv', mimeType: 'text/csv', size: 2048, uploadedAt: '2026-10-01T00:00:00Z', folder: null },
       { id: 'b', name: '在庫.xlsx', mimeType: '', size: null, uploadedAt: null, folder: null },
     ]
-    const html = renderToStaticMarkup(
-      <SourcePickerView server="drive" state={{ phase: 'ready', items }} selected={['b']} busy={false} onToggle={noop} onAttach={noop} onClose={noop} />,
-    )
+    const html = renderToStaticMarkup(<SourcePickerView {...pickerProps} state={{ phase: 'ready', items }} selected={['b']} />)
     expect(html).toContain('価格表.csv')
     expect(html).toContain('2 KB')
+    // 行の ☑ は 1 つだけ（「すべて選ぶ」は全部は選ばれていないので付かない）
     expect(html.match(/checked=""/g)).toHaveLength(1)
+    expect(html).toContain('1 件を選択中')
+    expect(html).toContain('表示中の 2 件をすべて選ぶ')
     expect(formatSize(3 * 1024 * 1024)).toBe('3.0 MB')
     // 論文だけなら AI 未設定でも送る（表が 1 つでも混ざれば今どおり）
     expect(allDocumentNames(['a.PDF', 'b.docx', 'c.xml'])).toBe(true)
     expect(allDocumentNames(['a.pdf', 'b.csv'])).toBe(false)
     expect(allDocumentNames([])).toBe(false)
-    const empty = renderToStaticMarkup(
-      <SourcePickerView server="drive" state={{ phase: 'ready', items: [] }} selected={[]} busy={false} onToggle={noop} onAttach={noop} onClose={noop} />,
-    )
+    const empty = renderToStaticMarkup(<SourcePickerView {...pickerProps} state={{ phase: 'ready', items: [] }} selected={[]} />)
     expect(empty).toContain('添えられるファイルがありません')
     expect(empty).toContain('disabled')
+    // 1 件も無いときは、探す欄も出さない
+    expect(empty).not.toContain('source-picker-search')
   })
 
-  it('fetchSourceItems: 拡張子を本文で送り、items を返す', async () => {
-    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ server: 'drive', items: [{ id: 'a', name: 'x.csv', mimeType: 'text/csv', size: 10, uploadedAt: null, folder: null }] })))
+  it('SourcePickerView: 名前と種類で絞る。絞って隠れた行の選択は残る', () => {
+    const items = [
+      { id: 'a', name: 'XRD 測定.xlsx', mimeType: '', size: null, uploadedAt: null, folder: '測定' },
+      { id: 'b', name: 'Heusler compounds.pdf', mimeType: '', size: null, uploadedAt: null, folder: null },
+      { id: 'c', name: 'Seebeck.csv', mimeType: '', size: null, uploadedAt: null, folder: null },
+    ]
+    const byName = renderToStaticMarkup(<SourcePickerView {...pickerProps} query="heusler" state={{ phase: 'ready', items }} selected={['a']} />)
+    expect(byName).toContain('Heusler compounds.pdf')
+    expect(byName).not.toContain('Seebeck.csv')
+    // 選んだ a は見えていないが、件数には数える
+    expect(byName).toContain('1 件を選択中')
+    expect(byName).toContain('表示中の 1 件をすべて選ぶ')
+    const tables = renderToStaticMarkup(<SourcePickerView {...pickerProps} kind="table" state={{ phase: 'ready', items }} selected={['a', 'c']} />)
+    expect(tables).not.toContain('Heusler compounds.pdf')
+    // 見えている 2 行が全部選ばれている → 行 2 つ＋「すべて選ぶ」で 3 つ
+    expect(tables.match(/checked=""/g)).toHaveLength(3)
+    expect(tables).toContain('>XLSX<')
+    const none = renderToStaticMarkup(<SourcePickerView {...pickerProps} query="無い名前" state={{ phase: 'ready', items }} selected={[]} />)
+    expect(none).toContain('条件に合うファイルがありません')
+    const cut = renderToStaticMarkup(<SourcePickerView {...pickerProps} state={{ phase: 'ready', items, truncated: true }} selected={[]} />)
+    expect(cut).toContain('新しい順に 3 件までを出しています')
+  })
+
+  it('sourcePickerUtil: 絞り込み・範囲・足す／外す', () => {
+    const items = [
+      { id: 'a', name: 'ＸＲＤ 測定.XLSX', folder: '2026 実験' },
+      { id: 'b', name: 'paper.pdf', folder: null },
+      { id: 'c', name: 'data.json', folder: null },
+    ]
+    // 全角・大文字の違いを消して比べる。語は全部含むものだけ。フォルダ名でも当たる
+    expect(filterItems(items, 'xrd 測定', 'all').map((i) => i.id)).toEqual(['a'])
+    expect(filterItems(items, 'xrd paper', 'all')).toEqual([])
+    expect(filterItems(items, '実験', 'all').map((i) => i.id)).toEqual(['a'])
+    expect(filterItems(items, '  ', 'document').map((i) => i.id)).toEqual(['b'])
+    expect(filterItems(items, '', 'table').map((i) => i.id)).toEqual(['a', 'c'])
+    expect(kindOf('a.XLS')).toBe('table')
+    expect(kindOf('a.xml')).toBe('document')
+    expect(extLabel('a.tar.Csv')).toBe('CSV')
+    expect(extLabel('名前だけ')).toBe('')
+    // 範囲は向きを問わず両端を含む。起点が無い・見えていないときはその行だけ
+    expect(rangeIds(['a', 'b', 'c', 'd'], 'c', 'a')).toEqual(['a', 'b', 'c'])
+    expect(rangeIds(['a', 'b', 'c', 'd'], 'b', 'd')).toEqual(['b', 'c', 'd'])
+    expect(rangeIds(['a', 'b'], null, 'b')).toEqual(['b'])
+    expect(rangeIds(['a', 'b'], 'z', 'b')).toEqual(['b'])
+    expect(addIds(['a'], ['b', 'a', 'c'])).toEqual(['a', 'b', 'c'])
+    expect(removeIds(['a', 'b', 'c'], ['b', 'z'])).toEqual(['a', 'c'])
+  })
+
+  it('fetchSourceItems: 拡張子を本文で送り、items と truncated を返す', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ server: 'drive', truncated: true, items: [{ id: 'a', name: 'x.csv', mimeType: 'text/csv', size: 10, uploadedAt: null, folder: null }] })))
     vi.stubGlobal('fetch', fetchMock)
-    const items = await fetchSourceItems('drive', ['.csv'])
-    expect(items.map((i) => i.id)).toEqual(['a'])
+    const list = await fetchSourceItems('drive', ['.csv'])
+    expect(list.items.map((i) => i.id)).toEqual(['a'])
+    expect(list.truncated).toBe(true)
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toContain('/api/mcp-servers/drive/source-items')
     expect(JSON.parse(init.body as string)).toEqual({ exts: ['.csv'] })
+    // 古いサーバ（truncated を返さない）は false として読む
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ server: 'drive', items: [] }))))
+    expect((await fetchSourceItems('drive', ['.csv'])).truncated).toBe(false)
   })
 
   it('NoteLine: duplicate_source は radio 無しで text だけ', () => {
