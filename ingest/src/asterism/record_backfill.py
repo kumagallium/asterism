@@ -61,11 +61,9 @@ R_UNMAPPED: Final[str] = "unmapped-row"
 R_NO_BATCH: Final[str] = "no-batch"
 R_THEME_EXTENDED: Final[str] = "theme-extended"
 R_AFTER_T0: Final[str] = "after-t0"
-R_DATASET_GONE: Final[str] = "dataset-gone"
-#: まとまりが無く、データセットの語を端点に持つ線（人がつながりを作った線でも、人だと言えない）
-R_DATASET_NO_BATCH: Final[str] = "dataset-line-no-batch"
-#: 相談の図（``chat-<ID>``）の線で、データセットの語を端点に持つ物（当てはめの控えと合わない）
-R_DATASET_CONSULT: Final[str] = "dataset-line-consult"
+#: まとまりが ``chat-<ID>`` の線。ホームの相談の図か、データセットの側の相談の項目の当てはめかを、
+#: 線の欄からは言えない
+R_CONSULT_OR_APPLIED: Final[str] = "consult-or-applied"
 
 #: まとめて確定したか・1 本ずつか（``rec:detail``）
 DETAIL_ONE_BY_ONE: Final[str] = "one-by-one"
@@ -79,7 +77,6 @@ _CHAT_BATCH_RE = re.compile(r"^(c[a-z0-9]{8,12}):(t\d+)$")
 _THEME_BATCH_RE = re.compile(r"^[^@\s]+@\d{4}-\d{2}-\d{2}")
 _PAPER_SENTENCE = "/papers/resource/"
 #: データセットの ontology の語（``<base>/datasets/<名前>/ontology#<語>``。base は設定で変わる）
-_DATASET_WORD_RE = re.compile(r"/datasets/[^/#]+/ontology#")
 _PROV: Final[str] = "http://www.w3.org/ns/prov#"
 _XSD: Final[str] = "http://www.w3.org/2001/XMLSchema#"
 
@@ -184,9 +181,6 @@ class StoreView:
     catalog: dict[str, CatalogRow] = field(default_factory=dict)
     vocab_terms: frozenset[str] = frozenset()  # 共通の語彙の用語の IRI（全部）
     label_to_terms: dict[str, set[str]] = field(default_factory=dict)
-    #: データセットの ontology の語（線の端点）→ その語を持つ ontology のグラフのデータセットの ID。
-    #: データセットを削除すると ontology のグラフが無くなり、語は空の集合になる
-    dataset_words: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 def _time_or_none(value: str) -> str | None:
@@ -198,34 +192,6 @@ def _time_or_none(value: str) -> str | None:
 
 def _tail(iri: str) -> str:
     return iri.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
-
-
-async def _read_dataset_words(client: Any, view: StoreView) -> None:
-    """線の端点のうち、データセットの ontology の語の形の物が、今どのデータセットの ontology の
-    グラフに居るか（居なければ、そのデータセットは削除済み）。"""
-    from asterism import substrate
-
-    unsafe = '<>"{}|\\^` \n\r\t'
-    words = sorted(
-        {
-            x
-            for ln in view.lines.values()
-            for x in (ln.source, ln.target)
-            if _DATASET_WORD_RE.search(x) and not any(c in x for c in unsafe)
-        }
-    )
-    found: dict[str, set[str]] = {w: set() for w in words}
-    base = substrate.ONTOLOGY_GRAPH_BASE
-    for i in range(0, len(words), 150):
-        values = " ".join(f"<{w}>" for w in words[i : i + 150])
-        rows = await rs._rows(
-            client,
-            f"SELECT DISTINCT ?s ?g WHERE {{ GRAPH ?g {{ ?s ?p ?o }} VALUES ?s {{ {values} }} "
-            f'FILTER(STRSTARTS(STR(?g), "{base}")) }}',
-        )
-        for b in rows:
-            found[rs._v(b, "s")].add(rs._v(b, "g")[len(base) :])
-    view.dataset_words = {w: frozenset(d) for w, d in found.items()}
 
 
 async def read_store_view(client: Any) -> StoreView:
@@ -267,7 +233,6 @@ async def read_store_view(client: Any) -> StoreView:
             at=_time_or_none(rs._v(b, "at")),
             evidence=tuple(sorted(evidence.get(rs._v(b, "n"), []))),
         )
-    await _read_dataset_words(client, view)
     # 用語
     rows = await rs._rows(
         client,
@@ -798,27 +763,14 @@ def _classify_lines(ctx: _Ctx, pre_model: Mapping[str, str]) -> None:
             _unknown(ctx, kind, row.fact, d.reason)
 
 
-def _alive_datasets(ctx: _Ctx, row: LineRow) -> tuple[list[str], set[str]]:
-    """線の端点のうち、データセットの ontology の語（の形）の物と、その語が今居るデータセット
-    （``meta.json`` が読めて在る物だけ。削除したデータセットは居ない）。"""
-    words = [x for x in (row.source, row.target) if _DATASET_WORD_RE.search(x)]
-    alive: set[str] = set()
-    for x in words:
-        alive |= {
-            d
-            for d in ctx.store.dataset_words.get(x, frozenset())
-            if ctx.inputs.metas.get(d) is not None or d in ctx.inputs.unreadable_metas
-        }
-    return words, alive
-
-
-def _upper_hit(ctx: _Ctx, row: LineRow, alive: set[str]) -> tuple[str, str] | None:
-    """公開の副作用の当てはめ（そのデータセットの ``upper.json`` の ``applied_at`` が線の時刻と
-    同じ）か。データセットの語を端点に持たない線は当てはめではない。"""
-    if row.at is None or not alive:
+def _upper_hit(ctx: _Ctx, row: LineRow) -> tuple[str, str] | None:
+    """公開の副作用の当てはめ（読めた**どれかの**データセットの ``upper.json`` の ``applied_at`` が
+    線の時刻と同じで、項目の語が線の端点）か。端点がどのデータセットの語かは問わない
+    （IRI の形に頼らない。設計の IRI は自前でも共通の語彙の名前空間でもよい）。"""
+    if row.at is None:
         return None
-    for term, drafted_by, ds in ctx.upper_index.get((row.relation, row.at), ()):
-        if ds in alive and term in (row.source, row.target):
+    for term, drafted_by, _ds in ctx.upper_index.get((row.relation, row.at), ()):
+        if term in (row.source, row.target):
             return term, drafted_by
     return None
 
@@ -840,25 +792,21 @@ def _classify_line(ctx: _Ctx, row: LineRow) -> _Decision:
         return _Decision("unknown", R_LEDGER_GONE)
     if row.at is not None and row.at >= ctx.t0:
         return _Decision("after_t0")
-    # データセットの ontology の語を端点に持つ線は、そのデータセットが今在るときだけ決める
-    # （削除したデータセットの語の線は、どの道でも人にしない）
-    words, alive = _alive_datasets(ctx, row)
-    if words:
-        if ctx.inputs.unreadable_root or any(d in ctx.inputs.unreadable_metas for d in alive):
-            return _Decision("pending")
-        if not alive:
-            return _Decision("unknown", R_DATASET_GONE)
-        if ctx.inputs.unreadable_uppers:
-            return _Decision("pending")  # 当てはめの見分けが読めない
-    # 話の手番のまとまり（``<話>:<手番>``）は、話の ✓ の道だけが書く
+    # 話の手番のまとまり（``<話>:<手番>``）は、話のファイルの控えで決める
     if m:
-        return _classify_chat_line(ctx, row, m.group(1), alive)
-    # 公開の副作用の当てはめ（線の時刻が、端点のデータセットの ``upper.json`` の ``applied_at`` と
-    # 同じ）の判定は、まとまりの形の判定（結べそうな線・相談の図・テーマ・そのほか）より先
-    hit = _upper_hit(ctx, row, alive)
+        return _classify_chat_line(ctx, row, m.group(1))
+    # 当てはめの項目は、人が ``PUT …/upper`` で好きな値（誰が・まとまり・理由）を書ける。相談や
+    # 表の ✓ も書く。それが線の欄にそのまま写る。なので**欄の形だけを根拠に人にしない**。
+    # 当てはめの判定（線の時刻が、どれかのデータセットの ``upper.json`` の ``applied_at`` と同じ）を
+    # 先に通す
+    if ctx.inputs.unreadable_uppers or ctx.inputs.unreadable_root:
+        return _Decision("pending")  # 当てはめの見分けが読めない
+    hit = _upper_hit(ctx, row)
     if hit is not None:
         return _Decision("machine", _upper_reason(hit))
     if batch.startswith("suggest-"):
+        # 結べそうな線の口を直に叩いた確定。当てはめの項目がこの名前を持てるのは、人が手で書いた
+        # ときだけ
         return _Decision(
             "decide",
             entry=rec.ENTRY_SUGGESTED_LINES,
@@ -866,17 +814,9 @@ def _classify_line(ctx: _Ctx, row: LineRow) -> _Decision:
             proposer=(rec.AGENT_MACHINE, "suggested-lines"),
         )
     if batch.startswith("chat-"):
-        # 相談の図で人が決めたと言えるのは、ホームの道（両端とも共通の語彙の用語）の線だけ。
-        # データセットの語を端点に持つ線は、データセットの側の相談（``upper.json`` の項目）と
-        # 区別が付かないので人にしない
-        if words:
-            return _Decision("unknown", R_DATASET_CONSULT)
-        return _Decision(
-            "decide",
-            entry=rec.ENTRY_CONSULT,
-            batch_key=batch,
-            proposer=_proposer_for(row.by, ctx.confirmer),
-        )
+        # ホームの相談の図か、データセットの側の相談の項目の当てはめかを、線の欄からは言えない
+        # （ホームの相談の図は registry に控えを残さない）
+        return _Decision("unknown", R_CONSULT_OR_APPLIED)
     # テーマの直の確定（線の時刻がテーマの確定の時刻と同じで、三つ組がそのテーマの関係に載る）
     if row.at is not None:
         if not ctx.inputs.themes_readable:
@@ -887,21 +827,8 @@ def _classify_line(ctx: _Ctx, row: LineRow) -> _Decision:
     if batch and _THEME_BATCH_RE.match(batch):
         return _Decision("unknown", R_THEME_EXTENDED)
     if not batch:
-        if row.by != "human":
-            return _Decision("unknown", R_NO_BATCH)
-        # 人だと言える根拠が在るときだけ人: 両端とも共通の語彙の用語（ホームの道で人がつながりを
-        # 作った）。データセットの語を端点に持つ線は、当てはめの控えが読めても「合わないから人」
-        # とは言えない（``PUT .../upper`` の置き換えで項目が消えた当てはめの線と区別が付かない）
-        if row.source in ctx.store.vocab_terms and row.target in ctx.store.vocab_terms:
-            return _Decision(
-                "decide",
-                entry=rec.ENTRY_MANUAL_LINE,
-                batch_key="pre-model",
-                proposer=ctx.confirmer,
-            )
-        if words:
-            return _Decision("unknown", R_DATASET_NO_BATCH)
-        return _Decision("unknown", R_UNMAPPED)
+        # まとまりの無い線は、人がつながりを作った線も、当てはめの項目が書いた線も、同じ欄の形になる
+        return _Decision("unknown", R_NO_BATCH)
     return _Decision("unknown", R_OTHER_BATCH)
 
 
@@ -930,13 +857,18 @@ def _theme_decision(ctx: _Ctx, row: LineRow, batch: str) -> _Decision:
     return _Decision("unknown", R_UNMAPPED)
 
 
-def _classify_chat_line(ctx: _Ctx, row: LineRow, sid: str, alive: set[str]) -> _Decision:
+def _classify_chat_line(ctx: _Ctx, row: LineRow, sid: str) -> _Decision:
     chat = ctx.chat
     batch = row.batch or ""
     if sid in ctx.inputs.unreadable_chat_ids:
         return _Decision("pending")
     turn = chat.by_batch.get(batch)
     if turn is None:
+        if ctx.inputs.unreadable_uppers or ctx.inputs.unreadable_root:
+            return _Decision("pending")
+        hit = _upper_hit(ctx, row)
+        if hit is not None:
+            return _Decision("machine", _upper_reason(hit))  # 当てはめの判定が先
         # 話のファイル・手番が無い。この形のまとまりを書くのは話の ✓ の道だけで、接地の線は理由が
         # 無く端点が標準の語・結ぶ列と結べそうな線は誰が＝機械。なので欄から言える物は人が決めた
         inside_both = row.source in ctx.store.vocab_terms and row.target in ctx.store.vocab_terms
@@ -994,7 +926,7 @@ def _classify_chat_line(ctx: _Ctx, row: LineRow, sid: str, alive: set[str]) -> _
     if row.by == "machine":
         if _binding_hit(turn, row):
             return decided(proposer=(rec.AGENT_MACHINE, "bindings"), entry=rec.ENTRY_TABLE)
-        return _Decision("machine", _upper_reason(_upper_hit(ctx, row, alive) or ("", "")))
+        return _Decision("machine", R_UPPER)
     # 3 根拠が論文の文
     if any(_PAPER_SENTENCE in e for e in row.evidence):
         return decided(entry=rec.ENTRY_PAPER)

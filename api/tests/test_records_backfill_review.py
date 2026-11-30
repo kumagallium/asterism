@@ -132,9 +132,9 @@ def test_attached_table_with_the_chat_file_deleted_adds_no_false_confirmation(
         path = tmp_path / "registry" / "vocab-shared" / "chat" / f"{sid}.json"
         res = oracle(app, client, unlink=path)
         _clean(res)
-        # 結ぶ列の線は確かめを付けない（見立てになる）。版は話のファイルが無くても言える（meta.json）
+        # 結ぶ列の線は確かめを付けない（話のファイルが無いので、当てはめ＝machine-added の見立て）。版は話のファイルが無くても言える（meta.json）
         kinds = {v["fact"]["kind"] for v in res["got"].values()}
-        assert "line" not in kinds and res["out"]["summary"]["line"] == {"unknown:chat-gone": 1}
+        assert "line" not in kinds and res["out"]["summary"]["line"] == {"machine-added": 1}
 
 
 def test_theme_direct_commit_then_backfill_adds_no_false_confirmation(tmp_path: Path) -> None:
@@ -225,7 +225,7 @@ def test_deleting_a_dataset_leaves_its_upper_line_and_it_is_not_a_human_line(
         res = oracle(app, client)
         _clean(res)
         line = res["out"]["summary"]["line"]
-        assert line == {"unknown:dataset-line-no-batch": 1, "machine-added": 1}
+        assert line == {"unknown:no-batch": 1, "machine-added": 1}
         assert set(res["got"]) <= set(res["truth"]) and len(res["got"]) == 1  # 版だけ
         # 削除の口を実際に叩く。線は残る（ontology のグラフ・registry だけが無くなる）
         r = client.delete(f"/api/datasets/{dsid}?force=true")
@@ -234,8 +234,8 @@ def test_deleting_a_dataset_leaves_its_upper_line_and_it_is_not_a_human_line(
         assert not (tmp_path / "registry" / dsid / "meta.json").exists()
         res2 = oracle(app, client)
         _clean(res2)
-        # どちらの線も、削除したデータセットの語を端点に持つので、人にしない（dataset-gone）
-        assert res2["out"]["summary"]["line"] == {"unknown:dataset-gone": 2}
+        # どちらの線も、まとまりが無く当てはめの控えも消えたので、人にしない（no-batch）
+        assert res2["out"]["summary"]["line"] == {"unknown:no-batch": 2}
         assert res2["got"] == {}
 
 

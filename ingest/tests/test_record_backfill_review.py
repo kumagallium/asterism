@@ -74,10 +74,10 @@ async def _first_copy(client: Any, w: World) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 1 データセットを削除した当てはめの線は、人にしない
+# 1 まとまりの無い線・当てはめの線は、人にしない（データセットの語かどうかは問わない）
 
 
-async def test_a_deleted_datasets_upper_line_is_not_a_human_line(client: Any) -> None:
+async def test_a_line_without_a_batch_is_never_a_human_line(client: Any) -> None:
     w = await _base(client)
     alive, dead, no_upper = DS.format(n="alive"), DS.format(n="dead"), DS.format(n="noupper")
     await _onto(client, "ds-alive", alive + "w1", alive + "w2")
@@ -106,8 +106,8 @@ async def test_a_deleted_datasets_upper_line_is_not_a_human_line(client: Any) ->
     )  # 当てはめの時刻と違う（人が作ったのかも知れないが、そう言える根拠は無い）
     f["both_vocab"] = await _put_line(client, V + "th", "isPartOf", V + "pr", by="human", at=_t(7))
     f["deleted"] = await _put_line(
-        client, dead + "w3", "equivalentProperty", V + "pr", by="human", at=_t(5)
-    )  # 反証の再現: 削除したデータセットの語（当てはめ）
+        client, dead + "w3", "equivalentProperty", V + "pr", by="human", at=_t(11)
+    )  # 削除したデータセットの語（当てはめの控えは registry と一緒に消えた）
     f["no_upper"] = await _put_line(
         client, no_upper + "w4", "equivalentProperty", V + "pr", by="human", at=_t(8)
     )  # データセットは在るが upper.json が無い
@@ -120,14 +120,51 @@ async def test_a_deleted_datasets_upper_line_is_not_a_human_line(client: Any) ->
     await _first_copy(client, w)
     p = await bf.make_plan(client, _reader(w))
     _one_reading(p, f["applied"], rec.ORIGIN_MACHINE_ADDED, "upper-applied:human")
-    # データセットの語を端点に持つ、まとまりの無い線は、当てはめの控えと合わなくても人にしない
-    # （``PUT .../upper`` の置き換えで項目が消えた当てはめの線と区別が付かない）
-    _one_reading(p, f["human_alive"], rec.ORIGIN_UNKNOWN, "dataset-line-no-batch")
-    _one_add(p, f["both_vocab"], entry=rec.ENTRY_MANUAL_LINE)
-    _one_reading(p, f["deleted"], rec.ORIGIN_UNKNOWN, "dataset-gone")
-    _one_reading(p, f["no_upper"], rec.ORIGIN_UNKNOWN, "dataset-line-no-batch")
-    _one_reading(p, f["deleted_suggest"], rec.ORIGIN_UNKNOWN, "dataset-gone")
-    _one_reading(p, f["standard"], rec.ORIGIN_UNKNOWN, "unmapped-row")
+    # まとまりの無い線は、当てはめの控えと合わなければ全部「分からない」。端点がデータセットの語か
+    # 共通の語彙の用語かは問わない（当てはめの項目が同じ欄の形を作れる）
+    for k in ("human_alive", "both_vocab", "deleted", "no_upper", "standard"):
+        _one_reading(p, f[k], rec.ORIGIN_UNKNOWN, "no-batch")
+    # 結べそうな線の口を直に叩いた確定は、人の操作でしか作れないので、削除したデータセットの語でも人
+    _one_add(
+        p,
+        f["deleted_suggest"],
+        entry=rec.ENTRY_SUGGESTED_LINES,
+        proposer=("machine", "suggested-lines"),
+    )
+
+
+async def test_the_upper_match_does_not_depend_on_the_shape_of_the_iri(client: Any) -> None:
+    """当てはめの判定は、読めた全部のデータセットの ``upper.json`` と線を突き合わせる。
+    端点が共通の語彙の名前空間でも自前の IRI でも、まとまりが ``chat-`` でも、
+    当てはめの控えと合えば機械が足した物。"""
+    w = await _base(client)
+    own = "https://example.org/onto#"
+    await _put_design(client, "ds-own", 1)
+    w.inputs.metas["ds-own"] = _meta(1)
+    w.inputs.uppers["ds-own"] = [
+        {"subject": V + "th", "term": V + "pr", "relation": "isPartOf", "applied_at": _t(5)},
+        {
+            "subject": own + "Sample",
+            "term": V + "pr",
+            "relation": "subClassOf",
+            "applied_at": _t(6),
+            "drafted_by": "ai",
+            "batch": "chat-p9",
+        },
+    ]
+    f = w.f
+    f["sv"] = await _put_line(client, V + "th", "isPartOf", V + "pr", by="human", at=_t(5))
+    f["own_consult"] = await _put_line(
+        client, own + "Sample", "subClassOf", V + "pr", by="ai", batch="chat-p9", at=_t(6)
+    )
+    f["consult_nohit"] = await _put_line(
+        client, own + "Other", "subClassOf", V + "pr", by="ai", batch="chat-p9", at=_t(7)
+    )
+    await _first_copy(client, w)
+    p = await bf.make_plan(client, _reader(w))
+    _one_reading(p, f["sv"], rec.ORIGIN_MACHINE_ADDED, "upper-applied")
+    _one_reading(p, f["own_consult"], rec.ORIGIN_MACHINE_ADDED, "upper-applied:ai")
+    _one_reading(p, f["consult_nohit"], rec.ORIGIN_UNKNOWN, "consult-or-applied")
 
 
 # ---------------------------------------------------------------------------

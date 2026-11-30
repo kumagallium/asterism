@@ -167,7 +167,9 @@ def test_preview_apply_check_and_writes_only_the_records_graph(tmp_path: Path) -
         assert out["summary"]["term"]["decided"] == 2
         assert out["summary"]["ledger-pair"] == {"decided": 1}
         assert out["summary"]["design"] == {"decided": 1}
-        assert out["summary"]["line"]["decided"] >= 1
+        # まとまりの無い人の線は、当てはめの項目が同じ欄の形を作れるので「分からない」
+        line = out["summary"]["line"]
+        assert line["unknown:no-batch"] == 1 and "decided" not in line
         assert out["summary"]["line"]["unknown:other-batch"] == 1
         assert out["to_add"]["confirmations"] > 0 and out["to_add"]["readings"] > 0
         # 実行

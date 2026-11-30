@@ -640,12 +640,14 @@ async def test_each_road_of_a_line(client: Any) -> None:
     p = await _plan(client, w)
     f = w.f
     # 線の欄だけの道（§9.4）
-    _one_add(p, f["manual"], entry=rec.ENTRY_MANUAL_LINE, proposer=("person", "local-user"))
+    # まとまりの無い線は、人がつながりを作った線も、当てはめの項目が書ける同じ欄の形＝人にしない
+    _one_reading(p, f["manual"], rec.ORIGIN_UNKNOWN, "no-batch")
     _one_reading(p, f["upper"], rec.ORIGIN_MACHINE_ADDED, "upper-applied:human")  # H17
     _one_add(
         p, f["suggest"], entry=rec.ENTRY_SUGGESTED_LINES, proposer=("machine", "suggested-lines")
     )
-    _one_add(p, f["consult"], entry=rec.ENTRY_CONSULT)
+    # 相談の図の線（ホームか、データセットの側の相談の当てはめか）は、欄からは言えない
+    _one_reading(p, f["consult"], rec.ORIGIN_UNKNOWN, "consult-or-applied")
     # テーマの直の確定で、呼び手がまとまりの名前を渡した線
     _one_add(p, f["theme_named"], entry=rec.ENTRY_CHAT, batch_key="my-batch")
     _one_reading(p, f["theme_ground"], rec.ORIGIN_MACHINE_ADDED, "grounding-line")
@@ -901,8 +903,8 @@ async def test_a_line_revoked_before_the_run_ends_up_unchecked(client: Any) -> N
     w = await _prepare(client)
     w.inputs.unreadable_chats = 0
     w.inputs.unreadable_chat_ids = frozenset()
-    fa = w.f["consult"]
-    async with rs.person_ticket(client, rec.ENTRY_CONSULT) as t:
+    fa = w.f["suggest"]
+    async with rs.person_ticket(client, rec.ENTRY_SUGGESTED_LINES) as t:
         t.declare(
             rt.Declaration(
                 verb=rec.VERB_UNCONFIRM,
@@ -1063,7 +1065,7 @@ async def test_classify_skips_facts_with_a_live_confirmation_after_t0(client: An
     )
     assert _where(plan2, after) == ([], [])
     # 確かめる人は今の決まり（サーバ＝key-holder）
-    assert {a.proposer for a in plan.adds if a.fact.id == w.f["manual"].id} == {
+    assert {a.proposer for a in plan.adds if a.proposer[0] == "person"} == {
         ("person", "key-holder")
     }
 
