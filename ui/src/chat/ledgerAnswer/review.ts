@@ -22,9 +22,9 @@ export type PostReviewFn = (source: string, action: 'confirm', keys: string[], s
 export const isReasonSymbol = (r: string): boolean => /^[a-z][a-z_]*$/.test(r)
 
 /** 理由 → `reason.<key>` の key。記号でない（409 の文）なら null＝そのまま出す。 */
-export function reasonKeyOf(r: string): 'unknown' | 'pair_has_relation' | 'cycle' | 'stale' | 'other' | null {
+export function reasonKeyOf(r: string): 'unknown' | 'pair_has_relation' | 'cycle' | 'changed' | 'stale' | 'other' | null {
   if (!isReasonSymbol(r)) return null
-  if (r === 'unknown' || r === 'pair_has_relation' || r === 'cycle') return r
+  if (r === 'unknown' || r === 'pair_has_relation' || r === 'cycle' || r === 'changed') return r
   return /^(already_|not_)/.test(r) ? 'stale' : 'other'
 }
 

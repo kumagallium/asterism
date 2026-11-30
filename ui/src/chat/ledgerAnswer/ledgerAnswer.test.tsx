@@ -192,6 +192,7 @@ describe('確認の口の理由（記号）', () => {
   it('記号ごとの文の key・409 の文はそのまま', () => {
     expect(reasonKeyOf('unknown')).toBe('unknown')
     expect(reasonKeyOf('pair_has_relation')).toBe('pair_has_relation')
+    expect(reasonKeyOf('changed')).toBe('changed') // 画面に出した関係が変わった（確認しない）
     expect(reasonKeyOf('not_confirmed')).toBe('stale')
     expect(reasonKeyOf('something_else')).toBe('other')
     expect(reasonKeyOf('graphium は別の作業 (import) が走っている途中です')).toBeNull()
