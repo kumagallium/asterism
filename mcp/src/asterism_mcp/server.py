@@ -23,7 +23,13 @@ import logging
 import os
 from typing import Annotated, Final, Literal
 
-from asterism.catalog import find_datasets, registry_root, resolve_tool_names, tool_sources
+from asterism.catalog import (
+    find_datasets,
+    list_metrics,
+    registry_root,
+    resolve_tool_names,
+    tool_sources,
+)
 from asterism.exposure import raw_sparql_enabled
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from asterism.query_tools import (
@@ -33,6 +39,7 @@ from asterism.query_tools import (
     run_query_tool,
 )
 from fastmcp import FastMCP
+from fastmcp.server.middleware import Middleware
 from fastmcp.tools import Tool
 from pydantic import Field
 
@@ -300,6 +307,49 @@ def build_server(
     async def _list_relations() -> dict[str, object]:
         return await list_relations(get_client())
 
+    @mcp.tool(
+        name="list_metrics",
+        description=(
+            "List the METRICS this server can compute, as structured data: every "
+            "typed tool whose answer is a number, a ranking, a breakdown or a "
+            "series (not a plain fact list). Each metric carries name (the EXACT "
+            "tool name to call), title, description, output_kind, params (name, "
+            "type, required, default, enum), values (the value columns with "
+            "quantity_kind / unit when declared) and owner {kind, id, name}: "
+            "kind 'dataset' = one dataset's metric, kind 'shared' = a metric the "
+            "shared vocabulary owns, answered ACROSS datasets (it also carries "
+            "terms and answering_datasets). Write NO SPARQL or code: pick a "
+            "metric here, then call the tool it names. Narrow with keywords "
+            "(case-insensitive substring; ALL must match). Reads the registry "
+            "live, so a metric added after this server started is listed."
+        ),
+    )
+    async def _list_metrics(
+        keywords: Annotated[
+            list[str] | None,
+            Field(
+                description=(
+                    "Narrowing terms matched as case-insensitive substrings over "
+                    "the metric's name, title, description and its owner's id / "
+                    "name. ALL terms must match. Omit to list everything."
+                )
+            ),
+        ] = None,
+        include_drafts: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Also list metrics of datasets that are not citable yet "
+                    "(design drafts, retracted)."
+                )
+            ),
+        ] = False,
+        limit: Annotated[
+            int, Field(description="Maximum metrics to return.", ge=1, le=1000)
+        ] = 200,
+    ) -> dict[str, object]:
+        return list_metrics(keywords, include_drafts=include_drafts, limit=limit)
+
     # The arbitrary-SPARQL escape hatch is gated by the deployment exposure
     # profile: a sensitive store (topology B) sets ASTERISM_EXPOSE_RAW_SPARQL=0
     # so consumers get ONLY the vetted typed tools (and schema_summary). Typed
@@ -390,6 +440,105 @@ def _make_query_tool_handler(tool: QueryTool, get_client):
     return handler
 
 
+def _declared_fingerprint() -> tuple[object, ...]:
+    """宣言が変わったかを安く見分ける印（ファイルの時刻と大きさ）。
+
+    見るのは、道具の一覧を決める入力だけ: 見本を出すかの環境変数・レジストリの場所・
+    各データセットの ``query_tools.yaml``・共有のことばの配線（``wired.json``・
+    ``knowledge.json`` — ``for_terms`` の問いを出すかを決める）。"""
+    reg = registry_root()
+    marks: list[object] = [os.environ.get("ASTERISM_BUNDLED_TOOLS", ""), str(reg)]
+    if reg is None:
+        return tuple(marks)
+    paths: list[str] = []
+    try:
+        with os.scandir(reg) as it:
+            for child in it:
+                if child.is_dir():
+                    paths.append(os.path.join(child.path, "query_tools.yaml"))
+    except OSError:
+        return tuple(marks)
+    paths += [os.path.join(reg, "vocab-shared", f) for f in ("wired.json", "knowledge.json")]
+    for path in sorted(paths):
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        marks.append((path, st.st_mtime_ns, st.st_size))
+    return tuple(marks)
+
+
+class _DeclaredQueryTools(Middleware):
+    """宣言された型つきの道具を、動いている間も宣言に合わせる。
+
+    登録は起動の時に 1 回だったので、起動の後に公開したデータセットの道具（指標）は、
+    ``find_datasets`` には出るのに ``tools/list`` に無く、呼べなかった。一覧と呼び出しの
+    前に宣言を読み直し、足された道具を出し、消えた道具を引っ込め、中身の変わった道具を
+    入れ替える。宣言のファイルが変わっていなければ何もしない（:func:`_declared_fingerprint`）。
+    宣言の道具でない名前（``@mcp.tool`` の道具・アプリが足す書き込みの道具）は触らない。"""
+
+    def __init__(self, mcp: FastMCP, get_client) -> None:
+        self._mcp = mcp
+        self._get_client = get_client
+        self._served: dict[str, QueryTool] = {}
+        self._mark: tuple[object, ...] | None = None
+
+    def sync(self) -> None:
+        """宣言に合わせる。失敗しても一覧・呼び出しは止めない（前の登録のまま続ける）。"""
+        try:
+            self._sync()
+        except Exception:
+            logger.warning("declared query tools could not be synced", exc_info=True)
+
+    def _remove(self, name: str) -> None:
+        # FastMCP 3 以降は local_provider、2 系はサーバ自身が remove_tool を持つ
+        owner = getattr(self._mcp, "local_provider", None) or self._mcp
+        owner.remove_tool(name)
+
+    def _sync(self) -> None:
+        mark = _declared_fingerprint()
+        if mark == self._mark:
+            return
+        sources = tool_sources()
+        names = resolve_tool_names(sources)
+        wanted = {names[ds][t.name]: t for ds, tools in sources.items() for t in tools}
+        for name in [n for n, t in self._served.items() if wanted.get(n) != t]:
+            try:
+                self._remove(name)
+            except Exception:  # 既に無い道具を消そうとしても、同期は続ける
+                logger.debug("declared tool %s was already gone", name, exc_info=True)
+            del self._served[name]
+        for name, tool in wanted.items():
+            if name in self._served:
+                continue
+            handler = _make_query_tool_handler(tool, self._get_client)
+            try:
+                self._mcp.add_tool(
+                    Tool.from_function(
+                        handler,
+                        name=name,
+                        # FunctionTool.from_function keeps an explicit ``description``
+                        # verbatim over the wrapped function's docstring, so the
+                        # "Result kind" line handler.__doc__ carries has to be
+                        # repeated here too or a caller listing tools never sees it.
+                        description=handler.__doc__,
+                    )
+                )
+            except Exception:  # 1 つの悪い宣言で、ほかの道具を隠さない
+                logger.warning("declared tool %s could not be registered", name, exc_info=True)
+                continue
+            self._served[name] = tool
+        self._mark = mark
+
+    async def on_list_tools(self, context, call_next):
+        self.sync()
+        return await call_next(context)
+
+    async def on_call_tool(self, context, call_next):
+        self.sync()
+        return await call_next(context)
+
+
 def _register_declared_query_tools(mcp: FastMCP, get_client) -> None:
     """Register every dataset's declared query tools as typed FastMCP tools.
 
@@ -404,23 +553,12 @@ def _register_declared_query_tools(mcp: FastMCP, get_client) -> None:
     # the collision rule live in asterism.catalog so find_datasets reports the
     # SAME served name a caller must send (a discovery answer naming a tool that
     # is not registered is worse than no discovery at all).
-    sources = tool_sources()
-    served = resolve_tool_names(sources)
-    for dataset, tools in sources.items():
-        for tool in tools:
-            name = served[dataset][tool.name]
-            handler = _make_query_tool_handler(tool, get_client)
-            mcp.add_tool(
-                Tool.from_function(
-                    handler,
-                    name=name,
-                    # FunctionTool.from_function keeps an explicit ``description``
-                    # verbatim over the wrapped function's docstring, so the
-                    # "Result kind" line handler.__doc__ carries has to be
-                    # repeated here too or a caller listing tools never sees it.
-                    description=handler.__doc__,
-                )
-            )
+    #
+    # 登録は起動の時に 1 回、その後は一覧・呼び出しのたびに宣言と突き合わせる
+    # （:class:`_DeclaredQueryTools`）。
+    declared = _DeclaredQueryTools(mcp, get_client)
+    declared.sync()
+    mcp.add_middleware(declared)
 
 
 # ----------------------------------------------------------------------------

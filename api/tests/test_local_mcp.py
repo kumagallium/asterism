@@ -156,3 +156,58 @@ def test_info_reports_the_endpoint_to_register(tmp_path: Path) -> None:
         assert client.get("/api/appdata/info").json()["mcp_url"] == (
             "http://127.0.0.1:8801/mcp"
         )
+
+
+_LATE_TOOL = """tools:
+  - name: late_metric
+    title: "後から足した指標"
+    description: "種類ごとに数える"
+    output_kind: breakdown
+    query: |
+      SELECT ?kind (COUNT(?s) AS ?n) WHERE { ?s a ?kind } GROUP BY ?kind
+    result:
+      item:
+        kind: {var: kind, role: category}
+        n: {var: n, number: true, role: count}
+"""
+
+
+def test_a_metric_added_while_the_app_runs_reaches_mcp(tmp_path: Path, monkeypatch) -> None:
+    """動いている間に足した指標が、アプリの ``/mcp`` の一覧と ``list_metrics`` に出る（M1）。
+
+    登録が起動の時の 1 回だけだった頃は、``find_datasets`` が名前を言うのに
+    ``tools/list`` に無く、呼べなかった。"""
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    monkeypatch.setenv("CSV2RDF_REGISTRY_ROOT", str(registry))
+    monkeypatch.delenv("ASTERISM_BUNDLED_TOOLS", raising=False)
+    with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as client:
+        r = client.post("/mcp", headers=_MCP_HEADERS, json=_INITIALIZE)
+        headers = {**_MCP_HEADERS, "mcp-session-id": r.headers["mcp-session-id"]}
+        client.post(
+            "/mcp",
+            headers=headers,
+            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+        )
+
+        def rpc(n: int, method: str, params: dict | None = None) -> dict:
+            body = {"jsonrpc": "2.0", "id": n, "method": method}
+            if params is not None:
+                body["params"] = params
+            return _initialize_result(client.post("/mcp", headers=headers, json=body))["result"]
+
+        before = {t["name"] for t in rpc(2, "tools/list")["tools"]}
+        assert "list_metrics" in before and "late_metric" not in before
+
+        late = registry / "late-11111111"
+        late.mkdir()
+        (late / "query_tools.yaml").write_text(_LATE_TOOL, encoding="utf-8")
+
+        after = {t["name"] for t in rpc(3, "tools/list")["tools"]}
+        assert after - before == {"late_metric"}
+        # アプリが足した書き込みの道具は、突き合わせで消えない
+        assert before <= after
+        listed = rpc(4, "tools/call", {"name": "list_metrics", "arguments": {}})
+        metrics = listed["structuredContent"]["metrics"]
+        assert [m["name"] for m in metrics] == ["late_metric"]
+        assert metrics[0]["owner"]["kind"] == "dataset"
