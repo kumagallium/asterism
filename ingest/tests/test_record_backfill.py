@@ -220,7 +220,7 @@ async def build_world(client: Any) -> World:
     await _put_catalog(client, "u_human2", builtin=False, added_by="human", generated_at=_t(3, 5))
     # ---- 版
     inp = w.inputs
-    # データセット ds-first の ontology の語（線の端点）。ontology のグラフに居る＝データセットが在る
+    # データセット ds-first の ontology の語（線の端点）。グラフに居る＝データセットが在る
     onto = " ".join(
         f"<{EXO}{x}> a <http://www.w3.org/2000/01/rdf-schema#Class> ."
         for x in ("subj", "a", "b", "col", "col2")
@@ -676,7 +676,7 @@ async def test_each_road_of_a_line(client: Any) -> None:
     # 掃き込まれた手番の操作が言う線
     _one_add(p, f["chat_swept"], detail="swept")
     # 話を消した線・読めない話の線（読めない話は飛ばす＝見立ても作らない）
-    # 話のファイルが無くても、欄から言える物は人が決めた（理由が在る・両端が共通の語彙で誰が＝AI/人）
+    # 話のファイルが無くても、欄から言える物は人が決めた（理由が在る・両端が語彙内で AI/人）
     _one_add(p, f["chat_gone"], entry=rec.ENTRY_CHAT, batch_key=f"{GONE}:t1", detail="")
     # 接地の線・結ぶ列・結べそうな線は欄から言えない（誰が＝機械・標準の語で理由が無い）
     _one_reading(p, f["chat_gone_ground"], rec.ORIGIN_UNKNOWN, "chat-gone")
