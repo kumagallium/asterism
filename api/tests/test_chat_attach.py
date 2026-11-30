@@ -17,6 +17,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import pytest
 import rdflib
 from asterism import chat_sessions
 from fastapi.testclient import TestClient
@@ -364,7 +365,7 @@ def test_an_unknown_format_is_unsupported_without_running_anything(tmp_path: Pat
         sid = _new(client)
         r = client.post(
             f"/api/chat/sessions/{sid}/attach",
-            files=[("files", ("メモ.txt", b"hello", "text/plain"))],
+            files=[("files", ("メモ.md", b"hello", "text/markdown"))],
             headers=KEY,
         )
         assert r.status_code == 201, r.text
@@ -373,9 +374,10 @@ def test_an_unknown_format_is_unsupported_without_running_anything(tmp_path: Pat
         (note,) = turn["reply"]["notes"]
         assert note["kind"] == "unsupported"
         assert note["text"] == (
-            "この形式は添えられません（表は CSV・Excel・JSON、論文は PDF・Word・JATS XML）"
+            "この形式は添えられません（表は CSV・Excel・JSON・装置が出力したテキスト"
+            "〔.txt / .dat / .asc〕、論文は PDF・Word・JATS XML）"
         )
-        assert turn["user"]["attachments"][0]["name"] == "メモ.txt"
+        assert turn["user"]["attachments"][0]["name"] == "メモ.md"
         assert llm.calls == []
 
 
@@ -521,7 +523,126 @@ def test_document_exts_match_the_ingest_engine() -> None:
     assert chat_attach.kind_of(["a.csv", "b.xlsx"]) == "table"
     assert chat_attach.kind_of(["a.PDF", "b.docx"]) == "document"
     assert chat_attach.kind_of(["a.csv", "b.pdf"]) is None
-    assert chat_attach.kind_of(["a.txt"]) is None
+    assert chat_attach.kind_of(["a.md"]) is None
+    # 装置が出力したテキストは表（読めるかどうかは読んでみて決める）
+    assert chat_attach.kind_of(["a.txt", "b.DAT", "c.asc"]) == "table"
+    assert chat_attach.kind_of(["a.txt", "b.pdf"]) is None
+
+
+def test_text_table_exts_match_the_ingest_engine() -> None:
+    from asterism.dialect import LEGACY_SUFFIXES
+
+    assert set(chat_attach.TEXT_TABLE_EXTS) == set(LEGACY_SUFFIXES)
+    assert set(chat_attach.TEXT_TABLE_EXTS) <= set(chat_attach.TABLE_EXTS)
+
+
+# ---- 装置が出力したテキスト（.txt・.dat・.asc） ----------------------------------------
+
+#: Shift-JIS・CRLF・タブ区切りで、1 行目が前置き（test_source_dialect の XRD と同じ形）
+XRD_CP932 = (
+    "サンプル名: 試料A\r\n2θ (deg)\t強度 (cps)\r\n"
+    + "".join(f"{10 + i * 0.02:.2f}\t{100 + i}\r\n" for i in range(40))
+).encode("cp932")
+_MEASURED = [(300 + i * 5, 1.2e-5 + i * 1e-7, 210 - i * 0.5) for i in range(40)]
+#: 空白でそろえた列（見出しあり）
+SEEBECK_WS = (
+    "T(K)  rho(ohm.m)  S(uV/K)\n" + "".join(f"{t:.1f}  {r:.3e}  {s:.1f}\n" for t, r, s in _MEASURED)
+).encode()
+#: 見出しの無い測定値だけのファイル
+NO_HEADER = "".join(f"{t:.1f} {r:.3e} {s:.1f}\n" for t, r, s in _MEASURED).encode()
+#: 表でないテキスト
+PROSE = ("今日の打ち合わせの内容です。\n次回は来週の月曜日、10時から。\n" * 6).encode()
+
+
+def test_an_instrument_text_file_is_read_through_its_own_dialect(tmp_path: Path) -> None:
+    app, _ = _app(tmp_path, _Stub())
+    with TestClient(app, headers=_AUTH) as client:
+        sid = _new(client)
+        turn = _run(client, sid, "xrd_測定結果.txt", XRD_CP932)
+        assert turn["state"] == "proposed", turn["reply"]
+        att = turn["attachment"]
+        # 文字コード（Shift-JIS）・区切り（タブ）・前置きの 1 行を見分けて、列名と行数が合う
+        assert [m["column"] for m in att["meanings"]] == ["2θ (deg)", "強度 (cps)"]
+        assert att["rows"] == 40 and att["kinds"][0]["count"] == 40
+        assert "40 行" in turn["reply"]["text"] and not turn["reply"]["notes"]
+
+        turn = _run(client, sid, "seebeck.dat", SEEBECK_WS)
+        assert turn["state"] == "proposed", turn["reply"]
+        att = turn["attachment"]
+        assert [m["column"] for m in att["meanings"]] == ["T(K)", "rho(ohm.m)", "S(uV/K)"]
+        assert att["rows"] == 40 and att["kinds"][0]["count"] == 40
+
+
+def test_text_that_is_not_a_table_is_refused_by_name_and_leaves_nothing(tmp_path: Path) -> None:
+    llm = _Stub()
+    app, _ = _app(tmp_path, llm)
+    with TestClient(app, headers=_AUTH) as client:
+        sid = _new(client)
+        turn = _run(client, sid, "議事録.txt", PROSE)
+        assert turn["state"] == "none" and not turn.get("attachment")
+        (note,) = turn["reply"]["notes"]
+        assert note["kind"] == "attach_failed"
+        assert note["text"].startswith("「議事録.txt」は表として読めませんでした")
+        assert llm.calls == []  # 列の意味を AI に聞く前に止まる
+        # 1 列の CSV は今までどおり通す（人が表として作った物）
+        one = _run(client, sid, "名前.csv", "名前\nトマト\nきゅうり\nなす\n".encode())
+        assert one["state"] == "proposed", one["reply"]
+
+
+def test_a_numeric_header_row_is_told_without_stopping(tmp_path: Path) -> None:
+    app, _ = _app(tmp_path, _Stub())
+    with TestClient(app, headers=_AUTH) as client:
+        sid = _new(client)
+        turn = _run(client, sid, "seebeck2.asc", NO_HEADER)
+        assert turn["state"] == "proposed"
+        texts = [n["text"] for n in turn["reply"]["notes"] if n["kind"] == "shape"]
+        assert any(
+            t.startswith("「seebeck2.asc」の見出しの行が数値に見えます（300.0・1.200e-05・210.0）")
+            for t in texts
+        ), texts
+
+
+def test_refusal_and_header_rules() -> None:
+    def row(source: str, column: str, origin: str = "table") -> dict:
+        return {"source": source, "column": column, "origin": origin, "examples": ["x"]}
+
+    shown = {"a.txt": "メモ.txt", "b.csv": "名前.csv"}
+    rows = [row("a.txt", "1 行目"), row("a.txt", "no", "preamble"), row("b.csv", "名前")]
+    with pytest.raises(chat_attach.AttachError) as err:  # 前置きの列は数えない
+        chat_attach.refuse_text_that_is_not_a_table(rows, shown)
+    assert err.value.kind == "not_a_table" and err.value.name == "メモ.txt"
+    chat_attach.refuse_text_that_is_not_a_table(
+        [*rows, row("a.txt", "2 列目")], shown
+    )  # 2 列あれば通す
+    assert chat_attach.numeric_headers(
+        [row("a.txt", "300.0"), row("a.txt", "1e-5"), row("b.csv", "名前")], shown
+    ) == [("メモ.txt", ["300.0", "1e-5"])]
+    # 1 つでも名前らしい列があれば、見出しとして扱う
+    assert chat_attach.numeric_headers([row("a.txt", "300.0"), row("a.txt", "T")], shown) == []
+    # nan・inf・1_000 は数ではない（float() はどれも数と読む）
+    for name in ("nan", "inf", "1_000"):
+        assert chat_attach.numeric_headers([row("a.txt", name), row("a.txt", "2")], shown) == []
+    # CSV・Excel には出さない（年を列名にした横持ちの表は、見出しが数値で正しい）
+    assert chat_attach.numeric_headers([row("b.csv", "2020"), row("b.csv", "2021")], shown) == []
+
+
+def test_a_server_failure_while_reading_is_not_called_not_a_table(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """422（読めない）だけを「表として読めませんでした」と言う。ほかの失敗は今までどおりの文。"""
+    orig = chat_attach._req
+
+    async def boom(ctx, method, path, **kw):
+        if path == "/api/inspect":
+            raise chat_attach.AttachError("failed", f"{method} {path} -> 500: boom")
+        return await orig(ctx, method, path, **kw)
+
+    monkeypatch.setattr(chat_attach, "_req", boom)
+    app, _ = _app(tmp_path, _Stub())
+    with TestClient(app, headers=_AUTH) as client:
+        turn = _run(client, _new(client), "xrd.txt", XRD_CP932)
+        (note,) = turn["reply"]["notes"]
+        assert note["kind"] == "attach_failed" and note["text"].startswith("表を読み取れません")
 
 
 def test_attach_needs_the_token_and_a_file(tmp_path: Path) -> None:
