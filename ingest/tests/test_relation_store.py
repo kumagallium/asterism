@@ -305,7 +305,10 @@ async def test_only_catalog_graph_is_written(client: Any) -> None:
         graphs = {q.graph_name.value for q in client.store}
     else:
         graphs = {str(c.identifier) for c in client.ds.contexts() if len(c)}
-    assert graphs == {rs.CATALOG_GRAPH}
+    # 目録の書き込みは、外側へ写すグラフの「変わった印」（内側の別グラフ）を伴う
+    from asterism import outer_marks
+
+    assert graphs - {outer_marks.MARKS_GRAPH} == {rs.CATALOG_GRAPH}
 
 
 def test_bad_time_is_rejected() -> None:

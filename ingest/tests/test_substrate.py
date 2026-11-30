@@ -1358,7 +1358,11 @@ async def test_migrate_default_to_canonical_merges_then_clears() -> None:
     target = canonical_graph_iri("legacy")
     moved = await migrate_default_to_canonical(fake, target)
     assert moved == 76
-    assert fake.updates == [f"ADD DEFAULT TO GRAPH <{target}>", "CLEAR DEFAULT"]
+    # 変わった印（書く前と後）の更新が挟まる。印以外は ADD → CLEAR
+    assert [u for u in fake.updates if "outer-marks" not in u] == [
+        f"ADD DEFAULT TO GRAPH <{target}>",
+        "CLEAR DEFAULT",
+    ]
 
 
 async def test_migrate_default_to_canonical_is_noop_when_default_empty() -> None:

@@ -30,8 +30,8 @@ from pathlib import Path
 
 import yaml
 
+from asterism import outer_marks, relation_catalog, substrate
 from asterism import record_ticket as _rt
-from asterism import relation_catalog, substrate
 from asterism.crosswalk import (
     RECIPE_PRIMITIVES,
     XW,
@@ -721,6 +721,7 @@ async def build_hub(
     await substrate.drop_graph(client, hub_graph)
     await client.post_turtle_bytes(result.turtle.encode("utf-8"), graph_iri=hub_graph)
     await substrate.mark_graph_promoted(client, hub_graph, ticket=ticket)
+    ticket.touch(outer_marks.MIRROR_HUB)  # 外側のハブも作り直す（札を閉じるとき）
 
     return BuildOutcome(
         built_at=built_at,
@@ -736,11 +737,19 @@ async def build_hub(
 async def remove_hub(client, perspective_id: str = DEFAULT_PERSPECTIVE_ID) -> None:
     """Tear down a perspective: drop its graph and clear its control ``promoted`` flag."""
     hub_graph = crosswalk_graph_iri(perspective_id)
+    mirror = outer_marks.mirror_of(client)
+    if mirror is not None:
+        # 外す向き: 外側のハブを先に外す（外せなければ操作も失敗）
+        await mirror.apply_removal(
+            f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{hub_graph}> ?p ?o }} }} ; "
+            f"DROP SILENT GRAPH <{hub_graph}>"
+        )
     await substrate.drop_graph(client, hub_graph)
     await client.sparql_update(
         f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ "
         f"<{hub_graph}> <{substrate.STATUS_PREDICATE}> ?o }} }}"
     )
+    await outer_marks.after_write(client, [hub_graph])
 
 
 # ---------------------------------------------------------------------------
@@ -1094,7 +1103,8 @@ async def assert_alignment(
     for e in evidence_iris:
         extra += f"<{_PROV}wasDerivedFrom> <{e}> ; "
     ticket.touch(_rt.KIND_LINES)  # 最初の書き込みの前に（書いたあとの更新が落ちても写しが拾う）
-    await client.sparql_update(
+    await outer_marks.write_update(
+        client,
         # 来歴は作り直すが、既にある根拠の文（別の論文が束ねたもの）は残す（13a）
         f"DELETE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} }} "
         f"WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} "
@@ -1107,7 +1117,8 @@ async def assert_alignment(
         f"{extra}"
         f'<{XW}fromPerspective> "{_sparql_str(from_perspective)}" ; '
         f'<{XW}toPerspective> "{_sparql_str(to_perspective)}" ; '
-        f'<{_PROV}endedAtTime> "{at}"^^<{_XSD}dateTime> }} }}'
+        f'<{_PROV}endedAtTime> "{at}"^^<{_XSD}dateTime> }} }}',
+        [ALIGNMENT_GRAPH],
     )
     await substrate.mark_graph_promoted(client, ALIGNMENT_GRAPH, ticket=ticket)
     ticket.note_placed(_rt.line_fact(source, relation, target), reason_text)
@@ -1290,9 +1301,12 @@ async def remove_alignment(
     rel_iri = relation_catalog.align_relations()[relation]
     align_iri = _alignment_iri(source, relation, target)
     ticket.touch(_rt.KIND_LINES)  # 最初の書き込みの前に
-    await client.sparql_update(
+    await outer_marks.write_update(
+        client,
         f"DELETE DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{source}> <{rel_iri}> <{target}> }} }} ;"
-        f"DELETE WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} }}"
+        f"DELETE WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} }}",
+        [ALIGNMENT_GRAPH],
+        outer_first=True,  # 外す向き: 外側が先。外せなければ操作も失敗
     )
     ticket.note_removed(_rt.line_fact(source, relation, target))
 
@@ -1347,7 +1361,12 @@ async def add_evidence(
     if not fresh:
         return 0
     triples = " ".join(f"<{align_iri}> <{_PROV}wasDerivedFrom> <{e}> ." for e in fresh)
-    await client.sparql_update(f"INSERT DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ {triples} }} }}")
+    await outer_marks.write_update(
+        client,
+        f"INSERT DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ {triples} }} }}",
+        [ALIGNMENT_GRAPH],
+        outer_first=True,
+    )
     return len(fresh)
 
 
@@ -1374,7 +1393,12 @@ async def remove_evidence(
         return
     align_iri = _alignment_iri(source, relation, target)
     triples = " ".join(f"<{align_iri}> <{_PROV}wasDerivedFrom> <{e}> ." for e in wanted)
-    await client.sparql_update(f"DELETE DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ {triples} }} }}")
+    await outer_marks.write_update(
+        client,
+        f"DELETE DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ {triples} }} }}",
+        [ALIGNMENT_GRAPH],
+        outer_first=True,
+    )
 
 
 async def move_provenance(
@@ -1434,7 +1458,7 @@ async def move_provenance(
     if ins:
         joined = " ; ".join(ins)
         update += f" ; INSERT DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> {joined} }} }}"
-    await client.sparql_update(update)
+    await outer_marks.write_update(client, update, [ALIGNMENT_GRAPH], outer_first=True)
     return True
 
 
@@ -1460,10 +1484,13 @@ async def drop_evidence_in_graphs(
     if not sentences:
         return 0
     vals = " ".join(f"<{e}>" for e in sentences)
-    await client.sparql_update(
+    await outer_marks.write_update(
+        client,
         f"DELETE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ ?a <{_PROV}wasDerivedFrom> ?e }} }} "
         f"WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ ?a <{_PROV}wasDerivedFrom> ?e }} "
-        f"VALUES ?e {{ {vals} }} }}"
+        f"VALUES ?e {{ {vals} }} }}",
+        [ALIGNMENT_GRAPH],
+        outer_first=True,
     )
     return len(sentences)
 

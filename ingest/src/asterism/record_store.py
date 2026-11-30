@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
+from asterism import outer_marks
 from asterism import record_ticket as rt
 from asterism import records as rec
 from asterism.crosswalk import XW
@@ -798,6 +799,11 @@ async def _close(client: Any, ticket: rt.RecordTicket, *, ok: bool) -> None:
     finally:
         ticket.closed = True
         rt.unregister(ticket)
+    # 足す向き: 札が触った物を外側へ合わせる。失敗しても操作は成功のまま（遅れとして残る）
+    if ticket.touched or ticket.mirror_touched:
+        await outer_marks.after_write(
+            client, (), hub=outer_marks.MIRROR_HUB in ticket.mirror_touched
+        )
 
 
 async def _close_shielded(client: Any, ticket: rt.RecordTicket, *, ok: bool) -> None:

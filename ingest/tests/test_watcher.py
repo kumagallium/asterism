@@ -49,9 +49,11 @@ def _make_config(tmp: Path) -> WatcherConfig:
 
 def _make_client(captured: dict[str, object]) -> OxigraphClient:
     def handler(request: httpx.Request) -> httpx.Response:
-        captured["graph_param"] = request.url.params.get("graph")
-        captured["query"] = request.url.query.decode()
-        captured["body_len"] = len(bytes(request.content))
+        # 変わった印の更新（``/update``）は数えない。見るのは ``/store`` への書き込みだけ
+        if request.url.path == "/store":
+            captured["graph_param"] = request.url.params.get("graph")
+            captured["query"] = request.url.query.decode()
+            captured["body_len"] = len(bytes(request.content))
         return httpx.Response(204)
 
     inner = httpx.AsyncClient(

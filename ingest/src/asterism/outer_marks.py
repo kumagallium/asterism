@@ -72,14 +72,20 @@ def mark_statement(graphs: Iterable[str], phase: str) -> str:
     return " ; ".join(parts)
 
 
+def _is_outer(client: Any) -> bool:
+    """印を置けない口か。外側へ書く口には置かない（印は内側のグラフ。外側へ漏らさない）。
+    更新を持たない口（読むだけ・ファイルへ書く代役）にも置けない。"""
+    return bool(getattr(client, "is_outer", False)) or not hasattr(client, "sparql_update")
+
+
 async def mark_writing(client: Any, graphs: Iterable[str]) -> None:
-    stmt = mark_statement(graphs, "w")
+    stmt = "" if _is_outer(client) else mark_statement(graphs, "w")
     if stmt:
         await client.sparql_update(stmt)
 
 
 async def mark_settled(client: Any, graphs: Iterable[str]) -> None:
-    stmt = mark_statement(graphs, "s")
+    stmt = "" if _is_outer(client) else mark_statement(graphs, "s")
     if stmt:
         await client.sparql_update(stmt)
 
@@ -94,6 +100,38 @@ async def marking(client: Any, *graphs: str) -> AsyncIterator[None]:
     await mark_writing(client, graphs)
     yield
     await mark_settled(client, graphs)
+
+
+@contextlib.asynccontextmanager
+async def writing(client: Any, *graphs: str) -> AsyncIterator[None]:
+    """印を置いて書き、書き終えたら外側を合わせる（札を通らない書き込みが使う）。
+
+    書き込みが失敗したら、印は「途中」のまま残り（外側へは合わせない）、あとの合わせが拾う。
+    """
+    async with marking(client, *graphs):
+        yield
+    await after_write(client, graphs)
+
+
+async def write_update(
+    client: Any,
+    update: str,
+    graphs: Iterable[str],
+    *,
+    outer_first: bool = False,
+    sync: bool = False,
+) -> None:
+    """1 つの更新を、印で挟んで内側へ流す。``outer_first`` なら、外側へ同じ更新を**先に**流す
+    （外側の答えが変わる向き。外側へ届かなければ ``OuterWithdrawError`` で、内側は変えない）。"""
+    if outer_first:
+        mirror = mirror_of(client)
+        if mirror is not None:
+            await mirror.apply_removal(update)
+    gs = list(graphs)
+    async with marking(client, *gs):
+        await client.sparql_update(update)
+    if sync:  # 札を通らない書き込み（札を閉じるときの合わせが無い）
+        await after_write(client, gs)
 
 
 async def read_marks(client: Any) -> dict[str, str]:
@@ -125,13 +163,13 @@ def attach_mirror(client: Any, mirror: Any | None) -> bool:
     return True
 
 
-async def after_write(client: Any, graphs: Iterable[str] = ()) -> None:
+async def after_write(client: Any, graphs: Iterable[str] = (), *, hub: bool = False) -> None:
     """足す向きの書き込みのあと、外側を合わせる。失敗しても書き込みは成功のまま
     （遅れとして残り、次の合わせ・起動時・手の同期が追いつく）。"""
     mirror = mirror_of(client)
     if mirror is None:
         return
     try:
-        await mirror.sync_after(list(graphs))
+        await mirror.sync_after(list(graphs), hub=hub)
     except Exception:
         logger.warning("outer mirror: sync after write failed (will be caught up)", exc_info=True)

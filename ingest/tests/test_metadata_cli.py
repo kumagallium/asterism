@@ -267,7 +267,8 @@ def test_store_writes_only_promoted_datasets(registry: Path) -> None:
 
     assert code == 1  # ds-badyaml still errors
     # ds-normal is promoted=True -> exactly one drop + one post for it
-    assert len(fake.drops) == 1
+    # 変わった印の更新（書く前と後）は数えない
+    assert len([d for d in fake.drops if "outer-marks" not in d]) == 1
     assert len(fake.posts) == 1
     payload, graph_iri = fake.posts[0]
     assert graph_iri is not None

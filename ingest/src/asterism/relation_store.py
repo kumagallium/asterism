@@ -47,8 +47,8 @@ from typing import Any
 import rdflib
 from rdflib import RDF, RDFS, XSD, Literal, URIRef
 
+from asterism import outer_marks, relation_catalog, substrate
 from asterism import record_ticket as _rt
-from asterism import relation_catalog, substrate
 from asterism.crosswalk import XW
 from asterism.term_match import merge_key
 
@@ -393,8 +393,10 @@ async def seed_builtin(client: Any, *, at: str, ticket: _rt.RecordTicket) -> boo
     if isinstance(nt, bytes):
         nt = nt.decode()
     ticket.touch(_rt.KIND_CATALOG)  # 最初の書き込みの前に
-    await client.sparql_update(
-        f"{_DELETE_BUILTIN} ;\nINSERT DATA {{ GRAPH <{CATALOG_GRAPH}> {{\n{nt}\n}} }}"
+    await outer_marks.write_update(
+        client,
+        f"{_DELETE_BUILTIN} ;\nINSERT DATA {{ GRAPH <{CATALOG_GRAPH}> {{\n{nt}\n}} }}",
+        [CATALOG_GRAPH],
     )
     with ticket.origin_as(rec_origin_built_in()):
         for entry in target.get("relations", []):
@@ -703,7 +705,10 @@ async def _write(
     if replace:
         parts += [_delete_entry(relation_iri(rel.name)), _delete_entry(predicate_iri(pred.name))]
     parts.append(f"INSERT DATA {{ GRAPH <{CATALOG_GRAPH}> {{\n{_nt(g_rel)}\n{_nt(g_pred)}\n}} }}")
-    await client.sparql_update(" ;\n".join(parts))
+    # 直す（先に同じ項目を消す）更新は、外側の答えが変わる向きなので外側が先
+    await outer_marks.write_update(
+        client, " ;\n".join(parts), [CATALOG_GRAPH], outer_first=replace
+    )
 
 
 async def _read_human_raw(
@@ -1001,7 +1006,12 @@ async def _delete_relation_locked(
     if any(counts.values()):
         raise RelationInUse(counts)
     tops = [relation_iri(name), *(predicate_iri(rule.name) for rule in rel.predicates)]
-    await client.sparql_update(" ;\n".join(_delete_entry(t) for t in tops))
+    await outer_marks.write_update(
+        client,
+        " ;\n".join(_delete_entry(t) for t in tops),
+        [CATALOG_GRAPH],
+        outer_first=True,  # 外す向き: 外側が先
+    )
 
 
 _LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (

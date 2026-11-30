@@ -34,8 +34,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from asterism import outer_marks, relation_catalog, substrate
 from asterism import record_ticket as _rt
-from asterism import relation_catalog, substrate
 from asterism.crosswalk import XW
 from asterism.crosswalk_runtime import (
     ALIGN_RELATIONS,
@@ -822,8 +822,10 @@ async def mint_term(
     if tools:  # theme_id 付きで問い 0 件の語は、書くツールが無い（要因の概念）
         _write_cq_tools(root, tools)
     try:
-        await client.sparql_update(
-            f"INSERT DATA {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ {' . '.join(triples)} }} }}"
+        await outer_marks.write_update(
+            client,
+            f"INSERT DATA {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ {' . '.join(triples)} }} }}",
+            [SHARED_VOCAB_GRAPH],
         )
     except BaseException:
         if tools:
@@ -945,13 +947,16 @@ async def set_term_role(
         f"DELETE WHERE {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ <{iri}> <{XW}roleAt> ?o }} }}"
     )
     if role is None:
-        await client.sparql_update(clear)
+        await outer_marks.write_update(client, clear, [SHARED_VOCAB_GRAPH], outer_first=True)
     else:
-        await client.sparql_update(
+        await outer_marks.write_update(
+            client,
             f"{clear} ;"
             f"INSERT DATA {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ "
             f"<{iri}> <{XW}role> {_lit(role)} . <{iri}> <{XW}roleBy> {_lit(by)} . "
-            f'<{iri}> <{XW}roleAt> "{at}"^^<{_XSD}dateTime> }} }}'
+            f'<{iri}> <{XW}roleAt> "{at}"^^<{_XSD}dateTime> }} }}',
+            [SHARED_VOCAB_GRAPH],
+            outer_first=True,
         )
     now = next(t for t in await _read_terms(client) if t.iri == iri)
     out = asdict(now)
@@ -1153,8 +1158,11 @@ async def remove_term(
         if iri in for_terms and len(for_terms) >= 2:
             raise TermHasLines(f"問い『{tool.get('title') or tool.get('name')}』が使っています")
     ticket.touch(_rt.KIND_TERMS)  # 最初の書き込みの前に
-    await client.sparql_update(
-        f"DELETE WHERE {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ <{iri}> ?p ?o }} }}"
+    await outer_marks.write_update(
+        client,
+        f"DELETE WHERE {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ <{iri}> ?p ?o }} }}",
+        [SHARED_VOCAB_GRAPH],
+        outer_first=True,  # 外す向き: 外側が先。外せなければ操作も失敗
     )
     ticket.note_removed(_rt.term_fact(iri), "")
     kept = [t for t in existing if iri not in [str(x) for x in (t.get("for_terms") or [])]]

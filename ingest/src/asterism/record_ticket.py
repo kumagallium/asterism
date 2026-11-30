@@ -22,6 +22,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Final
 
+from asterism import outer_marks
 from asterism import records as rec
 
 #: 札の種類。人の操作の札だけが確かめを運ぶ。
@@ -193,6 +194,8 @@ class RecordTicket:
     refused: dict[str, _Note] = field(default_factory=dict)
     resolutions: list[tuple[FactRef, FactRef]] = field(default_factory=list)
     touched: set[str] = field(default_factory=set)
+    #: 外側へ写す物で、置かれているかの写しの 4 種類に入らない物（``outer_marks.MIRROR_KINDS``）。
+    mirror_touched: set[str] = field(default_factory=set)
     #: 真なら、閉じるときに確かめを書きかけ（``pending``）のまま残す（②の一部だけが書けたとき）。
     leave_pending: bool = False
     closed: bool = False
@@ -254,6 +257,11 @@ class RecordTicket:
         return self._origin_stack[-1] if self._origin_stack else ""
 
     def touch(self, store_kind: str) -> None:
+        """触った種類を覚える。置かれているかの写しの 4 種類と、外側へ写す物の種類
+        （ontology・meta・引っ越し・ハブ・操作の目録・取り込み元の目録）。"""
+        if store_kind in outer_marks.MIRROR_KINDS:
+            self.mirror_touched.add(store_kind)
+            return
         if store_kind not in STORE_KINDS:
             raise ValueError(f"unknown store kind: {store_kind}")
         self.touched.add(store_kind)

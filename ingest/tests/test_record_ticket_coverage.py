@@ -36,21 +36,21 @@ ALLOWED_WITHOUT_TICKET: dict[tuple[str, str], str] = {
         "mark_pending_drop",
     ): "掃除の待ち行列の印（版の事実ではない。置かれているかは変わらない）",
     (
-        "ingest/src/asterism/relation_store.py",
-        "_write",
-    ): "札を持つ関係の書き手（add・update・retire・delete）の内側の部品。外からは呼ばない",
-    (
         "ingest/src/asterism/crosswalk_runtime.py",
         "remove_hub",
     ): "ハブのグラフと旗の取り壊し。ハブは線でも版でもなく、置かれているかの写しに載らない",
     (
-        "ingest/src/asterism/operation_store.py",
-        "seed_builtin",
-    ): "``CATALOG_GRAPH`` は操作の目録（関係の目録ではない）。置かれているかの置き場でない",
+        "ingest/src/asterism/outer_mirror.py",
+        "_flip_control",
+    ): "外側の旗の切り替え。外側へ書くのは写す役だけ。内側の物は何も書かない（置かれているかの写しに載らない）",
     (
-        "ingest/src/asterism/source_store.py",
-        "replace",
-    ): "``CATALOG_GRAPH`` は取り込み元の目録（関係の目録ではない）。置かれているかの置き場でない",
+        "ingest/src/asterism/outer_mirror.py",
+        "_drop_unwanted_hubs",
+    ): "外側のハブの取り壊し（外側だけの派生）。置かれているかの写しに載らない",
+    (
+        "ingest/src/asterism/outer_mirror.py",
+        "withdraw_dataset",
+    ): "外側の旗を外す（外す向きの先行）。内側の旗は札を持つ低い関数が変える",
 }
 
 

@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
+from asterism import outer_marks
 from asterism import record_ticket as _rt
 from asterism.dialect import (
     DEFAULT_DIALECT,
@@ -170,6 +171,11 @@ CONTROL_GRAPH_IRI: str = LIFECYCLE_GRAPH_BASE + "control"
 # still resolve a v1 id). Never in the Ask/FROM-merge scope: forwarding is how
 # the data was re-shaped, not a fact anyone asked about.
 MOVED_GRAPH_BASE: str = LIFECYCLE_GRAPH_BASE + "moved/"
+# 削除したデータセットの「語の一覧」の控え（内側）。``ontology/{id}`` は削除で消えるので、消す前に
+# ここへ控える。外側へ載せる線を決めるとき、墓標の語は「読み範囲に無い語」と見分けられる
+# （``outer_mirror``・契約 §8.4）。外側へは写さない。
+RETIRED_TERMS_BASE: str = LIFECYCLE_GRAPH_BASE + "retired-terms/"
+RETIRED_TERM_PREDICATE: str = "https://kumagallium.github.io/asterism/vocab#retiredTerm"
 # Per-dataset *description* named graph (ADR dataset-description-in-the-store.md):
 # holds the DCAT/VoID/ast: triples projected from a dataset's §7 (mie.yaml). Same
 # layer as ONTOLOGY_GRAPH_BASE, for the same reason — it is best-effort metadata
@@ -1088,9 +1094,19 @@ async def run_append_ingest(
         work_dir=work,
         run_id=run_id,
     )
-    triples = await stream_nt_file_to_oxigraph(
-        nt, client, graph_iri, chunk_lines=chunk_lines, on_progress=on_progress
-    )
+    # 外側へ写す版（公開中の版）への追記: 印で挟み、内側へ入れた束を続けて外側の同じ版へ足す。
+    # 外側が未設定の形では、印だけ（写す役が無い）。
+    mirror = outer_marks.mirror_of(client)
+    if mirror is not None:
+        async with mirror.appending(client, graph_iri) as tee:
+            triples = await stream_nt_file_to_oxigraph(
+                nt, tee, graph_iri, chunk_lines=chunk_lines, on_progress=on_progress
+            )
+    else:
+        async with outer_marks.marking(client, graph_iri):
+            triples = await stream_nt_file_to_oxigraph(
+                nt, client, graph_iri, chunk_lines=chunk_lines, on_progress=on_progress
+            )
     return {"graph_iri": graph_iri, "triples_in_batch": triples}
 
 
@@ -1316,6 +1332,30 @@ async def _note_version(
         ticket.note_removed(fact, reason)
 
 
+def _promoted_flag_update(
+    dataset_key: str, *, live_graph: str | None = None, clear_staged: bool = False
+) -> str:
+    """公開の旗を立てる**1 回の更新**（取り下げの印を外し、公開にし、版の指しを置く）。
+
+    取り下げの印（``invalidatedAtTime``）の削除と ``promoted`` の書き込みを別々の更新にすると、
+    その間で落ちたとき「公開なのに取り下げの印が残る」半端な姿が起動時の旗の立て直しに見える。
+    1 回の更新（1 つの取引）にして、半端な姿を作らない（契約 §8.6 D6）。"""
+    c = f"GRAPH <{CONTROL_GRAPH_IRI}>"
+    ops = [
+        f"DELETE WHERE {{ {c} {{ <{dataset_key}> <{STATUS_PREDICATE}> ?o }} }}",
+        f"DELETE WHERE {{ {c} {{ <{dataset_key}> <{INVALIDATED_PREDICATE}> ?o }} }}",
+    ]
+    if live_graph:
+        ops.append(f"DELETE WHERE {{ {c} {{ <{dataset_key}> <{LIVE_GRAPH_PREDICATE}> ?o }} }}")
+    if clear_staged:
+        ops.append(f"DELETE WHERE {{ {c} {{ <{dataset_key}> <{STAGED_GRAPH_PREDICATE}> ?o }} }}")
+    ins = f'<{dataset_key}> <{STATUS_PREDICATE}> "{STATUS_PROMOTED}"'
+    if live_graph:
+        ins += f" ; <{LIVE_GRAPH_PREDICATE}> <{live_graph}>"
+    ops.append(f"INSERT DATA {{ {c} {{ {ins} }} }}")
+    return " ;\n".join(ops)
+
+
 async def mark_graph_promoted(
     client: SupportsSparql,
     dataset_key: str,
@@ -1334,10 +1374,7 @@ async def mark_graph_promoted(
     """
     ticket = _rt.require_ticket(ticket, "mark_graph_promoted")
     _touch_version(ticket, dataset_key)
-    await _set_control_literal(client, dataset_key, STATUS_PREDICATE, STATUS_PROMOTED)
-    await _clear_control_predicate(client, dataset_key, INVALIDATED_PREDICATE)
-    if live_graph:
-        await _set_control_iri(client, dataset_key, LIVE_GRAPH_PREDICATE, live_graph)
+    await client.sparql_update(_promoted_flag_update(dataset_key, live_graph=live_graph))
     await _note_version(
         client, ticket, dataset_key, placed=True, live_graph=live_graph, reason="flag"
     )
@@ -1368,10 +1405,9 @@ async def promote_to_canonical(
         and await graph_has_triples(client, dataset_key)
     ):
         prior = dataset_key
-    await _set_control_literal(client, dataset_key, STATUS_PREDICATE, STATUS_PROMOTED)
-    await _clear_control_predicate(client, dataset_key, INVALIDATED_PREDICATE)
-    await _set_control_iri(client, dataset_key, LIVE_GRAPH_PREDICATE, staged_graph)
-    await _clear_control_predicate(client, dataset_key, STAGED_GRAPH_PREDICATE)
+    await client.sparql_update(
+        _promoted_flag_update(dataset_key, live_graph=staged_graph, clear_staged=True)
+    )
     if prior and prior != staged_graph:
         await mark_pending_drop(client, prior)
     await _note_version(
@@ -1594,8 +1630,7 @@ async def reinstate_canonical(
     """
     ticket = _rt.require_ticket(ticket, "reinstate_canonical")
     _touch_version(ticket, dataset_key)
-    await _set_control_literal(client, dataset_key, STATUS_PREDICATE, STATUS_PROMOTED)
-    await _clear_control_predicate(client, dataset_key, INVALIDATED_PREDICATE)
+    await client.sparql_update(_promoted_flag_update(dataset_key))  # 1 回の更新
     await _note_version(
         client, ticket, dataset_key, placed=True, live_graph=None, reason="reinstated"
     )
@@ -1653,6 +1688,27 @@ async def chunked_drop_graph(
         batches += 1
     await drop_graph(client, graph_iri)
     return batches
+
+
+async def retire_dataset_terms(client: SupportsSparql, dataset_id: str) -> int:
+    """削除するデータセットの語（``ontology/{id}`` の主語）を、墓標のグラフへ控える。
+
+    ``ontology`` を消す**前に**呼ぶ。控えが無いと、削除したデータセットの語は、あとから
+    標準の語と見分けられず、その語に掛かる線が外側へ載ってしまう（W4）。冪等。返り値は控えた語の数
+    （``ontology`` が空なら 0）。"""
+    if not _DATASET_ID.match(dataset_id):
+        raise ValueError(f"unsafe dataset_id for graph IRI: {dataset_id!r}")
+    onto = ontology_graph_iri(dataset_id)
+    if not await graph_has_triples(client, onto):
+        return 0
+    retired = f"{RETIRED_TERMS_BASE}{dataset_id}"
+    async with outer_marks.marking(client, retired):
+        await client.sparql_update(
+            f"INSERT {{ GRAPH <{retired}> {{ "
+            f"?s <{RETIRED_TERM_PREDICATE}> <{dataset_iri(dataset_id)}> }} }} "
+            f"WHERE {{ GRAPH <{onto}> {{ ?s ?p ?o }} FILTER(isIRI(?s)) }}"
+        )
+    return 1
 
 
 async def tombstone_deleted(
@@ -2191,8 +2247,9 @@ async def migrate_default_to_canonical(
         except (TypeError, ValueError):
             count = 0
     if count:
-        await client.sparql_update(f"ADD DEFAULT TO GRAPH <{target_iri}>")
-        await client.sparql_update("CLEAR DEFAULT")
+        async with outer_marks.marking(client, target_iri):
+            await client.sparql_update(f"ADD DEFAULT TO GRAPH <{target_iri}>")
+            await client.sparql_update("CLEAR DEFAULT")
     return count
 
 

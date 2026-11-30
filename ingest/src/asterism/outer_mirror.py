@@ -32,11 +32,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
 
@@ -56,7 +57,7 @@ OUTER_BUILT_GRAPH: Final[str] = _LC + "outer-built"
 #: 仮のグラフの名前の頭（読み手が走査しない名前）。
 OUTER_TMP_BASE: Final[str] = _LC + "outer-tmp/"
 #: 削除したデータセットの語の控え（内側）。``…/graph/retired-terms/{id}``。
-RETIRED_TERMS_BASE: Final[str] = _LC + "retired-terms/"
+RETIRED_TERMS_BASE: Final[str] = substrate.RETIRED_TERMS_BASE
 
 _AST: Final[str] = substrate.ASTERISM_NS
 SYNCED_MARK: Final[str] = _AST + "syncedMark"
@@ -108,6 +109,9 @@ class OuterIO:
     ``substrate`` の関数（``canonical_graphs``・``chunked_drop_graph`` など）や ``build_hub`` が
     受け取る「読み書きできるクライアント」の形に合わせてある。
     """
+
+    #: 変わった印を置く関数が、外側へ書く口を見分ける（外側へ印を置かない）。
+    is_outer = True
 
     def __init__(self, reader: OuterStore, writer: OuterStoreWriter) -> None:
         self._reader = reader
@@ -740,11 +744,13 @@ class OuterMirror:
         res = await self.sync(deep=True)
         return res
 
-    async def sync_after(self, graphs: Iterable[str] = ()) -> SyncResult | None:
+    async def sync_after(
+        self, graphs: Iterable[str] = (), *, hub: bool = False
+    ) -> SyncResult | None:
         """足す向きの書き込みのあと（札を閉じるとき・直に書く関数の最後）。
 
         ハブのグラフが入っていれば、その視点を作り直す対象に数える。"""
-        force_hub = any(substrate.is_hub_graph(g) for g in graphs)
+        force_hub = hub or any(substrate.is_hub_graph(g) for g in graphs)
         try:
             res = await self.sync(deep=False, defer_hub=False)
             if force_hub:
@@ -1034,6 +1040,27 @@ class OuterMirror:
             ]
             await self.outer.sparql_update(" ; ".join(stmts))
 
+    # -- 追記（内側へ足した束を、続けて外側の同じ版へ足す） ----------------------------------
+
+    @contextlib.asynccontextmanager
+    async def appending(self, client: Any, graph: str) -> AsyncIterator[_AppendTee]:
+        """追記の書き込みを、印で挟み、内側へ入れた束を続けて外側の同じ版へ足す。
+
+        外側が追記の前に同じ（控えの印が内側の印と同じ）だったときだけ、足して控えを更新する。
+        外側へ足せなかった・前から遅れていたときは、追記は成功のまま遅れとして残る（あとの合わせが
+        版を写し直す）。"""
+        m0 = (await outer_marks.read_marks(client)).get(graph)
+        rec_ = (await self._synced()).get(graph, {})
+        try:
+            present = graph in await self._outer_graph_names()
+        except Exception:
+            present = False
+        tee = _AppendTee(self, client, graph, present and rec_.get(SYNCED_MARK) == (m0 or ""))
+        await outer_marks.mark_writing(client, [graph])
+        yield tee
+        await outer_marks.mark_settled(client, [graph])
+        await tee.finish()
+
     # -- 外す向き（外側が先） ----------------------------------------------------------------
 
     async def withdraw_dataset(self, dataset_id: str) -> None:
@@ -1066,6 +1093,45 @@ class OuterMirror:
             raise OuterWithdrawError(
                 f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}: {exc}"
             ) from exc
+
+
+class _AppendTee:
+    """内側の書き口に見せかけて、外側の同じ版へも足す（追記の束）。"""
+
+    def __init__(self, mirror: OuterMirror, inner: Any, graph: str, follow: bool) -> None:
+        self._mirror = mirror
+        self._inner = inner
+        self._graph = graph
+        self.follow = follow
+        self.error: str | None = None
+
+    async def post_turtle_bytes(self, payload: bytes, graph_iri: str | None = None) -> int:
+        n = await self._inner.post_turtle_bytes(payload, graph_iri=graph_iri)
+        if self.follow:
+            try:
+                async with self._mirror._lock:
+                    await self._mirror.outer.post_turtle_bytes(payload, graph_iri=self._graph)
+            except Exception as exc:  # 追記は成功のまま、遅れとして残す
+                self.follow = False
+                self.error = f"{type(exc).__name__}: {exc}"
+                logger.warning("outer append failed (left as a lag): %s", self.error)
+        return n
+
+    async def post_turtle(self, path: Any, graph_iri: str | None = None) -> int:
+        from pathlib import Path
+
+        return await self.post_turtle_bytes(Path(path).read_bytes(), graph_iri)
+
+    async def finish(self) -> None:
+        if not self.follow:
+            return
+        try:
+            async with self._mirror._lock:
+                mark = (await outer_marks.read_marks(self._inner)).get(self._graph)
+                n = await _count(self._mirror.outer, f"GRAPH <{self._graph}> {{ ?s ?p ?o }}")
+                await self._mirror._record_synced(self._graph, mark, n, "")
+        except Exception as exc:
+            logger.warning("outer append: recording the sync failed (%s)", exc)
 
 
 async def _moved_rows_reaching(

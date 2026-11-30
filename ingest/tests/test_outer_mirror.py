@@ -417,3 +417,47 @@ async def test_short_copy_is_an_error(world: tuple[Stores, dict[str, str]]) -> N
     st.mirror._page = short  # type: ignore[method-assign]
     with pytest.raises(OuterMirrorError):
         await st.mirror.rebuild()
+
+
+async def test_deleting_a_dataset_keeps_its_terms_out_of_outer_lines(
+    world: tuple[Stores, dict[str, str]],
+) -> None:
+    """削除のとき語の一覧を墓標へ控えてから ontology を消す → 標準の語と見分けられる。"""
+    st, _ = world
+    # 未公開 U を削除する: 控えてから ontology/meta を消す
+    assert await substrate.retire_dataset_terms(st.inner_client, "ds-u") == 1
+    await st.inner_client.sparql_update(f"DROP GRAPH <{substrate.ontology_graph_iri('ds-u')}>")
+    await st.mirror.rebuild()
+    data = await st.outer.sparql_select(
+        f"SELECT ?r WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?a <https://kumagallium.github.io/asterism/crosswalk/vocab#reason> ?r }} }}"
+    )
+    kept = sorted(b["r"]["value"] for b in data["results"]["bindings"])  # type: ignore[index]
+    assert "l_unpub" not in kept  # 控えが無ければ、標準の語と見分けられず載ってしまう（W4）
+    # 同じ語を持つ公開中のデータセットが在れば載る
+    await put(
+        st.inner_client,
+        substrate.ontology_graph_iri("ds-b"),
+        f"<{EX}term/u> a <http://www.w3.org/2000/01/rdf-schema#Class> .",
+    )
+    await st.mirror.sync(deep=True)
+    data = await st.outer.sparql_select(
+        f"SELECT ?r WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?a <https://kumagallium.github.io/asterism/crosswalk/vocab#reason> ?r }} }}"
+    )
+    kept = sorted(b["r"]["value"] for b in data["results"]["bindings"])  # type: ignore[index]
+    assert "l_unpub" in kept
+    rep = await st.mirror.check()
+    assert rep["mismatch"] == 0 and rep["lag"] == 0
+
+
+async def test_without_the_retired_list_a_deleted_terms_line_would_leak(
+    world: tuple[Stores, dict[str, str]],
+) -> None:
+    """控え（墓標）を作らずに ontology を消すと、語が標準の語に見えて線が載る（名前を付けた差 W4）。"""
+    st, _ = world
+    await st.inner_client.sparql_update(f"DROP GRAPH <{substrate.ontology_graph_iri('ds-u')}>")
+    await st.mirror.rebuild()
+    data = await st.outer.sparql_select(
+        f"SELECT ?r WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?a <https://kumagallium.github.io/asterism/crosswalk/vocab#reason> ?r }} }}"
+    )
+    kept = sorted(b["r"]["value"] for b in data["results"]["bindings"])  # type: ignore[index]
+    assert "l_unpub" in kept

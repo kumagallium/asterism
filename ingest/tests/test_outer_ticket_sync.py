@@ -1,0 +1,189 @@
+# ruff: noqa: E501
+"""足す向き（札を閉じるとき・直に書く関数の最後）と、変わった印の同時の書き手の検査。本物の Oxigraph 2 つ。"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+
+import pytest
+from conftest import _Proc
+from outer_world import (
+    EX,
+    Stores,
+    graph_names,
+    lit,
+    make_stores,
+    publish,
+    put,
+    toy_hub_builder,
+    triples_of,
+)
+
+from asterism import outer_marks, substrate
+from asterism import record_store as rs
+from asterism import record_ticket as rt
+from asterism.outer_mirror import OuterWithdrawError
+
+
+@pytest.fixture
+async def st(oxi_pair: tuple[_Proc, _Proc]) -> AsyncIterator[Stores]:
+    s = await make_stores(oxi_pair[0].url, oxi_pair[1].url, hub_builder=toy_hub_builder)
+    outer_marks.attach_mirror(s.inner_client, s.mirror)
+    await s.mirror.rebuild()
+    try:
+        yield s
+    finally:
+        await s.aclose()
+
+
+def _machine(st: Stores):  # type: ignore[no-untyped-def]
+    return rs.machine_ticket(st.inner_client, rt.ENTRY_TEST)
+
+
+async def _clean(st: Stores) -> None:
+    rep = await st.mirror.check()
+    bad = [r for r in rep["graphs"] if r["state"] != "ok"]
+    assert rep["mismatch"] == 0 and rep["lag"] == 0, bad
+
+
+async def test_publish_closes_the_ticket_and_outer_follows(st: Stores) -> None:
+    async with _machine(st) as t:
+        vg = substrate.versioned_graph_iri("ds-p", 1)
+        await put(st.inner_client, vg, f"<{EX}p/1> <{EX}p/name> {lit('p')} .")
+        await substrate.promote_to_canonical(
+            st.inner_client, substrate.canonical_graph_iri("ds-p"), vg, ticket=t
+        )
+        # 札を閉じる前は、外側にまだ無い
+        assert vg not in await graph_names(st.outer)
+    assert vg in await substrate.canonical_graphs(st.outer)
+    await _clean(st)
+
+
+async def test_retract_withdraws_first_then_ticket_close_removes_body(st: Stores) -> None:
+    vg = await publish(st.inner_client, "ds-x", 1, triples=f"<{EX}x/1> <{EX}p/name> {lit('x')} .")
+    await st.mirror.sync()
+    assert vg in await substrate.canonical_graphs(st.outer)
+    await st.mirror.withdraw_dataset("ds-x")  # 外す向き: 外側が先
+    assert vg not in await substrate.canonical_graphs(st.outer)
+    async with _machine(st) as t:
+        await substrate.retract_canonical(
+            st.inner_client,
+            substrate.canonical_graph_iri("ds-x"),
+            invalidated_at="2026-03-01T00:00:00Z",
+            ticket=t,
+        )
+    assert vg not in await graph_names(st.outer)  # 本体も、合わせが消した
+    await _clean(st)
+    async with _machine(st) as t:
+        await substrate.reinstate_canonical(
+            st.inner_client, substrate.canonical_graph_iri("ds-x"), ticket=t
+        )
+    assert vg in await substrate.canonical_graphs(st.outer)
+    await _clean(st)
+
+
+async def test_withdraw_failure_leaves_inner_untouched(st: Stores) -> None:
+    vg = await publish(st.inner_client, "ds-y", 1, triples=f"<{EX}y/1> <{EX}p/name> {lit('y')} .")
+    await st.mirror.sync()
+
+    async def down(_: str) -> None:
+        raise ConnectionError("outer down")
+
+    real = st.outer.sparql_update
+    st.outer.sparql_update = down  # type: ignore[method-assign]
+    with pytest.raises(OuterWithdrawError):
+        await st.mirror.withdraw_dataset("ds-y")
+    st.outer.sparql_update = real  # type: ignore[method-assign]
+    # 内側は変わっていない（まだ公開中）・外側も公開中のまま
+    assert vg in await substrate.canonical_graphs(st.inner_client)
+    assert vg in await substrate.canonical_graphs(st.outer)
+
+
+async def test_outer_down_on_add_direction_keeps_operation_and_leaves_lag(st: Stores) -> None:
+    real_u, real_p = st.outer.sparql_update, st.outer.post_turtle_bytes
+
+    async def down(*_a: object, **_k: object) -> None:
+        raise ConnectionError("outer down")
+
+    st.outer.sparql_update = down  # type: ignore[method-assign]
+    st.outer.post_turtle_bytes = down  # type: ignore[method-assign]
+    vg = await publish(st.inner_client, "ds-q", 1, triples=f"<{EX}q/1> <{EX}p/name> {lit('q')} .")
+    async with _machine(st) as t:  # 札を閉じる → 外側へ足せないが、操作は成功のまま
+        await substrate.mark_graph_promoted(
+            st.inner_client, substrate.canonical_graph_iri("ds-q"), live_graph=vg, ticket=t
+        )
+    st.outer.sparql_update, st.outer.post_turtle_bytes = real_u, real_p  # type: ignore[method-assign]
+    rep = await st.mirror.check()
+    assert rep["lag"] >= 1 and vg not in await graph_names(st.outer)
+    await st.mirror.sync()
+    await _clean(st)
+    assert vg in await substrate.canonical_graphs(st.outer)
+
+
+async def test_append_follows_into_the_same_version_and_failure_is_a_lag(st: Stores) -> None:
+    vg = await publish(st.inner_client, "ds-a2", 1, triples=f"<{EX}a/1> <{EX}p/name> {lit('a')} .")
+    await st.mirror.sync()
+    async with st.mirror.appending(st.inner_client, vg) as tee:
+        await tee.post_turtle_bytes(f"<{EX}a/2> <{EX}p/name> {lit('b')} .".encode(), graph_iri=vg)
+    assert await triples_of(st.outer, vg) == 2
+    await _clean(st)  # 足したあと、控えも更新されている（遅れ 0）
+    # 外側へ足せない追記: 成功のまま、遅れ。合わせで追いつく
+    real = st.outer.post_turtle_bytes
+
+    async def down(*_a: object, **_k: object) -> int:
+        raise ConnectionError("outer down")
+
+    st.outer.post_turtle_bytes = down  # type: ignore[method-assign]
+    async with st.mirror.appending(st.inner_client, vg) as tee:
+        await tee.post_turtle_bytes(f"<{EX}a/3> <{EX}p/name> {lit('c')} .".encode(), graph_iri=vg)
+    st.outer.post_turtle_bytes = real  # type: ignore[method-assign]
+    assert (await st.mirror.check())["lag"] == 1
+    await st.mirror.sync()
+    assert await triples_of(st.outer, vg) == 3
+    await _clean(st)
+
+
+async def test_ontology_writer_marks_and_syncs(st: Stores) -> None:
+    vg = await publish(st.inner_client, "ds-o", 1, triples=f"<{EX}o/1> <{EX}p/name> {lit('o')} .")
+    await st.mirror.sync()
+    og = substrate.ontology_graph_iri("ds-o")
+    async with outer_marks.writing(st.inner_client, og):
+        await put(
+            st.inner_client, og, f"<{EX}term/o> a <http://www.w3.org/2000/01/rdf-schema#Class> ."
+        )
+    assert await triples_of(st.outer, og) == 1  # 書き終えたら、外側も合わせた
+    assert vg in await graph_names(st.outer)
+    await _clean(st)
+
+
+async def test_forty_concurrent_writers_do_not_lose_the_lag(st: Stores) -> None:
+    """印は乱数の値。40 並列で書いても、遅れを取りこぼさない（最後は外側 == 内側）。"""
+    await publish(st.inner_client, "ds-c", 1, triples=f"<{EX}c/0> <{EX}p/name> {lit('c')} .")
+    await st.mirror.sync()
+    og = substrate.ontology_graph_iri("ds-c")
+
+    async def one(i: int) -> None:
+        async with outer_marks.marking(st.inner_client, og):
+            await put(
+                st.inner_client,
+                og,
+                f"<{EX}term/c{i}> a <http://www.w3.org/2000/01/rdf-schema#Class> .",
+            )
+
+    async def syncer() -> None:
+        for _ in range(6):
+            await st.mirror.sync()
+            await asyncio.sleep(0)
+
+    await asyncio.gather(syncer(), *(one(i) for i in range(40)), syncer())
+    # 全部が落ち着いたあとの 1 回の合わせで追いつく
+    await st.mirror.sync()
+    assert await triples_of(st.inner_client, og) == 40
+    assert await triples_of(st.outer, og) == 40
+    await _clean(st)
+
+
+async def test_mark_functions_do_not_write_to_the_outer_store(st: Stores) -> None:
+    await outer_marks.mark_writing(st.outer, ["https://x/y"])
+    assert outer_marks.MARKS_GRAPH not in await graph_names(st.outer)

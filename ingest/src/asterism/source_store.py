@@ -19,7 +19,7 @@ from typing import Any
 import rdflib
 from rdflib import RDF, XSD, Literal, URIRef
 
-from asterism import substrate
+from asterism import outer_marks, substrate
 from asterism.crosswalk import XW
 from asterism.relation_store import (
     _ADDED_BY,
@@ -169,7 +169,13 @@ async def replace(client: Any, rows: list[dict[str, Any]], *, at: str) -> bool:
     if isinstance(nt, bytes):
         nt = nt.decode()
     insert = f" ;\nINSERT DATA {{ GRAPH <{CATALOG_GRAPH}> {{\n{nt}\n}} }}" if rows else ""
-    await client.sparql_update(f"CLEAR SILENT GRAPH <{CATALOG_GRAPH}>{insert}")
+    await outer_marks.write_update(
+        client,
+        f"CLEAR SILENT GRAPH <{CATALOG_GRAPH}>{insert}",
+        [CATALOG_GRAPH],
+        outer_first=True,  # 目録から消す向きを含む: 外側が先
+        sync=True,
+    )
     return True
 
 

@@ -45,6 +45,7 @@ from typing import Final
 
 from watchfiles import Change, awatch
 
+from asterism import outer_marks
 from asterism.datasets import load_dataset
 from asterism.oxigraph_client import OxigraphClient
 from asterism.starrydata import (
@@ -238,7 +239,13 @@ async def process_csv(
         )
 
     try:
-        bytes_uploaded = await client.post_turtle(ttl_path, config.target_graph(kind))
+        target = config.target_graph(kind)
+        # 見張りの出力（``canonical/legacy``）は外側へ写す版: 印で挟み、書き終えたら合わせる
+        if target is None:
+            bytes_uploaded = await client.post_turtle(ttl_path, target)
+        else:
+            async with outer_marks.writing(client, target):
+                bytes_uploaded = await client.post_turtle(ttl_path, target)
     except Exception as exc:
         ended = datetime.now(UTC)
         return Job.from_stats(

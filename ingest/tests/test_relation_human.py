@@ -186,7 +186,8 @@ class _Counting:
         self.inner, self.updates = inner, 0
 
     async def sparql_update(self, q):
-        self.updates += 1
+        if "outer-marks" not in q:  # 変わった印の更新は数えない（外側へ写すグラフの書き込みに伴う）
+            self.updates += 1
         await self.inner.sparql_update(q)
 
     async def sparql_select(self, q):
