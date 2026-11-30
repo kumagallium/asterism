@@ -566,3 +566,30 @@ def test_confirmation_kinds_are_three_and_the_era_is_separate() -> None:
     assert "breakdown" not in r.PROPS_CONFIRMATION
     assert "placedAt" not in r.PROPS_CONFIRMATION
     assert "era" in r.PROPS_CONFIRMATION
+
+
+def test_a_confirmed_question_is_not_a_candidate_to_put_back() -> None:
+    # 問いは置かれているかの軸に載らない。確認済みでも置いた記録が無いだけで「戻す候補」にしない
+    props = [P("pq", "Q", fact_kind=r.FACT_QUESTION), P("pl", "L", fact_kind=r.FACT_LINE)]
+    f = r.fold(props, [C(r.VERB_CONFIRM, "pq", _t(1)), C(r.VERB_CONFIRM, "pl", _t(1))])
+    assert f.checked_not_placed == {"L"}
+    assert f.checked_unplaceable == {"Q"}
+
+
+def test_a_question_that_entered_only_as_a_premise_is_not_a_candidate_either() -> None:
+    props = [P("pq", "Q", fact_kind=r.FACT_QUESTION), P("pl", "L", presupposes=("Q",))]
+    f = r.fold(props, [C(r.VERB_CONFIRM, "pl", _t(1))])
+    assert "Q" in f.premise_only
+    assert f.checked_not_placed == {"L"}
+    assert f.checked_unplaceable == {"Q"}
+
+
+def test_a_term_premise_with_unknown_kind_still_counts_as_not_placed() -> None:
+    props = [P("pl", "L", presupposes=("KT",))]
+    f = r.fold(props, [C(r.VERB_CONFIRM, "pl", _t(1))])
+    assert f.checked_not_placed == {"L", "KT"}
+    assert f.checked_unplaceable == frozenset()
+
+
+def test_undeclared_is_a_known_origin() -> None:
+    assert r.ORIGIN_UNDECLARED in r.ORIGINS
