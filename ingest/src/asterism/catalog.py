@@ -44,6 +44,7 @@ from asterism.datasets import datasets_root, load_dataset
 from asterism.query_tools import (
     QueryTool,
     bundled_tools_enabled,
+    infer_output_kind,
     load_all_query_tools,
 )
 
@@ -58,6 +59,12 @@ RESERVED_TOOL_NAMES: tuple[str, ...] = (
     "schema_summary",
     "sparql_query",
     "find_datasets",
+    "answer_knowledge_question",
+    "list_relations",
+    "list_metrics",
+    # アプリ内の /mcp が足す書き込みの道具（asterism_api.mcp_write_tools）
+    "append_rows",
+    "resync_rows",
 )
 
 #: Same env var the api / demo-agent / MCP server read for the workbench registry.
@@ -200,7 +207,10 @@ def _source_paper(raw: object) -> dict[str, str] | None:
 
 
 def _registry_entries(
-    reg: Path, descriptions: Mapping[str, str] | None = None
+    reg: Path,
+    descriptions: Mapping[str, str] | None = None,
+    *,
+    with_description: bool = True,
 ) -> list[dict[str, Any]]:
     """One record per registry dataset, built from its ``meta.json``.
 
@@ -224,7 +234,10 @@ def _registry_entries(
         if isinstance(meta, dict) and meta.get("is_shared_vocab"):
             continue  # 共有のことば（registry/vocab-shared）はデータセットではない
         dataset_id = str(meta.get("id") or child.name)
-        description = (descriptions or {}).get(dataset_id) or _ttl_description(child)
+        # 説明文を使わない呼び手（list_metrics）は metadata.ttl の解析を飛ばす
+        description = (descriptions or {}).get(dataset_id) or (
+            _ttl_description(child) if with_description else ""
+        )
         entry = {
             "id": dataset_id,
             "name": str(meta.get("name") or child.name),
@@ -388,3 +401,158 @@ def find_datasets(
         "count": len(out[:limit]),
         "truncated": len(out) > limit,
     }
+
+
+# ----------------------------------------------------------------------------
+# list_metrics — 指標の一覧（設計 §24.6・ADR metric-list.md）
+# ----------------------------------------------------------------------------
+#
+# 指標 = 型つきの道具（query_tools.yaml の宣言）のうち、答えの形が ``facts`` 以外のもの。
+# 正本は宣言のまま（ここは読むだけ）。データセットをまたぐ指標の持ち主は共有のことば
+# （``registry/vocab-shared``）で、一覧は持ち主を ``owner.kind`` で言い分ける。
+
+#: 共有のことばのレジストリ上の名前（``shared_vocab.REGISTRY_ID`` と同じ値。shared_vocab は
+#: 重いので、ここでは値だけ持ち、同期はテストで見張る）。
+SHARED_OWNER_ID = "vocab-shared"
+
+#: 値の列に付く札（``result.item`` の ``role``）。この札の列を「指標の値」として返す。
+_VALUE_ROLES = frozenset({"value", "count", "y", "x"})
+
+
+def _metric_kind(tool: QueryTool) -> tuple[str, bool, dict[str, str]]:
+    """``(答えの形, 推定したか, 推定で付いた札)``。
+
+    宣言が ``output_kind`` を言っていればそれ（明示の ``facts`` も）。言っていなければ、
+    宣言を書き換えずに ``infer_output_kind`` の推定を使う（画面のカードと同じ規則）。"""
+    if tool.kind_declared or tool.output_kind != "facts":
+        return tool.output_kind, False, {}
+    kind, roles = infer_output_kind({"query": tool.query, "result": {"item": tool.item}})
+    return kind, kind != "facts", roles
+
+
+def _metric_values(tool: QueryTool, inferred_roles: dict[str, str]) -> list[dict[str, Any]]:
+    """値の列（札・量の種類・単位つき）。札の無い数の列も値として返す。"""
+    out: list[dict[str, Any]] = []
+    for key, spec in tool.item.items():
+        role = spec.get("role") or inferred_roles.get(key)
+        if role not in _VALUE_ROLES and not (role is None and spec.get("number")):
+            continue
+        value: dict[str, Any] = {"key": key, "role": role}
+        for extra in ("quantity_kind", "unit", "label"):
+            if spec.get(extra):
+                value[extra] = spec[extra]
+        out.append(value)
+    return out
+
+
+def _metric_params(tool: QueryTool) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for p in tool.params:
+        param: dict[str, Any] = {"name": p.name, "type": p.type, "required": p.required}
+        if p.description:
+            param["description"] = p.description
+        if p.default is not None:
+            param["default"] = p.default
+        if p.enum:
+            param["enum"] = list(p.enum)
+        if p.minimum is not None:
+            param["minimum"] = p.minimum
+        if p.maximum is not None:
+            param["maximum"] = p.maximum
+        out.append(param)
+    return out
+
+
+def _owner_name(reg: Path | None, owner_id: str) -> str:
+    """一覧に載らない持ち主（共有のことば・``meta.json`` の無い置き場）の名前。読めなければ id。"""
+    if reg is None or not _SAFE_ID.fullmatch(owner_id):
+        return owner_id
+    try:
+        meta = json.loads((reg / owner_id / _META_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return owner_id
+    name = meta.get("name") if isinstance(meta, dict) else None
+    return name if isinstance(name, str) and name.strip() else owner_id
+
+
+def list_metrics(
+    keywords: list[str] | tuple[str, ...] | str | None = None,
+    *,
+    root: Path | str | None = None,
+    include_drafts: bool = False,
+    limit: int = 200,
+) -> dict[str, Any]:
+    """指標の一覧 ``{"metrics": [...], "count": n, "truncated": bool}``。
+
+    1 件 = 型つきの道具のうち答えの形が ``facts`` 以外のもの。``name`` は呼ぶときの名前
+    （:func:`resolve_tool_names`・:func:`find_datasets` と同じ）。``owner`` は宣言の持ち主で、
+    ``kind`` が ``"dataset"``（そのデータセットの指標）か ``"shared"``（共有のことばが持つ、
+    データセットをまたぐ指標）。``shared`` の指標は ``terms``（結んだ用語の IRI）と
+    ``answering_datasets``（全部の用語に答えるデータセットの数の下限）を持つ。
+
+    レジストリを毎回読むので、動いている間に足した指標も出る。下書き・取り下げた
+    データセットの指標は ``include_drafts`` のときだけ。``keywords`` は名前・題・説明・
+    持ち主の名前への部分一致（大文字小文字を見ない・全部に当たったものだけ）。
+    """
+    if isinstance(keywords, str):
+        keywords = [keywords]
+    terms = [k.strip().lower() for k in (keywords or []) if str(k).strip()]
+
+    reg = registry_root(root)
+    owners: dict[str, dict[str, Any]] = {}
+    if bundled_tools_enabled():
+        owners.update({e["id"]: e for e in _bundled_entries()})
+    if reg is not None:
+        owners.update({e["id"]: e for e in _registry_entries(reg, with_description=False)})
+
+    wired: Mapping[str, int] = {}
+    if reg is not None:
+        with contextlib.suppress(Exception):
+            from asterism.shared_vocab import load_wired  # lazy: shared_vocab は重い
+
+            wired = load_wired(reg)
+
+    sources = tool_sources(root)
+    served = resolve_tool_names(sources)
+    out: list[dict[str, Any]] = []
+    for dataset, tools in sources.items():
+        shared = dataset == SHARED_OWNER_ID
+        entry = owners.get(dataset)
+        if entry is not None and not include_drafts and not (
+            entry["promoted"] and entry["status"] != "retracted"
+        ):
+            continue
+        owner = {
+            "kind": "shared" if shared else "dataset",
+            "id": dataset,
+            "name": entry["name"] if entry else _owner_name(reg, dataset),
+        }
+        for tool in tools:
+            kind, inferred, roles = _metric_kind(tool)
+            if kind == "facts":
+                continue
+            metric: dict[str, Any] = {
+                "name": served[dataset][tool.name],
+                "title": tool.title,
+                "description": tool.description,
+                "output_kind": kind,
+                "output_kind_inferred": inferred,
+                "params": _metric_params(tool),
+                "values": _metric_values(tool, roles),
+                "owner": owner,
+            }
+            if tool.for_terms:
+                metric["terms"] = list(tool.for_terms)
+                metric["answering_datasets"] = min(
+                    (wired.get(i, 0) for i in set(tool.for_terms)), default=0
+                )
+            hay = " ".join(
+                [metric["name"], tool.title, tool.description, owner["id"], owner["name"]]
+            ).lower()
+            if terms and not all(t in hay for t in terms):
+                continue
+            out.append(metric)
+
+    out.sort(key=lambda m: (m["owner"]["kind"] != "shared", m["owner"]["name"].lower(), m["name"]))
+    limit = max(1, int(limit))
+    return {"metrics": out[:limit], "count": len(out[:limit]), "truncated": len(out) > limit}

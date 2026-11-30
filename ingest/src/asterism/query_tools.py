@@ -176,6 +176,9 @@ class QueryTool:
     #: 0」かつ ``knowledge.json`` で「確定した知識の関係も 0」の間は MCP の一覧に載せない
     #: （:func:`prune_unwired_tools`）。
     for_terms: tuple[str, ...] = ()
+    #: 宣言が ``output_kind`` を自分で言っているか。言っていれば推定しない
+    #: （``annotate_output_kind`` と同じ規則。明示の ``facts`` は ``facts`` のまま）。
+    kind_declared: bool = False
 
     def param(self, name: str) -> ToolParam | None:
         return next((p for p in self.params if p.name == name), None)
@@ -484,6 +487,7 @@ def parse_query_tools(data: Any) -> list[QueryTool]:
                 item=item,
                 output_kind=output_kind,
                 for_terms=_parse_for_terms(name, raw.get("for_terms")),
+                kind_declared=bool(raw.get("output_kind")),
             )
         )
     return tools
