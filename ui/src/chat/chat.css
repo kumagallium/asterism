@@ -1296,6 +1296,9 @@ button.chat-question-title:hover {
   gap: 8px;
   padding: 6px 0;
   cursor: pointer;
+  /* Shift を押しながら選ぶとき、ブラウザが名前の文字を範囲選択しないように */
+  user-select: none;
+  -webkit-user-select: none;
 }
 .source-picker-name {
   flex: 1;
@@ -1311,9 +1314,123 @@ button.chat-question-title:hover {
 .source-picker-foot {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
   gap: 8px;
   padding: 12px 18px;
   border-top: 1px solid var(--border);
+}
+/* 探す・絞る・まとめて選ぶ（一覧の上に固定。一覧だけが縦に流れる） */
+.source-picker-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.source-picker-search {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 0.9rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--fg);
+}
+.source-picker-search::placeholder {
+  color: var(--muted);
+}
+.source-picker-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.source-picker-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: transparent;
+  color: var(--fg);
+  cursor: pointer;
+}
+.source-picker-kind:hover {
+  background: var(--surface-alt);
+  border-color: var(--border-strong);
+}
+.source-picker-kind[aria-pressed='true'] {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.source-picker-kind-n {
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.source-picker-bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  font-size: 0.85rem;
+}
+.source-picker-bulk label {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+}
+.source-picker-hint {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.source-picker-ext {
+  flex: none;
+  min-width: 2.6rem;
+  text-align: center;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  color: var(--muted);
+}
+.source-picker-ext--table {
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.source-picker-folder {
+  display: block;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.source-picker-count {
+  margin-right: auto;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.source-picker-clear {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font-size: 0.8rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.source-picker-clear:hover:not(:disabled) {
+  background: none;
+  color: var(--primary-hover);
 }
 
 /* ── 13b: 論文の本文（会話の列の代わり） ── */

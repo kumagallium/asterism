@@ -428,7 +428,8 @@ def test_source_items_forwards_lowercased_exts_and_parses_the_contract(
                 "folder": None,
             }
         ]
-        assert seen["list"] == {"exts": [".csv", ".xlsx"], "limit": 100}
+        assert seen["list"] == {"exts": [".csv", ".xlsx"], "limit": 1000}
+        assert r.json()["truncated"] is False
         assert (
             client.post("/api/mcp-servers/fake/source-items", json={"exts": "csv"}).status_code
             == 400

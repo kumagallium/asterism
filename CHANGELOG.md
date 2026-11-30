@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.76.0](https://github.com/kumagallium/asterism/compare/v0.75.0...v0.76.0) - 2026-11-30
+
+- docs(manual): v0.75.0 の節目と、指標・操作・取り込み元の一覧の道具の説明 by @kumagallium in https://github.com/kumagallium/asterism/pull/868
+- feat(ui): 取り込み元のファイルの一覧で、探して・絞って・まとめて選べるようにする by @kumagallium in https://github.com/kumagallium/asterism/pull/871
+
 ## [v0.75.0](https://github.com/kumagallium/asterism/compare/v0.74.0...v0.75.0) - 2026-11-30
 
 - docs(manual): v0.74.0 の節目とバッジ（問いの入口・写し直しで増えた分） by @kumagallium in https://github.com/kumagallium/asterism/pull/864
