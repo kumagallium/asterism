@@ -326,3 +326,57 @@ def test_the_call_route_uses_the_servers_own_roles(tmp_path: Path) -> None:
         ("graphium", "list_media", {}),
         ("lab-db", "db_list_tables", {"exts": [".csv"]}),
     ]
+
+
+def test_a_server_with_roles_does_not_borrow_knowledge_from_the_shared_set(tmp_path: Path) -> None:
+    app, settings = _single_user_app(tmp_path)
+    appdata.write_settings(settings.appdata_root, _two_servers())
+    auth = {"Authorization": f"Bearer {_TEST_TOKEN}"}
+    with TestClient(app, base_url=_LOCAL_URL) as client:
+        # lab-db の roles に knowledge は無い → 共通の 1 組に在っても、道具は呼ばない（409）
+        for path in ("knowledge-copy", "knowledge-import"):
+            r = client.post(f"/api/mcp-servers/lab-db/{path}", headers=auth, json={"lang": "ja"})
+            assert r.status_code == 409, (path, r.text)
+
+
+def test_odd_tool_names_are_not_listed_and_a_disabled_home_takes_nothing() -> None:
+    s = json.loads(json.dumps(SETTINGS))
+    s["sourceProvider"]["list"] = "/usr/bin/SECRET-COMMAND --list"
+    s["mcpServers"]["graphium"]["enabled"] = False
+    home = source_catalog.describe(s)[0]
+    assert "list" not in [r["role"] for r in home["roles"]]
+    assert home["gives"] == ["knowledge_bundle"]  # list が無いので file は読めない
+    assert home["takes"] == []  # 有効でない家は受け取らない
+    _assert_clean(json.dumps(home))
+    source_store.catalog_triples(source_catalog.describe(s))  # 書く側の検査も通る
+
+
+@pytest.mark.asyncio
+async def test_concurrent_saves_leave_the_store_matching_the_last_settings(tmp_path: Path) -> None:
+    import asyncio
+
+    class _Slow(_Store):
+        async def sparql_select(self, query: str) -> dict:
+            await asyncio.sleep(0.01)
+            return await super().sparql_select(query)
+
+        async def sparql_update(self, update: str) -> None:
+            await asyncio.sleep(0.02)
+            await super().sparql_update(update)
+
+    client = _Slow()
+    appdata.write_settings(tmp_path, SETTINGS)
+    await source_catalog.project(client, tmp_path, at=AT)
+    flipped = json.loads(json.dumps(SETTINGS))
+    flipped["mcpServers"]["graphium"]["enabled"] = False
+
+    async def save(payload: dict[str, Any], delay: float) -> None:
+        await asyncio.sleep(delay)
+        appdata.write_settings(tmp_path, payload)
+        await source_catalog.project(client, tmp_path, at=AT)
+
+    # 1 つ目（無効にする）と 2 つ目（元に戻す）を、ほぼ同時に
+    await asyncio.gather(save(flipped, 0), save(SETTINGS, 0.001))
+    rows = await source_store.read_catalog(client)
+    assert rows == source_catalog.describe(SETTINGS)
+    assert rows[0]["enabled"] is True

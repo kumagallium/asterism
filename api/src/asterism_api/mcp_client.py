@@ -254,7 +254,6 @@ def parse_servers(settings: dict[str, Any]) -> tuple[dict[str, McpServerConfig],
 
 #: サーバごとの道具の役を書く欄（``mcpServers.<名前>.roles``・S0）。
 SERVER_KEY_ROLES = "roles"
-_ROLE_NAMES = ("list", "get", "add", "knowledge")
 
 
 def _provider_from(raw: dict[str, Any]) -> SourceProvider:

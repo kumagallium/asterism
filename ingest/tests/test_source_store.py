@@ -146,3 +146,30 @@ async def test_listing() -> None:
 
 def test_the_operations_named_by_roles_exist() -> None:
     assert set(operation_catalog.roles().values()) >= {"source_list", "source_get"}
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"transport": "/usr/bin/node /x/server.js"},
+        {"reading": "http://host:9/mcp"},
+        {"gives": ["/home/me/vault"]},
+        {"takes": ["--flag"]},
+        {"enabled": "yes"},
+        {"roles": [{"role": "list", "tool": "/usr/bin/x --run", "operation": "source_list"}]},
+        {"roles": [{"role": "list", "tool": "http://h/x", "operation": "source_list"}]},
+        {"roles": [{"role": "run", "tool": "t", "operation": "source_list"}]},
+        {"roles": [{"role": "list", "tool": "t", "operation": "rm -rf"}]},
+        {"roles": [{"role": "list", "tool": "t"}]},
+    ],
+)
+def test_values_that_are_not_names_are_refused(over: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        ss.catalog_triples([_row("x", **over)])
+
+
+def test_a_row_must_carry_every_field() -> None:
+    row = _row("x")
+    del row["takes"]
+    with pytest.raises(ValueError):
+        ss.catalog_triples([row])

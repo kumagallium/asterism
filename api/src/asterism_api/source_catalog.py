@@ -13,7 +13,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +65,12 @@ def describe(settings: dict[str, Any]) -> list[dict[str, Any]]:
                 continue
             if role == "add" and not is_home:
                 continue  # 書く道（add）の相手は家だけ
+            if not source_store.TOOL_RE.match(tool):
+                # 道具の名前に見えない値（パス・URL・長い文など）は行に出さない
+                logger.warning(
+                    "source catalog: role %s of %s is not listed (odd tool name)", role, name
+                )
+                continue
             roles.append({"role": role, "tool": tool, "operation": op_of[role]})
         have = {r["role"] for r in roles}
         gives = []
@@ -70,7 +78,8 @@ def describe(settings: dict[str, Any]) -> list[dict[str, Any]]:
             gives.append("file")
         if "knowledge" in have:
             gives.append("knowledge_bundle")
-        takes = ["table_original"] if "add" in have and send else []
+        # 受け取るのは、家が有効で・add があり・送りが切られていないときだけ
+        takes = ["table_original"] if "add" in have and send and cfg.enabled else []
         rows.append(
             {
                 "name": name,
@@ -93,8 +102,24 @@ def describe_root(appdata_root: Path) -> list[dict[str, Any]]:
 async def project(client: Any, appdata_root: Path, *, at: str) -> bool:
     """今の設定の行をストアに写す（まるごと置き換え）。書いたら真。失敗しても投げない
     （設定の保存・起動を、目録の写しで止めない）。"""
-    try:
-        return await source_store.replace(client, describe_root(appdata_root), at=at)
-    except Exception:
-        logger.warning("source catalog projection failed (continuing)", exc_info=True)
-        return False
+    # 直列にする: 設定の保存が並んだとき、古い設定の写しが後から着地しないように。
+    # 設定は錠の中で読む（待っている間に保存された分も拾う）。
+    async with _lock():
+        try:
+            return await source_store.replace(client, describe_root(appdata_root), at=at)
+        except Exception:
+            logger.warning("source catalog projection failed (continuing)", exc_info=True)
+            return False
+
+
+_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _LOCKS.get(loop)
+    if lock is None:
+        lock = _LOCKS[loop] = asyncio.Lock()
+    return lock

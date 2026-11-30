@@ -67,6 +67,16 @@ def source_iri(name: str) -> URIRef:
     return URIRef(f"{CATALOG_NS}s_{safe}")
 
 
+#: 値の規則（2 段目の守り）。起動コマンド・パス・URL のような値が、許された欄に紛れ込んでも断る。
+TRANSPORTS = frozenset({"stdio", "http"})
+READINGS = frozenset({"copy"})
+ROLES = frozenset({"list", "get", "knowledge", "add"})
+#: 種類・操作の名前（操作の目録の名前と同じ規則）。
+_WORD_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}\Z")
+#: 相手の道具の名前。空白・``/``・``:``・引用符を含まない（パスや URL やコマンドは通らない）。
+TOOL_RE = re.compile(r"^[A-Za-z0-9_.-]{1,128}\Z")
+
+
 def _check_row(row: Any) -> None:
     if not isinstance(row, dict):
         raise ValueError("source row must be an object")
@@ -76,15 +86,33 @@ def _check_row(row: Any) -> None:
     extra = set(row) - ALLOWED_FIELDS
     if extra:
         raise ValueError(f"source {name}: field(s) not allowed in the catalog: {sorted(extra)}")
-    for role in row.get("roles") or []:
-        if not isinstance(role, dict) or set(role) - ALLOWED_ROLE_FIELDS:
-            raise ValueError(f"source {name}: a role may only carry {sorted(ALLOWED_ROLE_FIELDS)}")
-        if not all(isinstance(v, str) for v in role.values()):
-            raise ValueError(f"source {name}: role values must be strings")
+    missing = ALLOWED_FIELDS - set(row)
+    if missing:
+        raise ValueError(f"source {name}: missing field(s): {sorted(missing)}")
+    if not isinstance(row["enabled"], bool) or not isinstance(row["is_home"], bool):
+        raise ValueError(f"source {name}: enabled / is_home must be booleans")
+    if row["transport"] not in TRANSPORTS:
+        raise ValueError(f"source {name}: transport must be one of {sorted(TRANSPORTS)}")
+    if row["reading"] not in READINGS:
+        raise ValueError(f"source {name}: reading must be one of {sorted(READINGS)}")
+    roles = row["roles"]
+    if not isinstance(roles, list):
+        raise ValueError(f"source {name}: roles must be a list")
+    for role in roles:
+        if not isinstance(role, dict) or set(role) != ALLOWED_ROLE_FIELDS:
+            raise ValueError(f"source {name}: a role carries exactly {sorted(ALLOWED_ROLE_FIELDS)}")
+        if role["role"] not in ROLES:
+            raise ValueError(f"source {name}: unknown role {role['role']!r}")
+        if not isinstance(role["tool"], str) or not TOOL_RE.match(role["tool"]):
+            raise ValueError(f"source {name}: role {role['role']}: not a tool name")
+        if not isinstance(role["operation"], str) or not _WORD_RE.match(role["operation"]):
+            raise ValueError(f"source {name}: role {role['role']}: not an operation name")
     for key in ("gives", "takes"):
-        vals = row.get(key) or []
-        if not isinstance(vals, list) or not all(isinstance(v, str) for v in vals):
-            raise ValueError(f"source {name}: {key} must be a list of strings")
+        vals = row[key]
+        if not isinstance(vals, list) or not all(
+            isinstance(v, str) and _WORD_RE.match(v) for v in vals
+        ):
+            raise ValueError(f"source {name}: {key} must be a list of kind names")
 
 
 def catalog_triples(rows: list[dict[str, Any]], *, at: str | None = None) -> rdflib.Graph:

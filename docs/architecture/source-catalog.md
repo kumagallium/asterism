@@ -23,8 +23,10 @@
 守り方は 2 段:
 
 1. 行を作る側（`api/src/asterism_api/source_catalog.py` の `describe`）が、決まった欄だけで行を作る
-2. ストアに書く側（`ingest/src/asterism/source_store.py`）が、欄の名前を `ALLOWED_FIELDS`・
-   `ALLOWED_ROLE_FIELDS` で検査し、知らない欄（`command` など）が来たら何も書かずに断る
+2. ストアに書く側（`ingest/src/asterism/source_store.py`）が、欄の名前（`ALLOWED_FIELDS`・
+   `ALLOWED_ROLE_FIELDS`）と値の形を検査し、合わなければ何も書かずに断る。値は、`transport`・`reading`・
+   役が閉じた集合、種類と操作が短い名前、道具名が `[A-Za-z0-9_.-]{1,128}`（空白・`/`・`:` を含む値＝
+   パス・URL・コマンドは通らない）。作る側も、この形に合わない道具名の役は行に出さない（警告を出す）
 
 ## 1 行の欄
 
@@ -37,7 +39,7 @@
 | `reading` | 読み方。今は全部 `copy`（写す＝グラフに書き出し版で固定） | 固定。置いたまま問う道は V1 |
 | `roles` | `[{role, tool, operation}]` — 役・相手での道具名・操作の目録の行の名前。書く道（`add`）は家の行にだけ付く | 下の「道具の役」＋`operation_catalog.roles()` |
 | `gives` | 読める種類: `file`（`list` と `get` が両方ある）・`knowledge_bundle`（`knowledge` がある） | 役から導く |
-| `takes` | 受け取る種類: `table_original`（家で `add` があり、設定 `sendOriginalsToHome` が切られていない） | 役・`is_home`・設定から導く |
+| `takes` | 受け取る種類: `table_original`（家が有効で・`add` があり・設定 `sendOriginalsToHome` が切られていない） | 役・`is_home`・設定から導く |
 
 種類の名前は操作の目録の `kinds` と同じ物。
 
@@ -81,7 +83,7 @@
 | 設定 → 行（純関数） | `api/src/asterism_api/source_catalog.py` |
 | ストアの写し | グラフ `…/graph/vocab/sources`（`substrate.SOURCE_CATALOG_GRAPH`）。項目は `…/vocab/source-catalog#s_<名前>`（英数字以外は 16 進に逃がす） |
 | 写し方 | 設定の写しなので、毎回まるごと置き換える（サーバを消せば行も消える）。同じなら書かない |
-| 写すとき | 起動時と、設定を保存したとき（`PUT /api/appdata/settings`）。単一ユーザーモードだけ。失敗しても起動・保存は止めない |
+| 写すとき | 起動時と、設定を保存したとき（`PUT /api/appdata/settings`）。単一ユーザーモードだけ。失敗しても起動・保存は止めない。写しは直列にし、設定は錠の中で読む（保存が並んでも、最後の設定に合う） |
 | 読む口 | `GET /api/source-catalog`（設定から今の行を作る・単一ユーザーだけ・`write_auth`）・MCP `list_sources`（ストアの写しを読む。空・読めなければ 0 件） |
 
 関係・操作の目録と違い、コードの目録（組み込み）は無い。グラフは正準でなく、`readable_graph_iris`
@@ -89,7 +91,9 @@
 
 ## 残した穴
 
-- **`roles` を書く画面が無い。** 今は `settings.json` を直接書くか、`PUT /api/appdata/settings` で書く。設定の画面がサーバの 1 件を書き直すと `roles` を落とすかもしれない（画面は変えていない・未確認）。O2 で画面と一緒に決める
+- **`roles` を書く画面が無く、今の画面は `roles` を落とす。** 書くのは `settings.json` を直接か `PUT /api/appdata/settings`。設定の画面のフォーム・JSON の貼り付け・「Graphium と連携する」はサーバの 1 件を作り直すので `roles` が消え、そのサーバは共通の 1 組に戻る（有効の切り替えでは残る）。`GET /api/mcp-servers` の `source_provider` と、役が無いときの 409 の文言（「sourceProvider.knowledge が…」）も共通の 1 組の言い方のまま。O2 で画面と一緒に直す
+- `roles` が `{}` のサーバは道具が 0（共通に戻らない）。誤って空で保存すると何も読めない
+- ストアが落ちている間は、設定の保存のたびに写しが待って警告を出す（保存は成功する）
 - `roles` の形の検査は緩い（オブジェクトでなければ無視・文字列でない値は空扱い）。設定の画面に誤りは出ない
 - ファイルから入れた知識の束（サーバの無い取り込み元）は行にならない
 - 写しの状態（`knowledge_source.version`・`copied_at`）や、行ごとの人が読む説明文は行に無い
