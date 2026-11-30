@@ -493,3 +493,28 @@ def test_classify_rows_tells_shown_collapsed_grounding_and_other_turn() -> None:
     assert got[k("c9", "lowers", "c0")] == chat_turns.ROW_OTHER_TURN
     assert got[k("c1", "isA", "std:xyz")] == chat_turns.ROW_GROUNDING
     assert got[k("c1", "affects", "c2")] == chat_turns.ROW_UNKNOWN
+
+
+def test_x3_catches_a_ledger_confirmation_that_has_no_record(tmp_path: Path) -> None:
+    """台帳で確認済み（T0 より後）なのに確かめの記録が無い組を、X3 が数える（わざと壊す）。"""
+    _env, client = _ready(tmp_path)
+    with client:
+        row = _live(client)
+        # 記録を通さずに、台帳へ確認を書き込む（確認の口を通らない道の作り物）
+        led = pr.load_ledger(_env.root, "lab")
+        led["pairs"][row["key"]]["confirmed"] = {
+            "rel": row["rel"],
+            "from": row["from"]["id"],
+            "to": row["to"]["id"],
+            "at": "2999-01-01T00:00:00+00:00",
+            "by": "user",
+            "evidence": [],
+        }
+        pr.save_ledger(_env.root, led, at="2999-01-01T00:00:00+00:00")
+        rep = _check(client)
+        x3 = rep["mismatches"]["X3"]
+        assert x3["count"] == 1 and x3["covers"] == ["knowledge"] and x3["unreadable_ledgers"] == 0
+        assert rep["ok_so_far"] is False
+        # 確認の口を通せば、X3 は 0 に戻る
+        assert _review(client, "unconfirm", [row["key"]]).status_code == 200
+        assert _check(client)["mismatches"]["X3"]["count"] == 0
