@@ -129,6 +129,10 @@ class Declaration:
     on: str = "proposal"
     says: str = ""
     kind: str = rec.KIND_SEEN_BY_PERSON
+    #: ``decided-by-person`` のときの内訳（``rec:basis``・必須）。それ以外では空。
+    basis: str = ""
+    #: 片づけが使う控え（``INTENT_*``）。確かめに ``rec:intent`` で残す。
+    intent: str = ""
     era: str = ""
     evidence: tuple[str, ...] = ()
     evidence_text: str = ""
@@ -196,6 +200,9 @@ class RecordTicket:
     written_proposals: list[str] = field(default_factory=list)
     opened_at: str = ""
     _origin_stack: list[str] = field(default_factory=list)
+    #: 宣言した事実のほかに、この札が置いた物のうち ``declared`` と数える事実の ID
+    #: （例: 押した組の結び先の線）。
+    declared_ids: set[str] = field(default_factory=set)
 
     # ---- 人の確かめ（①で書く。この PR の前半では呼び手は宣言しない） -------------------
 
@@ -207,7 +214,15 @@ class RecordTicket:
         """①で書く確かめを宣言する。機械の札では使えない（確かめを持たない）。"""
         if not self.is_person:
             raise ValueError("a machine ticket cannot carry a confirmation")
+        if declaration.kind == rec.KIND_DECIDED_BY_PERSON and declaration.basis not in rec.BASES:
+            raise ValueError("decided-by-person needs a basis")
+        if declaration.kind != rec.KIND_DECIDED_BY_PERSON and declaration.basis:
+            raise ValueError("only decided-by-person carries a basis")
         self.declarations.append(declaration)
+
+    def mark_declared(self, fact_id: str) -> None:
+        """この札が置いた事実を ``declared`` と数える（宣言した組の結び先の線など）。"""
+        self.declared_ids.add(fact_id)
 
     def intend(self, fact: FactRef, action: str) -> None:
         """何を新しく書く・外すつもりかの控え（片づけが、書けたかを見分けるのに使う）。"""
@@ -262,7 +277,9 @@ class RecordTicket:
 
     def origin_for(self, fact_id: str) -> str:
         """この札が置いた事実の ``rec:origin``。宣言があれば ``declared``。"""
-        if any(d.fact is not None and d.fact.id == fact_id for d in self.declarations):
+        if fact_id in self.declared_ids or any(
+            d.fact is not None and d.fact.id == fact_id for d in self.declarations
+        ):
             return rec.ORIGIN_DECLARED
         note = self.placed.get(fact_id)
         if note is not None and note.origin:

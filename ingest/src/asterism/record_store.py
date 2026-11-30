@@ -22,7 +22,8 @@ import contextlib
 import logging
 import weakref
 from collections import defaultdict
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
@@ -639,6 +640,10 @@ def _confirmation_triples(ticket: rt.RecordTicket, now: str) -> tuple[str, list[
         )
         if d.era:
             ctrip += f" ; <{rec.rec('era')}> {_lit(d.era)}"
+        if d.basis:
+            ctrip += f" ; <{rec.rec('basis')}> {_lit(d.basis)}"
+        if d.intent:
+            ctrip += f" ; <{rec.rec('intent')}> {_lit(d.intent)}"
         if d.outcome:
             ctrip += f" ; <{rec.rec('outcome')}> {_lit(d.outcome)}"
         if d.count is not None:
@@ -648,6 +653,7 @@ def _confirmation_triples(ticket: rt.RecordTicket, now: str) -> tuple[str, list[
                 f" ; <{rec.rec('fingerprint')}> "
                 f"{_lit(rec.fingerprint(d.fact.key, d.evidence, d.evidence_text))}"
             )
+        ctrip += f" ; <{rec.rec('inBatch')}> <{biri}>"
         parts.append(ctrip + " .")
         confirmations.append(ciri)
     return " ".join(parts), confirmations, proposals
@@ -666,9 +672,13 @@ async def begin(client: Any, ticket: rt.RecordTicket) -> None:
 
 
 def _settle_statement(ticket: rt.RecordTicket) -> str:
-    if not ticket.written_confirmations:
+    return _settle_by_iris(ticket.written_confirmations)
+
+
+def _settle_by_iris(iris: list[str]) -> str:
+    if not iris:
         return ""
-    values = " ".join(f"<{c}>" for c in ticket.written_confirmations)
+    values = " ".join(f"<{c}>" for c in iris)
     state = rec.rec("state")
     return (
         f"DELETE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ ?c <{state}> {_lit(rec.STATE_PENDING)} }} }} "
@@ -679,15 +689,19 @@ def _settle_statement(ticket: rt.RecordTicket) -> str:
 
 
 def _abort_statement(ticket: rt.RecordTicket) -> str:
-    if not ticket.written_confirmations:
+    return _abort_by_iris(ticket.written_confirmations, ticket.written_proposals)
+
+
+def _abort_by_iris(iris: list[str], proposals: list[str] | None = None) -> str:
+    if not iris:
         return ""
-    values = " ".join(f"<{c}>" for c in ticket.written_confirmations)
+    values = " ".join(f"<{c}>" for c in iris)
     stmt = (
         f"DELETE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ ?c ?p ?o }} }} "
         f"WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ ?c ?p ?o }} VALUES ?c {{ {values} }} }}"
     )
-    if ticket.written_proposals:
-        pv = " ".join(f"<{p}>" for p in ticket.written_proposals)
+    if proposals:
+        pv = " ".join(f"<{p}>" for p in proposals)
         # 別の確かめが相手にしている提案は消さない
         stmt += (
             f" ;\nDELETE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ ?p ?q ?r }} }} "
@@ -986,6 +1000,33 @@ async def list_placements(
     return rows[offset : offset + max(0, limit)]
 
 
+def _tail(iri: str) -> str:
+    return iri.rsplit("#", 1)[-1].rsplit("/", 1)[-1] or iri
+
+
+def display_name(fact: dict[str, Any] | None) -> str:
+    """事実の表示名（内側の口の見出し。線＝両端と関係の名前）。外へは出さない。"""
+    if not fact:
+        return ""
+    p = list(fact.get("parts") or [])
+    kind = fact.get("kind")
+    if kind == rec.FACT_LINE and len(p) == 3:
+        return f"{_tail(p[0])} -{_tail(p[2])}- {_tail(p[1])}"
+    if kind == rec.FACT_LEDGER_PAIR and len(p) == 3:
+        return f"{p[0]}: {p[1]} ({_tail(p[2])})"
+    if kind == rec.FACT_DESIGN and p:
+        return str(p[0])
+    if p:
+        return _tail(str(p[0]))
+    return ""
+
+
+def _with_display(fact: dict[str, Any] | None) -> dict[str, Any] | None:
+    if fact is None:
+        return None
+    return {**fact, "display": display_name(fact)}
+
+
 async def list_confirmations(
     client: Any,
     *,
@@ -1003,19 +1044,33 @@ async def list_confirmations(
     R = rec.rec
     rows = await _rows(
         client,
-        f"SELECT ?c ?v ?kd ?era ?at ?gen ?st ?oc ?of ?af ?ab ?pf ?says ?bk ?be ?bs ?bcount ?brk "
-        f"?bstart ?by ?byk ?byn WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"SELECT ?c ?v ?kd ?era ?basis ?at ?gen ?st ?oc ?of ?af ?ab ?pf ?says ?etext ?bk ?be ?bs "
+        f"?bsk ?bsn ?bcount ?brk ?bstart ?by ?byk ?byn ?pbk ?pbn WHERE {{ "
+        f"GRAPH <{rec.RECORDS_GRAPH}> {{ "
         f"?c a <{R('Confirmation')}> ; <{R('verb')}> ?v ; <{R('kind')}> ?kd ; "
         f"<{R('confirmedAt')}> ?at ; <{_PROV}generatedAtTime> ?gen ; <{R('state')}> ?st ; "
         f"<{R('by')}> ?by . ?by <{R('agentKind')}> ?byk ; <{R('agentName')}> ?byn . "
         f"OPTIONAL {{ ?c <{R('era')}> ?era }} OPTIONAL {{ ?c <{R('outcome')}> ?oc }} "
+        f"OPTIONAL {{ ?c <{R('basis')}> ?basis }} "
         f"OPTIONAL {{ ?c <{R('of')}> ?of . ?of <{R('fact')}> ?pf ; <{R('says')}> ?says ; "
-        f"<{R('batch')}> ?pb . ?pb <{R('batchKey')}> ?bk ; <{R('entry')}> ?be ; "
+        f"<{R('batch')}> ?pb ; <{R('by')}> ?pby . ?pby <{R('agentKind')}> ?pbk ; "
+        f"<{R('agentName')}> ?pbn . OPTIONAL {{ ?of <{R('evidenceText')}> ?etext }} "
+        f"?pb <{R('batchKey')}> ?bk ; <{R('entry')}> ?be ; "
         f"<{_PROV}startedAtTime> ?bstart . OPTIONAL {{ ?pb <{R('count')}> ?bcount }} "
-        f"OPTIONAL {{ ?pb <{R('roundKind')}> ?brk }} }} "
+        f"OPTIONAL {{ ?pb <{R('roundKind')}> ?brk }} "
+        f"OPTIONAL {{ ?pb <{R('sender')}> ?bs . ?bs <{R('agentKind')}> ?bsk ; "
+        f"<{R('agentName')}> ?bsn }} }} "
         f"OPTIONAL {{ ?c <{R('aboutFact')}> ?af }} OPTIONAL {{ ?c <{R('aboutBatch')}> ?ab }} "
         f"}} }}",
     )
+    ev_rows = await _rows(
+        client,
+        f"SELECT ?p ?e WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?p a <{R('Proposal')}> ; <{R('evidence')}> ?e }} }}",
+    )
+    evidence_of: dict[str, list[str]] = defaultdict(list)
+    for b in ev_rows:
+        evidence_of[_v(b, "p")].append(_v(b, "e"))
     index = await _fact_index(client)
     _, _, placements, _ = await load_for_fold(client)
     last: dict[str, tuple[tuple[str, int, str], str]] = {}
@@ -1051,11 +1106,22 @@ async def list_confirmations(
                 "verb": _v(b, "v"),
                 "kind": _v(b, "kd"),
                 "era": _v(b, "era"),
-                "fact": f,
-                "proposal": {"says": _v(b, "says")} if _v(b, "says") else None,
+                "basis": _v(b, "basis"),
+                "fact": _with_display(f),
+                "proposal": {
+                    "says": _v(b, "says"),
+                    "by": {"kind": _v(b, "pbk"), "name": _v(b, "pbn")},
+                    "evidence": sorted(evidence_of.get(_v(b, "of"), [])),
+                    "evidence_text": _v(b, "etext"),
+                }
+                if _v(b, "says")
+                else None,
                 "batch": {
                     "entry": _v(b, "be"),
                     "key": _v(b, "bk"),
+                    "sender": {"kind": _v(b, "bsk"), "name": _v(b, "bsn")}
+                    if _v(b, "bsk")
+                    else None,
                     "round_kind": _v(b, "brk"),
                     "started_at": _v(b, "bstart"),
                     "count": int(_v(b, "bcount")) if _v(b, "bcount") else None,
@@ -1128,14 +1194,264 @@ async def pending_confirmations(client: Any) -> list[str]:
     return sorted(_v(b, "c").rsplit("/", 1)[-1] for b in rows)
 
 
-async def sweep_pending(client: Any) -> dict[str, int]:
-    """起動時の片づけの枠。この段では、確かめを書く入口が無いので ``pending`` は出来ない。
-    残っている件数を返すだけで、何も消さない・閉じない（入口ごとの決まりは入口が入るときに足す）。"""
-    return {"pending": len(await pending_confirmations(client))}
+@dataclass
+class PendingItem:
+    """片づけが入口の決まりに渡す、書きかけの確かめ 1 件。"""
+
+    id: str
+    iri: str
+    verb: str
+    at: str
+    on: str  # proposal / fact / batch
+    entry: str
+    batch_key: str
+    intent: str = ""
+    outcome: str = ""
+    count: int | None = None
+    kind: str = ""
+    fact: rt.FactRef | None = None
+    proposal: str = ""  # 提案の IRI（``on == "proposal"``）
 
 
-async def check(client: Any) -> dict[str, Any]:
-    """検査（読むだけ）。X1・X2・R2。X3・R1・R3 は確かめを書く入口が入ったときに埋める。"""
+#: 片づけの判定。``settle``（閉じる）／``abort``（消す）／``keep``（判断できない・書きかけのまま）。
+SWEEP_SETTLE: Final[str] = "settle"
+SWEEP_ABORT: Final[str] = "abort"
+SWEEP_KEEP: Final[str] = "keep"
+#: 入口の決まり。入口の側が登録する（``record_store`` は台帳や話のファイルを直に知らない）。
+Sweeper = Callable[[Any, list[PendingItem]], Awaitable[dict[str, str]]]
+
+
+async def pending_details(client: Any) -> list[PendingItem]:
+    R = rec.rec
+    rows = await _rows(
+        client,
+        f"SELECT ?c ?v ?at ?of ?af ?ab ?ib ?oc ?cnt ?it ?kd WHERE {{ "
+        f"GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?c a <{R('Confirmation')}> ; <{R('state')}> {_lit(rec.STATE_PENDING)} ; "
+        f"<{R('verb')}> ?v ; <{R('confirmedAt')}> ?at ; <{R('kind')}> ?kd . "
+        f"OPTIONAL {{ ?c <{R('of')}> ?of }} OPTIONAL {{ ?c <{R('aboutFact')}> ?af }} "
+        f"OPTIONAL {{ ?c <{R('aboutBatch')}> ?ab }} OPTIONAL {{ ?c <{R('inBatch')}> ?ib }} "
+        f"OPTIONAL {{ ?c <{R('outcome')}> ?oc }} OPTIONAL {{ ?c <{R('count')}> ?cnt }} "
+        f"OPTIONAL {{ ?c <{R('intent')}> ?it }} }} }}",
+    )
+    index = await _fact_index(client)
+    batches = await _rows(
+        client,
+        f"SELECT ?b ?e ?k WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ ?b a <{R('Batch')}> ; "
+        f"<{R('entry')}> ?e ; <{R('batchKey')}> ?k }} }}",
+    )
+    batch_of = {_v(b, "b"): (_v(b, "e"), _v(b, "k")) for b in batches}
+    pf = await _rows(
+        client,
+        f"SELECT ?p ?f WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ ?p a <{R('Proposal')}> ; "
+        f"<{R('fact')}> ?f }} }}",
+    )
+    fact_of_proposal = {_v(b, "p"): _v(b, "f").rsplit("/", 1)[-1] for b in pf}
+    out: list[PendingItem] = []
+    for b in rows:
+        iri = _v(b, "c")
+        if _v(b, "of"):
+            on, fid = "proposal", fact_of_proposal.get(_v(b, "of"), "")
+        elif _v(b, "af"):
+            on, fid = "fact", _v(b, "af").rsplit("/", 1)[-1]
+        else:
+            on, fid = "batch", ""
+        info = index.get(fid)
+        fact = (
+            _ref_from_props_view(info) if info is not None else None
+        )
+        entry, key = batch_of.get(_v(b, "ib") or _v(b, "ab"), ("", ""))
+        out.append(
+            PendingItem(
+                id=iri.rsplit("/", 1)[-1],
+                iri=iri,
+                verb=_v(b, "v"),
+                at=_v(b, "at"),
+                on=on,
+                entry=entry,
+                batch_key=key,
+                intent=_v(b, "it"),
+                outcome=_v(b, "oc"),
+                count=int(_v(b, "cnt")) if _v(b, "cnt") else None,
+                kind=_v(b, "kd"),
+                fact=fact,
+                proposal=_v(b, "of"),
+            )
+        )
+    return sorted(out, key=lambda i: i.id)
+
+
+def _ref_from_props_view(info: dict[str, Any]) -> rt.FactRef | None:
+    if not info.get("kind"):
+        return None
+    return rt.FactRef(info["kind"], tuple(info.get("parts") or ()), bridge=bool(info.get("bridge")))
+
+
+async def sweep_pending(
+    client: Any, sweepers: Mapping[str, Sweeper] | None = None
+) -> dict[str, int]:
+    """起動時の片づけ。書きかけ（``pending``）の確かめを、入口ごとの決まり（``sweepers``）で
+    閉じる・消す。決まりが無い入口・判断できない物は書きかけのまま残す。何度走らせても同じ結果
+    （閉じた物・消した物は次は ``pending`` でない）。"""
+    items = await pending_details(client)
+    result = {"pending": len(items), "settled": 0, "aborted": 0, "kept": 0}
+    by_entry: dict[str, list[PendingItem]] = defaultdict(list)
+    for it in items:
+        by_entry[it.entry].append(it)
+    settle: list[str] = []
+    abort: list[str] = []
+    for entry, group in sorted(by_entry.items()):
+        fn = (sweepers or {}).get(entry)
+        verdicts: dict[str, str] = {}
+        if fn is not None:
+            try:
+                verdicts = await fn(client, group)
+            except Exception:
+                logger.warning("sweep %s failed (left pending)", entry, exc_info=True)
+        for it in group:
+            v = verdicts.get(it.id, SWEEP_KEEP)
+            if v == SWEEP_SETTLE:
+                settle.append(it.iri)
+            elif v == SWEEP_ABORT:
+                abort.append(it.iri)
+            else:
+                result["kept"] += 1
+    stmts: list[str] = []
+    if settle:
+        stmts.append(_settle_by_iris(settle))
+    if abort:
+        # 消す確かめが相手にしていた提案のうち、ほかの確かめが相手にしていない物も消す
+        stmts.append(_abort_by_iris(abort, await _proposals_of(client, abort)))
+    if stmts:
+        await client.sparql_update(" ;\n".join(stmts))
+    result["settled"], result["aborted"] = len(settle), len(abort)
+    return result
+
+
+async def _proposals_of(client: Any, conf_iris: list[str]) -> list[str]:
+    values = " ".join(f"<{c}>" for c in conf_iris)
+    rows = await _rows(
+        client,
+        f"SELECT DISTINCT ?p WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?c <{rec.rec('of')}> ?p . VALUES ?c {{ {values} }} }} }}",
+    )
+    return [_v(b, "p") for b in rows]
+
+
+async def record_batch(
+    client: Any,
+    *,
+    entry: str,
+    batch_key: str,
+    sender: tuple[str, str],
+    round_kind: str,
+    count: int | None,
+    self_reported: bool = False,
+    at: str | None = None,
+) -> str:
+    """まとまりだけを書く（確かめは作らない）。追記・上げ直し・置き場の見張り用（契約 §4.4）。
+    札の形に合わない（確かめも置いた記録も無い）ので、小さな関数で 1 回の更新。
+    返りはまとまりの ID。"""
+    if entry not in rec.ENTRIES:
+        entry = rec.ENTRY_UNKNOWN
+    if round_kind and round_kind not in rec.ROUND_KINDS:
+        raise ValueError(f"unknown round kind: {round_kind}")
+    bid = rec.batch_id(entry, batch_key)
+    biri = _iri(rec.RESOURCE_BATCH, bid)
+    s_iri, s_trip = _agent_iri(sender[0], sender[1], self_reported)
+    body = (
+        f"<{biri}> <{_RDF_TYPE}> <{rec.rec(rec.CLASS_BATCH)}> ; "
+        f"<{rec.rec('entry')}> {_lit(entry)} ; <{rec.rec('batchKey')}> {_lit(batch_key)} ; "
+        f"<{_PROV}startedAtTime> {_time_lit(at or now_iso())} ; <{rec.rec('sender')}> <{s_iri}>"
+    )
+    if round_kind:
+        body += f" ; <{rec.rec('roundKind')}> {_lit(round_kind)}"
+    if count is not None:
+        body += f" ; <{rec.rec('count')}> {int(count)}"
+    await client.sparql_update(
+        f"INSERT DATA {{ GRAPH <{rec.RECORDS_GRAPH}> {{ {s_trip} {body} . }} }}"
+    )
+    return bid
+
+
+#: X3 の入力を読む口（入口の側が渡す）。``(確認済みの組の事実の一覧, 読めない台帳の数)``。
+#: 一覧の各要素は ``{fact: FactRef, at: 確かめた時刻}``（T0 より後の物だけ読む側が選ぶ）。
+LedgerReader = Callable[[str], Awaitable[tuple[list[dict[str, Any]], int]]]
+
+
+async def _latest_confirmation(client: Any, fid: str) -> dict[str, Any] | None:
+    rows = await list_confirmations(client, fact=fid, limit=1)
+    return rows[0] if rows else None
+
+
+async def _r1(
+    client: Any,
+    folded: rec.Folded,
+    placements: list[rec.PlacementRecord],
+    resolutions: list[rec.ResolutionRecord],
+    index: dict[str, dict[str, Any]],
+) -> dict[str, Any]:
+    """確かめはあるのに、置かれていない事実（戻す候補）。原因ごとの内訳と例 3 件。"""
+    last: dict[str, tuple[tuple[str, int, str], rec.PlacementRecord]] = {}
+    for p in placements:
+        k = (rec.normalize_time(p.at), 0 if p.outcome == rec.PLACED else 1, p.id)
+        if p.fact not in last or k > last[p.fact][0]:
+            last[p.fact] = (k, p)
+    line_of_pair: dict[str, tuple[tuple[str, str], str]] = {}
+    for r in resolutions:
+        k2 = (rec.normalize_time(r.at), r.id)
+        if r.pair not in line_of_pair or k2 > line_of_pair[r.pair][0]:
+            line_of_pair[r.pair] = (k2, r.line)
+    resolved_lines = {line for _, line in line_of_pair.values()}
+    cands = sorted(
+        f
+        for f in folded.checked_not_placed
+        if f in folded.bridges or f not in resolved_lines
+    )
+    by_cause: dict[str, int] = defaultdict(int)
+    examples: list[dict[str, Any]] = []
+    for fid in cands:
+        lp = last.get(fid)
+        if fid in folded.bridges:
+            if lp is not None and lp[1].outcome == rec.REFUSED:
+                cause = f"refused:{lp[1].reason}"
+            else:
+                cause = "awaiting-sync"
+            if fid in line_of_pair:
+                lp = last.get(line_of_pair[fid][1], lp)
+        elif lp is not None and lp[1].outcome == rec.REMOVED:
+            cause = "removed-by-other-entry"
+        else:
+            cause = "unknown"
+        by_cause[cause.split(":")[0]] += 1
+        if len(examples) < 3:
+            conf = await _latest_confirmation(client, fid)
+            examples.append(
+                {
+                    "fact": _with_display(index.get(fid)),
+                    "cause": cause,
+                    "confirmed": {"when": conf["when"], "who": conf["who"]} if conf else None,
+                    "last_placement": {
+                        "at": lp[1].at,
+                        "outcome": lp[1].outcome,
+                        "by": lp[1].by,
+                        "reason": lp[1].reason,
+                    }
+                    if lp is not None
+                    else None,
+                }
+            )
+    return {
+        "count": len(cands),
+        "by_cause": dict(by_cause),
+        "examples": examples,
+        "implemented": True,
+        "unplaceable": len(folded.checked_unplaceable),
+    }
+
+
+async def check(client: Any, *, ledger_reader: LedgerReader | None = None) -> dict[str, Any]:
+    """検査（読むだけ）。X1・X2・X3（``ledger_reader`` があるとき）・R1・R2・R3。"""
     x1: dict[str, Any] = {}
     total_diff = 0
     for sk in rt.STORE_KINDS:
@@ -1167,16 +1483,41 @@ async def check(client: Any) -> dict[str, Any]:
     premise_origins: dict[str, int] = defaultdict(int)
     for fid in folded.premise_only & folded.placed:
         premise_origins[folded.placed_origin.get(fid, "")] += 1
-    ok_so_far = total_diff == 0 and not pending
-    implemented_all = False  # X3・R1・R3 は確かめを書く入口が入るまで未実装
+    x3: dict[str, Any] = {"count": None, "implemented": False}
+    t0 = await first_copy_done_at(client)
+    if ledger_reader is not None and t0 is not None:
+        pairs, unreadable = await ledger_reader(t0)
+        missing = [
+            p for p in pairs if p["fact"].id not in folded.checked
+        ]
+        x3 = {
+            "count": len(missing),
+            "implemented": True,
+            "checked_pairs": len(pairs),
+            "unreadable_ledgers": unreadable,
+            "examples": [
+                {"fact": _with_display(index.get(m["fact"].id)) or m["fact"].key, "at": m["at"]}
+                for m in missing[:3]
+            ],
+        }
+    r1 = await _r1(client, folded, placements, resolutions, index)
+    r3_facts = sorted(folded.retracted & folded.placed)
+    r3 = {
+        "count": len(r3_facts),
+        "implemented": True,
+        "examples": [_with_display(index.get(f)) for f in r3_facts[:3]],
+    }
+    x3_count = x3["count"] or 0
+    ok_so_far = total_diff == 0 and not pending and x3_count == 0
+    implemented_all = bool(x3["implemented"])
     return {
         "mismatches": {
             "X1": {"count": total_diff, "by_kind": x1},
             "X2": {"count": len(pending), "examples": pending[:3]},
-            "X3": {"count": None, "implemented": False},
+            "X3": x3,
         },
         "reports": {
-            "R1": {"count": None, "implemented": False},
+            "R1": r1,
             "R2": {
                 "count": len(folded.placed_not_checked),
                 "by_kind": {k: dict(v) for k, v in r2.items()},
@@ -1186,9 +1527,9 @@ async def check(client: Any) -> dict[str, Any]:
                     "by_origin": dict(premise_origins),
                 },
             },
-            "R3": {"count": None, "implemented": False},
+            "R3": r3,
         },
-        # 未実装の項があるうちは全体の合否を言わない（X1・X2 だけの合否は ok_so_far）
+        # 未実装の項があるうちは全体の合否を言わない（実装済みの項だけの合否は ok_so_far）
         "ok": ok_so_far if implemented_all else None,
         "ok_so_far": ok_so_far,
         "implemented_all": implemented_all,

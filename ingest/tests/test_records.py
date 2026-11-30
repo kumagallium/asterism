@@ -560,8 +560,11 @@ def test_new_ids_are_stable_and_separate() -> None:
     assert r.catalog_item_fact_id("https://x/rel") != r.term_fact_id("https://x/rel")
 
 
-def test_confirmation_kinds_are_three_and_the_era_is_separate() -> None:
-    assert {"seen-by-person", "passed-by-rule", "from-home"} == r.KINDS
+def test_confirmation_kinds_and_the_era_is_separate() -> None:
+    assert {"seen-by-person", "passed-by-rule", "from-home", "decided-by-person"} == r.KINDS
+    assert {"no-fingerprint", "collapsed", "unnamed", "swept-by-other-turn", "no-screen",
+            "pre-model"} == r.BASES  # fmt: skip
+    assert "basis" in r.PROPS_CONFIRMATION
     assert {"pre-model"} == r.ERAS
     assert "breakdown" not in r.PROPS_CONFIRMATION
     assert "placedAt" not in r.PROPS_CONFIRMATION

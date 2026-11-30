@@ -103,6 +103,9 @@ PROPS_CONFIRMATION: Final[tuple[str, ...]] = (
     "state",
     "outcome",
     "count",
+    "basis",
+    "intent",
+    "inBatch",
 )
 PROPS_CONFIRMATION_RESERVED: Final[tuple[str, ...]] = (
     "rule",  # P2
@@ -210,8 +213,29 @@ VERBS_ON_BATCH: Final[frozenset[str]] = frozenset({VERB_WITHDRAW})
 KIND_SEEN_BY_PERSON: Final[str] = "seen-by-person"
 KIND_PASSED_BY_RULE: Final[str] = "passed-by-rule"  # P2 から
 KIND_FROM_HOME: Final[str] = "from-home"  # P3 から
+#: 人の操作はあったが、見た中身を確かめられない（内訳 ``rec:basis`` が必須）。畳み方では
+#: ``seen-by-person`` と同じに効く（種類は畳み方を変えない。引く口が種類と内訳を返す）。
+KIND_DECIDED_BY_PERSON: Final[str] = "decided-by-person"
 KINDS: Final[frozenset[str]] = frozenset(
-    {KIND_SEEN_BY_PERSON, KIND_PASSED_BY_RULE, KIND_FROM_HOME}
+    {KIND_SEEN_BY_PERSON, KIND_PASSED_BY_RULE, KIND_FROM_HOME, KIND_DECIDED_BY_PERSON}
+)
+
+# ``rec:basis`` の値（``decided-by-person`` のときだけ・必須）。表示の文言は持たない（値だけ）。
+BASIS_NO_FINGERPRINT: Final[str] = "no-fingerprint"  # 指紋なし
+BASIS_COLLAPSED: Final[str] = "collapsed"  # 折りたたみで見えていない
+BASIS_UNNAMED: Final[str] = "unnamed"  # 名前が出ていない
+BASIS_SWEPT_BY_OTHER_TURN: Final[str] = "swept-by-other-turn"  # 別の手番の ✓ で一緒に確定
+BASIS_NO_SCREEN: Final[str] = "no-screen"  # 画面なし（API を直に）
+BASIS_PRE_MODEL: Final[str] = "pre-model"  # 型の前
+BASES: Final[frozenset[str]] = frozenset(
+    {
+        BASIS_NO_FINGERPRINT,
+        BASIS_COLLAPSED,
+        BASIS_UNNAMED,
+        BASIS_SWEPT_BY_OTHER_TURN,
+        BASIS_NO_SCREEN,
+        BASIS_PRE_MODEL,
+    }
 )
 
 # ``rec:era`` の値（時期の印）。種類とは別の欄。
