@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -60,6 +61,22 @@ class RelationPatchBody(BaseModel):
     sentence: _LangText | None = None
     definition: _LangText | None = None
     exact_match: str | None = None
+
+
+#: 「直す」の提案の detail の頭。後ろに、直した項目のあとの値（JSON）が続く。
+UPDATE_DETAIL = "update:"
+
+
+def _matches_update(rel: Any, want: dict[str, Any]) -> bool:
+    """直したあとの値が、目録の今の値と合うか（言語別の欄は、書いた言語だけ比べる）。"""
+    for key, value in want.items():
+        have = getattr(rel, key, None)
+        if isinstance(value, dict):
+            if not hasattr(have, "get") or any(have.get(k) != v for k, v in value.items()):
+                return False
+        elif have != value:
+            return False
+    return True
 
 
 def register_relations(
@@ -115,24 +132,39 @@ def register_relations(
 
     async def _sweep(client: Any, items: list[record_store.PendingItem]) -> dict[str, str]:
         """起動時の片づけの決まり（契約 §3.3「線のそのほかの道・用語・目録」）。ストアが言葉の
-        とおりなら閉じ・違えば消す。"""
+        とおりなら閉じ・違えば消す。
+
+        足す（confirm）は「在る」で決める（同じ名前は足せない＝在る事が足した事を意味する）。
+        **直す（detail が ``update:…``）は、直したあとの値がストアの今の値と合うときだけ閉じる**
+        （在るだけでは、直す前から在る）。"""
         try:
             rels, _ = await relation_store.read_human(client)
         except Exception:
-            return {}
+            return {
+                it.id: record_store.keep("relation-catalog-unreadable") for it in items
+            }
         names = {str(relation_store.relation_iri(r.name)): r for r in rels}
         out: dict[str, str] = {}
         for it in items:
             if it.fact is None or it.fact.kind != records.FACT_CATALOG_ITEM or not it.fact.parts:
+                out[it.id] = record_store.keep(f"not-a-catalog-fact:{it.verb}")
                 continue
             r = names.get(it.fact.parts[0])
-            if it.verb == records.VERB_CONFIRM:
+            if it.verb == records.VERB_CONFIRM and it.detail.startswith(UPDATE_DETAIL):
+                try:
+                    want = json.loads(it.detail[len(UPDATE_DETAIL) :])
+                except ValueError:
+                    out[it.id] = record_store.keep("update-detail-unparsable")
+                    continue
+                ok = r is not None and _matches_update(r, want)
+            elif it.verb == records.VERB_CONFIRM:
                 ok = r is not None
             elif it.verb == records.VERB_RETIRE:
                 ok = r is not None and r.retired
             elif it.verb == records.VERB_RETRACT:
                 ok = r is None
             else:
+                out[it.id] = record_store.keep(f"no-rule:{it.verb}")
                 continue
             out[it.id] = record_store.SWEEP_SETTLE if ok else record_store.SWEEP_ABORT
         return out
@@ -229,8 +261,8 @@ def register_relations(
         try:
             async with _ticket(request) as ticket:
                 # 直す: 前の提案を指す欄（rec:replaces は事実を指す）が使えないので、提案の
-                # detail に直した項目を書く
-                changed = "update:" + ",".join(sorted(kwargs))
+                # detail に、直したあとの値を書く（片づけが、ストアの今の値と比べられる形）
+                changed = UPDATE_DETAIL + json.dumps(kwargs, sort_keys=True, ensure_ascii=False)
                 await _begin(
                     client,
                     ticket,

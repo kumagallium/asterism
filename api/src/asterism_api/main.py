@@ -6228,9 +6228,16 @@ def build_app(
             logger.warning("human relations load failed (continuing)", exc_info=True)
         # 記録: 書きかけの片づけ（この段では枠だけ）→ 4 種類の置かれているかの写し。
         try:
-            await record_store_mod.sweep_pending(
-                client, getattr(app.state, "record_sweepers", None)
+            sweepers = getattr(app.state, "record_sweepers", None)
+            # 再送の前の片づけ（①の前に同じ事実の古い書きかけを片づける）が使う決まり
+            with contextlib.suppress(AttributeError):
+                client.record_sweepers = sweepers
+            app.state.record_sweep_reasons = {}
+            swept = await record_store_mod.sweep_pending(
+                client, sweepers, reasons=app.state.record_sweep_reasons
             )
+            if swept.get("undecidable"):
+                logger.warning("record sweep: left pending: %s", swept["undecidable"])
             await record_store_mod.sync_placements(client)
         except Exception:
             logger.warning("record sync at startup failed (continuing)", exc_info=True)

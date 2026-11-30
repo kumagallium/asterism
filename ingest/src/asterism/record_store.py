@@ -112,6 +112,11 @@ async def _rows(client: Any, query: str) -> list[dict[str, Any]]:
     return list(res.get("results", {}).get("bindings", []))
 
 
+async def _ask(client: Any, query: str) -> bool:
+    data = await client.sparql_select(query)
+    return bool(data.get("boolean")) if isinstance(data, dict) else False
+
+
 def _v(row: dict[str, Any], name: str) -> str:
     cell = row.get(name)
     return str(cell.get("value", "")) if isinstance(cell, dict) else ""
@@ -672,6 +677,12 @@ async def begin(client: Any, ticket: rt.RecordTicket) -> None:
     start = ticket.begun
     if len(ticket.declarations) <= start:
         return
+    if start == 0:
+        # 再送: 同じ入口・同じ事実に残っている古い書きかけを先に片づける（失敗しても操作は続ける）
+        try:
+            await sweep_stale_for(client, ticket)
+        except Exception:
+            logger.warning("record: could not sweep stale pending records", exc_info=True)
     body, confirmations, proposals = _confirmation_triples(ticket, now_iso(), start)
     await client.sparql_update(f"INSERT DATA {{ GRAPH <{rec.RECORDS_GRAPH}> {{ {body} }} }}")
     ticket.written_confirmations = [*ticket.written_confirmations, *confirmations]
@@ -1066,14 +1077,14 @@ async def list_confirmations(
     R = rec.rec
     rows = await _rows(
         client,
-        f"SELECT ?c ?v ?kd ?era ?basis ?at ?gen ?st ?oc ?of ?af ?ab ?pf ?says ?etext ?bk ?be ?bs "
-        f"?bsk ?bsn ?bcount ?brk ?bstart ?by ?byk ?byn ?pbk ?pbn WHERE {{ "
+        f"SELECT ?c ?v ?kd ?era ?basis ?at ?gen ?st ?oc ?ccount ?of ?af ?ab ?pf ?says ?etext "
+        f"?bk ?be ?bs ?bsk ?bsn ?bcount ?brk ?bstart ?by ?byk ?byn ?pbk ?pbn WHERE {{ "
         f"GRAPH <{rec.RECORDS_GRAPH}> {{ "
         f"?c a <{R('Confirmation')}> ; <{R('verb')}> ?v ; <{R('kind')}> ?kd ; "
         f"<{R('confirmedAt')}> ?at ; <{_PROV}generatedAtTime> ?gen ; <{R('state')}> ?st ; "
         f"<{R('by')}> ?by . ?by <{R('agentKind')}> ?byk ; <{R('agentName')}> ?byn . "
         f"OPTIONAL {{ ?c <{R('era')}> ?era }} OPTIONAL {{ ?c <{R('outcome')}> ?oc }} "
-        f"OPTIONAL {{ ?c <{R('basis')}> ?basis }} "
+        f"OPTIONAL {{ ?c <{R('basis')}> ?basis }} OPTIONAL {{ ?c <{R('count')}> ?ccount }} "
         f"OPTIONAL {{ ?c <{R('of')}> ?of . ?of <{R('fact')}> ?pf ; <{R('says')}> ?says ; "
         f"<{R('by')}> ?pby . ?pby <{R('agentKind')}> ?pbk ; <{R('agentName')}> ?pbn . "
         f"OPTIONAL {{ ?of <{R('evidenceText')}> ?etext }} }} "
@@ -1160,6 +1171,8 @@ async def list_confirmations(
                 else None,
                 "state": _v(b, "st"),
                 "outcome": _v(b, "oc"),
+                # 確かめが運ぶ件数（まとまりへの「引っ込める」の、戻した行・消える組の数）
+                "count": int(_v(b, "ccount")) if _v(b, "ccount") else None,
                 "placed": (last.get(fid) or ((), ""))[1] == rec.PLACED if fid else None,
                 "id": _v(b, "c").rsplit("/", 1)[-1],
             }
@@ -1242,6 +1255,7 @@ class PendingItem:
     fact: rt.FactRef | None = None
     proposal: str = ""  # 提案の IRI（``on == "proposal"``）
     evidence: tuple[str, ...] = ()  # 提案の根拠（``intent == "evidence"`` の片づけが使う）
+    detail: str = ""  # 提案の ``rec:detail``（役割の値・直した項目の値など、片づけが比べる中身）
 
 
 #: 片づけの判定。``settle``（閉じる）／``abort``（消す）／``keep``（判断できない・書きかけのまま）。
@@ -1391,6 +1405,12 @@ async def pending_details(client: Any) -> list[PendingItem]:
     evidence_of: dict[str, list[str]] = defaultdict(list)
     for b in ev_rows:
         evidence_of[_v(b, "p")].append(_v(b, "e"))
+    detail_rows = await _rows(
+        client,
+        f"SELECT ?p ?d WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ ?p a <{R('Proposal')}> ; "
+        f"<{R('detail')}> ?d }} }}",
+    )
+    detail_of = {_v(b, "p"): _v(b, "d") for b in detail_rows}
     out: list[PendingItem] = []
     for b in rows:
         iri = _v(b, "c")
@@ -1421,6 +1441,7 @@ async def pending_details(client: Any) -> list[PendingItem]:
                 fact=fact,
                 proposal=_v(b, "of"),
                 evidence=tuple(sorted(evidence_of.get(_v(b, "of"), []))),
+                detail=detail_of.get(_v(b, "of"), ""),
             )
         )
     return sorted(out, key=lambda i: i.id)
@@ -1432,35 +1453,73 @@ def _ref_from_props_view(info: dict[str, Any]) -> rt.FactRef | None:
     return rt.FactRef(info["kind"], tuple(info.get("parts") or ()), bridge=bool(info.get("bridge")))
 
 
+def keep(reason: str) -> str:
+    """片づけの決まりが「決められない」と返す判定。理由つき（検査 X2 に出る）。"""
+    return f"{SWEEP_KEEP}:{reason}"
+
+
+def _split_verdict(v: str) -> tuple[str, str]:
+    head, _, reason = v.partition(":")
+    return head, reason
+
+
 async def sweep_pending(
-    client: Any, sweepers: Mapping[str, Sweeper] | None = None
-) -> dict[str, int]:
-    """起動時の片づけ。書きかけ（``pending``）の確かめを、入口ごとの決まり（``sweepers``）で
-    閉じる・消す。決まりが無い入口・判断できない物は書きかけのまま残す。何度走らせても同じ結果
-    （閉じた物・消した物は次は ``pending`` でない）。"""
+    client: Any,
+    sweepers: Mapping[str, Sweeper] | None = None,
+    *,
+    where: Callable[[PendingItem], bool] | None = None,
+    reasons: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """書きかけ（``pending``）の確かめを、入口ごとの決まり（``sweepers``）で閉じる・消す。
+    決まりが無い入口・判断できない物は書きかけのまま残し、**理由**を返す（``undecidable``＝理由ごとの
+    件数・``reasons`` に渡した辞書に確かめの ID → 理由）。何度走らせても同じ結果（閉じた物・
+    消した物は次は ``pending`` でない）。
+
+    ``where`` を渡すと、その条件に合う物だけを片づける（起動時の全件ではなく、再送の前に同じ事実の
+    古い書きかけだけを片づけるのに使う）。今開いている札が書いた確かめ（操作の途中）は触らない。"""
     items = await pending_details(client)
-    result = {"pending": len(items), "settled": 0, "aborted": 0, "kept": 0}
+    in_flight = {iri for t in rt.open_tickets() for iri in t.written_confirmations}
+    items = [it for it in items if it.iri not in in_flight and (where is None or where(it))]
+    result: dict[str, Any] = {
+        "pending": len(items),
+        "settled": 0,
+        "aborted": 0,
+        "kept": 0,
+        "undecidable": {},
+    }
     by_entry: dict[str, list[PendingItem]] = defaultdict(list)
     for it in items:
         by_entry[it.entry].append(it)
     settle: list[str] = []
     abort: list[str] = []
+    undecidable: dict[str, int] = defaultdict(int)
     for entry, group in sorted(by_entry.items()):
         fn = (sweepers or {}).get(entry)
         verdicts: dict[str, str] = {}
-        if fn is not None:
+        fail = ""
+        if fn is None:
+            fail = f"no-rule:{entry}"
+        else:
             try:
                 verdicts = await fn(client, group)
-            except Exception:
+            except Exception as exc:
                 logger.warning("sweep %s failed (left pending)", entry, exc_info=True)
+                fail = f"sweeper-failed:{entry}:{type(exc).__name__}"
         for it in group:
-            v = verdicts.get(it.id, SWEEP_KEEP)
-            if v == SWEEP_SETTLE:
+            head, why = _split_verdict(verdicts.get(it.id, SWEEP_KEEP))
+            if head == SWEEP_SETTLE:
                 settle.append(it.iri)
-            elif v == SWEEP_ABORT:
+            elif head == SWEEP_ABORT:
                 abort.append(it.iri)
             else:
                 result["kept"] += 1
+                why = fail or why or f"no-verdict:{it.verb}"
+                undecidable[why] += 1
+                if reasons is not None:
+                    reasons[it.id] = why
+                continue
+            if reasons is not None:
+                reasons.pop(it.id, None)
     stmts: list[str] = []
     if settle:
         stmts.append(_settle_by_iris(settle))
@@ -1470,40 +1529,139 @@ async def sweep_pending(
     if stmts:
         await client.sparql_update(" ;\n".join(stmts))
     result["settled"], result["aborted"] = len(settle), len(abort)
+    result["undecidable"] = dict(undecidable)
     return result
+
+
+async def sweep_stale_for(client: Any, ticket: rt.RecordTicket) -> None:
+    """①の前に、**同じ入口・同じ事実**に残っている古い書きかけを、その入口の片づけの決まりで
+    閉じる・消す（起動時の片づけと同じ関数を、事実を絞って呼ぶ）。再送のあと、確かめが
+    ``settled`` と古い ``pending`` の 2 つにならないようにする。
+
+    記録への更新は、古い書きかけが在るときだけ（まず、同じ入口の書きかけが在るかを 1 回の
+    軽い問いで見る）。片づけの決まりが登録されていなければ何もしない。"""
+    sweepers = getattr(client, "record_sweepers", None)
+    entry = ticket.entry if ticket.entry in rec.ENTRIES else rec.ENTRY_UNKNOWN
+    if not sweepers or sweepers.get(entry) is None:
+        return
+    R = rec.rec
+    if not await _ask(
+        client,
+        f"ASK {{ GRAPH <{rec.RECORDS_GRAPH}> {{ ?c a <{R('Confirmation')}> ; "
+        f"<{R('state')}> {_lit(rec.STATE_PENDING)} ; <{R('inBatch')}> ?b . "
+        f"?b <{R('entry')}> {_lit(entry)} }} }}",
+    ):
+        return
+    bkey = ticket.batch_key or f"ticket:{ticket.id}"
+    facts = {d.fact.id for d in ticket.declarations if d.fact is not None}
+    proposals = {d.proposal_id for d in ticket.declarations if d.proposal_id}
+    verbs_on_batch = {d.verb for d in ticket.declarations if d.on == "batch"}
+
+    def mine(it: PendingItem) -> bool:
+        if it.entry != entry:
+            return False
+        if it.fact is not None and it.fact.id in facts:
+            return True
+        if it.proposal and it.proposal.rsplit("/", 1)[-1] in proposals:
+            return True
+        return it.on == "batch" and it.verb in verbs_on_batch and it.batch_key == bkey
+
+    stale = [it for it in await pending_details(client) if mine(it)]
+    if not stale:
+        return
+    # 同じ札が書いた物は、まとまりごと片づける（札ごとに閉じる・消す決まりを割らない）
+    keys = {(it.entry, it.batch_key) for it in stale}
+    await sweep_pending(
+        client, sweepers, where=lambda it: (it.entry, it.batch_key) in keys
+    )
 
 
 _EXPECT_PRESENT: Final[frozenset[str]] = frozenset({rec.VERB_CONFIRM, rec.VERB_REINSTATE})
 _EXPECT_ABSENT: Final[frozenset[str]] = frozenset({rec.VERB_UNCONFIRM, rec.VERB_RETRACT})
 
 
+#: 提案の ``rec:detail`` で、用語の役割の札の設定を言う印（``role:<値>``。外すときは ``role:``）。
+DETAIL_ROLE: Final[str] = "role:"
+
+
+async def _term_roles(client: Any) -> dict[str, str]:
+    """共通の語彙の、用語の IRI → 役割の札（札の無い用語は入らない）。問い 1 回。"""
+    from asterism import shared_vocab
+
+    rows = await _rows(
+        client,
+        f"SELECT ?s ?r WHERE {{ GRAPH <{shared_vocab.SHARED_VOCAB_GRAPH}> {{ "
+        f"?s <{XW}role> ?r }} }}",
+    )
+    return {_v(b, "s"): _v(b, "r") for b in rows}
+
+
+async def _control_status(client: Any, design_key: str) -> str:
+    """旗のグラフに残る、そのデータセットの印（``promoted``・``retracted``・``deleted``）。"""
+    from asterism import substrate
+
+    rows = await _rows(
+        client,
+        f"SELECT ?st WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ "
+        f"<{design_key}> <{substrate.STATUS_PREDICATE}> ?st }} }}",
+    )
+    return _v(rows[0], "st") if rows else ""
+
+
 async def store_state_sweep(client: Any, items: list[PendingItem]) -> dict[str, str]:
     """線・用語・版の入口に共通の片づけの決まり（契約 §3.3「線のそのほかの道・用語」「公開」
     「取り下げ・戻す・削除」）。ストアが確かめの言葉のとおりなら閉じ・違えば消す。
-    確認・戻す＝その事実がストアにある／取り消し・取り下げ・削除＝無い。"""
+    確認・戻す＝その事実がストアにある／取り消し・取り下げ・削除＝無い。
+
+    **「在る・無いだけ」で決めない物**（その事実が在る・無い事が「この操作が起きた」を意味しない）:
+
+    * 用語の役割の札の設定（提案の ``detail`` ＝ ``role:<値>``）: 用語の今の役割が、その値と
+      合うときだけ閉じる
+    * 版の削除（``outcome == "deleted"``）: 取り下げ済みの版は「無い」が前から続くので、旗のグラフに
+      ``deleted`` の印があるときだけ閉じる
+
+    決められない物は、理由つきで返す（:func:`keep`）。"""
+    from asterism import substrate
+
     cache: dict[str, dict[str, rt.FactRef]] = {}
+    roles: dict[str, str] | None = None
     out: dict[str, str] = {}
     for it in items:
         f = it.fact
         sk = f.store_kind if f is not None else None
-        if f is None or sk is None or sk == rt.KIND_CATALOG:
+        if f is None:
+            out[it.id] = keep(f"no-fact:{it.verb}")
+            continue
+        if sk is None or sk == rt.KIND_CATALOG:
+            out[it.id] = keep(f"not-a-store-fact:{f.kind}")
             continue
         if it.verb in _EXPECT_PRESENT:
             expect = True
         elif it.verb in _EXPECT_ABSENT:
             expect = False
         else:
+            out[it.id] = keep(f"no-rule:{it.verb}")
             continue
         if sk not in cache:
             cache[sk] = await read_store_facts(client, sk)
         present = f.id in cache[sk]
-        if present == expect:
-            out[it.id] = SWEEP_SETTLE
-        elif sk == rt.KIND_VERSIONS and not expect and await _rebuilt_after(client, f.id, it.at):
-            # 取り下げは起きて（旗が外れた）、この起動の旗の立て直しが公開へ戻した（契約 §3.3）
-            out[it.id] = SWEEP_SETTLE
-        else:
-            out[it.id] = SWEEP_ABORT
+        if present != expect:
+            if sk == rt.KIND_VERSIONS and not expect and await _rebuilt_after(client, f.id, it.at):
+                # 取り下げは起きて（旗が外れた）、この起動の旗の立て直しが公開へ戻した（契約 §3.3）
+                out[it.id] = SWEEP_SETTLE
+            else:
+                out[it.id] = SWEEP_ABORT
+            continue
+        ok = True
+        if sk == rt.KIND_TERMS and expect and it.detail.startswith(DETAIL_ROLE) and f.parts:
+            if roles is None:
+                roles = await _term_roles(client)
+            ok = roles.get(f.parts[0], "") == it.detail[len(DETAIL_ROLE) :]
+        elif sk == rt.KIND_VERSIONS and not expect and it.outcome == "deleted" and f.parts:
+            ok = await _control_status(client, substrate.canonical_graph_iri(f.parts[0])) == (
+                substrate.STATUS_DELETED
+            )
+        out[it.id] = SWEEP_SETTLE if ok else SWEEP_ABORT
     return out
 
 
@@ -1682,6 +1840,7 @@ async def check(
     *,
     ledger_reader: LedgerReader | None = None,
     chat_reader: ChatReader | None = None,
+    sweep_reasons: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """検査（読むだけ）。X1・X2・X3（``ledger_reader`` があるとき）・X4・R1・R2・R3。"""
     x1: dict[str, Any] = {}
@@ -1701,6 +1860,7 @@ async def check(
         }
         total_diff += len(only_store) + len(only_records)
     pending = await pending_confirmations(client)
+    pending_items = await pending_details(client) if pending else []
     proposals, confirmations, placements, resolutions = await load_for_fold(client)
     folded = rec.fold(proposals, confirmations, placements, resolutions)
     index = await _fact_index(client)
@@ -1791,7 +1951,25 @@ async def check(
     return {
         "mismatches": {
             "X1": {"count": total_diff, "by_kind": x1},
-            "X2": {"count": len(pending), "examples": pending[:3]},
+            "X2": {
+                "count": len(pending),
+                "examples": pending[:3],
+                # 残っている書きかけごとの理由。片づけが決められなかった物は
+                # ``undecidable: <理由>``。まだ見ていない物は ``not-swept-yet``
+                "items": [
+                    {
+                        "id": it.id,
+                        "entry": it.entry,
+                        "verb": it.verb,
+                        "reason": (
+                            f"undecidable: {sweep_reasons[it.id]}"
+                            if sweep_reasons and it.id in sweep_reasons
+                            else "not-swept-yet"
+                        ),
+                    }
+                    for it in pending_items
+                ],
+            },
             "X3": x3,
             "X4": x4,
         },

@@ -124,6 +124,7 @@ def register_records(
                 _client(request),
                 ledger_reader=reader,
                 chat_reader=getattr(request.app.state, "record_chat_reader", None),
+                sweep_reasons=getattr(request.app.state, "record_sweep_reasons", None),
             )
         except HTTPException:
             raise

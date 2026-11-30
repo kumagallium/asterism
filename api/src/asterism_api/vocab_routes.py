@@ -29,7 +29,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from asterism import grounding, records, shared_vocab, substrate
+from asterism import grounding, record_store, records, shared_vocab, substrate
 from asterism import record_ticket as rt
 from asterism.query_tools import read_registry_raw_tools, upsert_registry_query_tools_by_name
 from asterism.shared_vocab import CQSpec, SharedTerm
@@ -220,7 +220,13 @@ def register_vocab(
         try:
             async with _ticket(request) as ticket:
                 await _decide(
-                    ticket, records.VERB_CONFIRM, slug, at, on="proposal", detail=str(body.role)
+                    ticket,
+                    records.VERB_CONFIRM,
+                    slug,
+                    at,
+                    on="proposal",
+                    # 片づけが、用語の今の役割と比べられる形（外すときは ``role:``）
+                    detail=f"{record_store.DETAIL_ROLE}{body.role or ''}",
                 )
                 term = await shared_vocab.set_term_role(
                     _client(), slug, body.role, at=at, by="human", ticket=ticket

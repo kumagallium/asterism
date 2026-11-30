@@ -83,6 +83,7 @@ async def sweep_ledger_items(
     for it in items:
         f = it.fact
         if f is None or f.kind != records.FACT_LEDGER_PAIR or len(f.parts) != 3:
+            out[it.id] = record_store.keep(f"not-a-ledger-pair:{it.verb}")
             continue
         source, pk, rel = f.parts
         if source not in ledgers:
@@ -91,8 +92,9 @@ async def sweep_ledger_items(
             except Exception:
                 ledgers[source] = None
         led = ledgers[source]
-        if led is None:
-            continue  # 台帳が読めない。書きかけのまま
+        if led is None:  # 台帳が読めない。書きかけのまま
+            out[it.id] = record_store.keep(f"ledger-unreadable:{source}")
+            continue
         e = (led.get("pairs") or {}).get(pk) or {}
         conf = e.get("confirmed") or None
         at = norm(it.at)
@@ -106,8 +108,29 @@ async def sweep_ledger_items(
         elif it.verb == records.VERB_RESTORE:
             ok = not rej
         else:
+            out[it.id] = record_store.keep(f"no-rule:{it.verb}")
             continue
         out[it.id] = record_store.SWEEP_SETTLE if ok else record_store.SWEEP_ABORT
+    return out
+
+
+async def sweep_withdraw_items(
+    root: Path, items: list[record_store.PendingItem]
+) -> dict[str, str]:
+    """取り込み元を外す（まとまりへの ``withdraw``）。まとまりの鍵＝取り込み元の名前。台帳に
+    未確認の組が残っていなければ（台帳が無い・確認済みと「違う」の記録だけが残る）閉じ、残って
+    いれば（外す操作は起きていない）消す。"""
+    out: dict[str, str] = {}
+    for it in items:
+        source = it.batch_key
+        try:
+            ledger = await asyncio.to_thread(pr.load_ledger, root, source)
+            _, removed = pr.strip_unconfirmed(ledger)
+        except Exception:
+            out[it.id] = record_store.keep(f"ledger-unreadable:{source}")
+            continue
+        done = not removed["relations"]
+        out[it.id] = record_store.SWEEP_SETTLE if done else record_store.SWEEP_ABORT
     return out
 
 
@@ -206,7 +229,17 @@ def register_knowledge_review_routes(
     async def _sweep(_client: Any, items: list[record_store.PendingItem]) -> dict[str, str]:
         """起動時の片づけの決まり（契約 §3.3「知識」）。台帳のその組の状態が、確かめの言葉の
         とおり（確かめた時刻も同じ）なら閉じ・違えば消す。台帳が読めなければ書きかけのまま。"""
-        return await sweep_ledger_items(root, items)
+        def of(kind: str) -> list[record_store.PendingItem]:
+            return [it for it in items if it.fact is not None and it.fact.kind == kind]
+
+        pairs = of(records.FACT_LEDGER_PAIR)
+        withdraws = [it for it in items if it.verb == records.VERB_WITHDRAW]
+        designs = of(records.FACT_DESIGN)
+        out = await sweep_ledger_items(root, pairs)
+        out.update(await sweep_withdraw_items(root, withdraws))
+        # 外した取り込み元の写しの版（取り下げ）は、ストアの旗の姿で決める
+        out.update(await record_store.store_state_sweep(_client, designs))
+        return out
 
     if not hasattr(app.state, "record_sweepers"):
         app.state.record_sweepers = {}

@@ -11,6 +11,8 @@
   （``remove``＝線を外す・``move``＝来歴を引き継ぎ先のまとまりへ移す・``remove-evidence``＝根拠だけ外す・``nothing``＝
   何も外さない）。そのどれかが起きていれば札ごと閉じ、どれも元のままなら消す。外す物が無い札は、
   手番が取り消し済みなら閉じ・違えば消す
+* **未確認の返事を戻す（引っ込める）**: 札は①で、その手番のまとまりへの ``withdraw`` を書く
+  （ストアには触らない）。手番が戻っていれば閉じ・違えば消す
 * 版（公開）・画面の無い取り消し（テーマを取り除く）は、ストアが確かめの言葉のとおりかで
   決める（:func:`record_store.store_state_sweep`）
 
@@ -92,8 +94,13 @@ async def sweep(client: Any, root: Any, items: list[record_store.PendingItem]) -
         groups[it.batch_key].append(it)
     lines = await _line_info(client, rest)
     for key, group in sorted(groups.items()):
+        withdrawing = [it for it in group if it.verb == records.VERB_WITHDRAW]
         reverting = [it for it in group if it.verb == records.VERB_UNCONFIRM]
-        confirming = [it for it in group if it.verb != records.VERB_UNCONFIRM]
+        confirming = [
+            it for it in group if it.verb not in (records.VERB_UNCONFIRM, records.VERB_WITHDRAW)
+        ]
+        if withdrawing:
+            out.update(await _sweep_withdraw(root, key, withdrawing))
         if confirming:
             out.update(await _sweep_confirm(root, key, confirming, lines))
         if reverting:
@@ -151,8 +158,8 @@ async def _sweep_confirm(
     if state is None:
         # 手番が無いまとまり（テーマを直に確定）: そのテーマが今あれば閉じ・無ければ消す
         exists = _theme_exists(root, key, group)
-        if exists is None:
-            return {}  # 話もテーマも読めない。書きかけのまま
+        if exists is None:  # 話もテーマも読めない。書きかけのまま
+            return {it.id: record_store.keep("chat-and-theme-unreadable") for it in group}
         return {it.id: _verdict(exists) for it in group}
     return {it.id: _verdict(state == "confirmed") for it in group}
 
@@ -176,5 +183,16 @@ async def _sweep_revert(
         return {it.id: _verdict(any(happened)) for it in group}
     state = await _turn_state(root, key)
     if state is None:
-        return {}
+        return {it.id: record_store.keep("chat-turn-unreadable") for it in group}
+    return {it.id: _verdict(state == "reverted") for it in group}
+
+
+async def _sweep_withdraw(
+    root: Any, key: str, group: list[record_store.PendingItem]
+) -> dict[str, str]:
+    """未確認の返事を戻す（まとまりへの ``withdraw``）。ストアには触らないので、手番が戻っていれば
+    閉じ・違えば消す。"""
+    state = await _turn_state(root, key)
+    if state is None:
+        return {it.id: record_store.keep("chat-turn-unreadable") for it in group}
     return {it.id: _verdict(state == "reverted") for it in group}
