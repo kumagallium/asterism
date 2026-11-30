@@ -1462,3 +1462,15 @@ async def list_operations(client: OxigraphClient) -> dict[str, Any]:
     from asterism import operation_store
 
     return await operation_store.listing(client)
+
+
+# ----------------------------------------------------------------------------
+# list_sources — 取り込み元の目録を構造のまま返す（起動コマンドは含まない）
+# ----------------------------------------------------------------------------
+
+
+async def list_sources(client: OxigraphClient) -> dict[str, Any]:
+    """取り込み元の目録 ``{"sources", "count"}``。ストアの写しを読む（空・読めなければ 0 件）。"""
+    from asterism import source_store
+
+    return await source_store.listing(client)

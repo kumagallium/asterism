@@ -6147,6 +6147,15 @@ def build_app(
                 logger.info("operation catalog: seeded the built-in entries into the store")
         except Exception:
             logger.warning("operation catalog seeding failed (continuing)", exc_info=True)
+        # 取り込み元の目録（設定の説明の部分・起動コマンドは含まない）をストアへ写す
+        # （S0・source-catalog.md）。単一ユーザーモードだけ。失敗しても止めない。
+        if cfg.single_user and cfg.appdata_root is not None:
+            from asterism_api import source_catalog
+
+            if await source_catalog.project(
+                client, cfg.appdata_root, at=datetime.now(UTC).isoformat()
+            ):
+                logger.info("source catalog: projected the settings into the store")
         # 人が足した関係をストアから読んで、重ねた目録に入れる（R3a）。失敗しても止めない
         # （足した関係 0 件として動く）。
         try:
@@ -6919,7 +6928,22 @@ def build_app(
             appdata.write_settings(root, payload)
         except appdata.SettingsTooLarge as exc:
             raise HTTPException(413, str(exc)) from exc
+        # 取り込み元の目録（ストアの写し）を今の設定に合わせる。失敗しても保存は成功のまま。
+        from asterism_api import source_catalog
+
+        await source_catalog.project(
+            getattr(request.app.state, "client", None), root, at=datetime.now(UTC).isoformat()
+        )
         return {"saved": True}
+
+    @app.get("/api/source-catalog", dependencies=_write_auth)
+    async def source_catalog_list() -> dict[str, object]:
+        """取り込み元の目録（設定の説明の部分だけ・起動コマンドは含まない）。設定から今の行を
+        作って返す。単一ユーザーモードだけ。"""
+        from asterism_api import source_catalog
+
+        rows = source_catalog.describe_root(_appdata_root_or_404())
+        return {"sources": rows, "count": len(rows)}
 
     @app.post("/api/inspect")
     async def inspect_csvs(

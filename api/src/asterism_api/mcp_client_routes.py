@@ -127,8 +127,9 @@ class McpServerRegistry:
     def servers(self) -> tuple[dict[str, McpServerConfig], dict[str, str]]:
         return parse_servers(self.settings())
 
-    def provider(self) -> SourceProvider:
-        return parse_source_provider(self.settings())
+    def provider(self, server: str | None = None) -> SourceProvider:
+        """道具の役。``server`` を渡すと、そのサーバの役（無ければ共通の 1 組）。"""
+        return parse_source_provider(self.settings(), server)
 
     def source_home(self) -> str | None:
         return parse_source_home(self.settings())
@@ -154,7 +155,7 @@ class McpServerRegistry:
 
     async def list_source_items(self, name: str, exts: list[str]) -> list[dict[str, Any]]:
         cfg = self.enabled_server_or_raise(name)
-        provider = self.provider()
+        provider = self.provider(name)
         if not provider.list:
             raise HTTPException(
                 409, "取り込み元の一覧の道具 (sourceProvider.list) が設定されていません"
@@ -166,7 +167,7 @@ class McpServerRegistry:
 
     async def get_source_file(self, name: str, file_id: str) -> SourceFile:
         cfg = self.enabled_server_or_raise(name)
-        provider = self.provider()
+        provider = self.provider(name)
         if not provider.get:
             raise HTTPException(
                 409, "取り込み元の取得の道具 (sourceProvider.get) が設定されていません"
@@ -330,7 +331,7 @@ def register_mcp_client_routes(
             args = {}
         if not isinstance(args, dict):
             raise HTTPException(400, "args は JSON オブジェクトです")
-        provider = reg.provider()
+        provider = reg.provider(name)
         allowed = {n for n in (provider.list, provider.get) if n}
         if tool not in allowed:
             raise HTTPException(

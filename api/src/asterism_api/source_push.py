@@ -82,7 +82,7 @@ async def push_originals_home(
     if mcp_registry is None or not mcp_registry.send_originals():
         return []
     server = mcp_registry.source_home()
-    add_tool = mcp_registry.provider().add
+    add_tool = mcp_registry.provider(server).add
     if not server or not add_tool:
         return []
     meta = registry.load_meta(registry_root, dataset_id) or {}

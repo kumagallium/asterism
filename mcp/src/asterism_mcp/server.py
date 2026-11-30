@@ -50,6 +50,7 @@ from asterism_mcp.tools import (
     dataset_descriptions,
     list_operations,
     list_relations,
+    list_sources,
     provenance_of,
     schema_summary,
     sparql_query,
@@ -326,6 +327,25 @@ def build_server(
     )
     async def _list_operations() -> dict[str, object]:
         return await list_operations(get_client())
+
+    @mcp.tool(
+        name="list_sources",
+        description=(
+            "Return the catalog of SOURCES — the outside MCP servers this app is "
+            "registered to read from (and its home, the one it sends originals "
+            "to) — as structured data. Each source has name, enabled, transport "
+            "(stdio | http, the kind only), is_home, reading (how it is read: "
+            "'copy' = copied into the graph and fixed by version), roles (role, "
+            "the tool that plays it over there, and the operation row in "
+            "list_operations), gives (the kinds it can be read as) and takes (the "
+            "kinds it accepts). Takes no arguments. It never includes a launch "
+            "command, arguments, environment, working directory or URL, and it "
+            "does not let you call a source. Returns {sources, count}; empty when "
+            "nothing is registered."
+        ),
+    )
+    async def _list_sources() -> dict[str, object]:
+        return await list_sources(get_client())
 
     @mcp.tool(
         name="list_metrics",

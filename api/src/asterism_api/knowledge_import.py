@@ -458,7 +458,7 @@ def register_knowledge_import_routes(
         _reject_if_content_length_exceeds(request, 64 * 1024)
         lang, relations = _options(_json_object(await request.body(), required=False))
         server = reg.enabled_server_or_raise(name)
-        tool = reg.provider().knowledge
+        tool = reg.provider(name).knowledge
         if not tool:
             raise HTTPException(
                 409, "知識の束を出す道具 (sourceProvider.knowledge) が設定されていません"

@@ -355,7 +355,7 @@ def register_knowledge_copy_routes(app: FastAPI, cfg: Settings) -> None:
         _reject_if_content_length_exceeds(request, 64 * 1024)
         lang = await _lang_of(request)
         server = reg.enabled_server_or_raise(name)
-        tool = reg.provider().knowledge
+        tool = reg.provider(name).knowledge
         if not tool:
             raise HTTPException(
                 409, "知識の束を出す道具 (sourceProvider.knowledge) が設定されていません"

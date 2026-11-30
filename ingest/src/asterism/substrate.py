@@ -154,6 +154,11 @@ RELATION_CATALOG_GRAPH: str = LIFECYCLE_GRAPH_BASE + "vocab/relations"
 # for a call). Same standing as :data:`RELATION_CATALOG_GRAPH`: not canonical, not in
 # :func:`readable_graph_iris`. It is read through ``operation_store`` only.
 OPERATION_CATALOG_GRAPH: str = LIFECYCLE_GRAPH_BASE + "vocab/operations"
+# The source-catalog graph (ADR source-catalog.md): one row per registered source (an
+# outside MCP server) — the DESCRIPTIVE part of the settings only (never the launch
+# command). A projection of ``appdata/settings.json`` written by the api in single-user
+# mode. Same standing as the two catalogs above.
+SOURCE_CATALOG_GRAPH: str = LIFECYCLE_GRAPH_BASE + "vocab/sources"
 CONTROL_GRAPH_IRI: str = LIFECYCLE_GRAPH_BASE + "control"
 # The forwarding ledger (ADR id-move-after-publish.md): when a re-design changes
 # HOW ids are made, this holds one ``<old> dcterms:isReplacedBy <new>`` per row,
