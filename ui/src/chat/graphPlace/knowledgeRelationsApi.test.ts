@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fetchLedger, KnowledgeApiError, normalizeRow, postAssign, REVIEW_MAX, reviewInChunks, type ImportSource } from './knowledgeRelationsApi'
+import { fetchLedger, KnowledgeApiError, normalizeRow, postAssign, REVIEW_MAX, reviewInChunks, shownOf, type ImportSource } from './knowledgeRelationsApi'
 
 const info: ImportSource = { source: 's1', title: '題', datasetId: null, copiedAt: null, running: false }
 const T = (id: string, name: string) => ({ id, name, kind: 'class', role: 'material' })
@@ -90,5 +90,38 @@ describe('書き込み', () => {
     })
     await expect(postAssign('s', 'k', 'makes', 'b')).rejects.toSatisfy((e) => e instanceof KnowledgeApiError && e.status === 422 && e.message === '自分自身には付けられません')
     expect(sent).toEqual({ key: 'k', rel: 'makes', subject: 'b' })
+  })
+})
+
+describe('画面に出していた関係（shown）', () => {
+  it('行の値から鍵ごとに作る。関係の無い行・無い鍵は入れない', () => {
+    const rows = [
+      normalizeRow('s1', { key: 'k1', state: 'relation', rel: 'makes', from: T('t-a', 'あ'), to: T('t-b', 'い') }, 'relation')!,
+      normalizeRow('s1', { key: 'k2', state: 'none', from: T('t-c', 'う'), to: T('t-d', 'え') }, 'none')!,
+    ]
+    expect(shownOf(rows, 's1', ['k1', 'k2', 'zz'])).toEqual({ k1: { rel: 'makes', from: 't-a', to: 't-b' } })
+    expect(shownOf(rows, 's2', ['k1'])).toEqual({})
+  })
+  it('確認の要求が shown を運び、断られた鍵（stale）を読む。shown が空なら欄を付けない', async () => {
+    const bodies: unknown[] = []
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)))
+      return json({ changed: [], skipped: [{ key: 'k1', reason: 'changed' }], stale: ['k1'] })
+    })
+    const shown = { k1: { rel: 'makes', from: 't-a', to: 't-b' } }
+    const r = await reviewInChunks('s1', 'confirm', ['k1'], shown)
+    expect(bodies[0]).toEqual({ action: 'confirm', keys: ['k1'], shown })
+    expect(r.stale).toEqual(['k1'])
+    await reviewInChunks('s1', 'confirm', ['k1'], {})
+    expect(bodies[1]).toEqual({ action: 'confirm', keys: ['k1'] })
+  })
+  it('関係を付ける要求は、画面で選んだ関係を shown として運ぶ', async () => {
+    let sent: unknown = null
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => {
+      sent = JSON.parse(String(init.body))
+      return json({ changed: ['k'], skipped: [], store: null })
+    })
+    await postAssign('s1', 'a|b', 'makes', 'a', 'ja', { rel: 'makes', from: 'a', to: 'b' })
+    expect(sent).toMatchObject({ key: 'a|b', rel: 'makes', subject: 'a', shown: { rel: 'makes', from: 'a', to: 'b' } })
   })
 })

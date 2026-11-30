@@ -119,6 +119,7 @@
     "arrow": "Arrowhead = direction of the relation"
   },
   "skipped": {
+    "changed": "The relation has changed. Please check it again.",
     "pair_has_relation": "These two terms already have a relation. Mark that one as wrong first.",
     "cycle": "This would form a loop, so it cannot be restored.",
     "other": "{{n}} could not be changed.",

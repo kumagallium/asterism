@@ -229,6 +229,7 @@ export function GraphPlaceSide({ api, lang, focus, onOpenImport, point, onCloseP
   /** review の `skipped`（変えられなかった分）を、行のそばの 1 行で知らせる。黙って捨てない。 */
   const skippedNote = (res: ReviewResult | void): string | null => {
     if (!res || res.skipped.length === 0) return null
+    if (res.stale && res.stale.length > 0) return t('skipped.changed') // 画面と台帳の関係が違った（読み直して確かめ直す）
     const r = res.skipped[0].reason
     if (r === 'pair_has_relation' || r === 'cycle' || r === 'unknown') return t(`skipped.${r}`)
     if (/^(already_|not_)/.test(r)) return t('skipped.stale')
