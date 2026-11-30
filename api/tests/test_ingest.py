@@ -1370,7 +1370,8 @@ def test_ingest_of_already_promoted_dataset_does_not_rewrite_meta(
         assert status == 202
         assert "done" in [n for n, _ in events], events
     assert meta_iri not in oxi.store_calls
-    assert all("DROP" in u for u in oxi.updates if meta_iri in u)
+    # 変わった印の更新（外側へ写すグラフの書き込みに伴う）は、DROP でなくてよい
+    assert all("DROP" in u for u in oxi.updates if meta_iri in u and "outer-marks" not in u)
 
 
 def test_ingest_racing_a_concurrent_promote_does_not_rewrite_meta(
@@ -1420,7 +1421,8 @@ def test_ingest_racing_a_concurrent_promote_does_not_rewrite_meta(
     # fresh re-read must see that and skip it, exactly as the already-
     # promoted-at-request-start case above does.
     assert meta_iri not in oxi.store_calls
-    assert all("DROP" in u for u in oxi.updates if meta_iri in u)
+    # 変わった印の更新（外側へ写すグラフの書き込みに伴う）は、DROP でなくてよい
+    assert all("DROP" in u for u in oxi.updates if meta_iri in u and "outer-marks" not in u)
 
 
 def test_promote_projects_meta_graph_and_reports_it_in_payload(tmp_path: Path) -> None:
@@ -1516,7 +1518,8 @@ def test_document_dataset_without_metadata_ttl_never_writes_meta_graph(tmp_path:
         assert status == 202, events
         assert "done" in [n for n, _ in events], events
     assert meta_iri not in oxi.store_calls
-    assert all("DROP" in u for u in oxi.updates if meta_iri in u)
+    # 変わった印の更新（外側へ写すグラフの書き込みに伴う）は、DROP でなくてよい
+    assert all("DROP" in u for u in oxi.updates if meta_iri in u and "outer-marks" not in u)
 
     oxi2 = _ProjectOxi()
     app2 = build_app(_settings(tmp_path), oxigraph_client=oxi2.client, start_watcher=False)
