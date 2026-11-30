@@ -302,6 +302,31 @@ def register_chat(
             out[it.id] = record_store.SWEEP_SETTLE if ok else record_store.SWEEP_ABORT
         return out
 
+    async def _chat_reader(t0: str) -> tuple[list[dict[str, Any]], int]:
+        """検査 X3 の入力: T0 より後に 1 行ずつ ✓ した控え（手番の ``confirmed``）。"""
+        cut = records.normalize_time(t0)
+        asked: list[dict[str, Any]] = []
+        unreadable = 0
+        try:
+            summaries = await asyncio.to_thread(chat_sessions.list_sessions, root)
+        except Exception:
+            return [], 1
+        for sm in summaries:
+            try:
+                sess = chat_sessions.load_session(root, str(sm["id"]))
+            except Exception:
+                sess = None
+            if sess is None:
+                unreadable += 1
+                continue
+            for t in sess.get("turns") or []:
+                for c in t.get("confirmed") or []:
+                    at_ = c.get("at") if isinstance(c, dict) else None
+                    if at_ and records.normalize_time(at_) > cut:
+                        asked.append({"batch": str(t.get("batch") or ""), "at": at_})
+        return asked, unreadable
+
+    app.state.record_chat_reader = _chat_reader
     if not hasattr(app.state, "record_sweepers"):
         app.state.record_sweepers = {}
     app.state.record_sweepers[records.ENTRY_CHAT] = _sweep

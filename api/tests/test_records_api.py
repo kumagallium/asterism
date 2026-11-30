@@ -373,7 +373,7 @@ def test_check_reports_a_difference_made_without_a_ticket(tmp_path: Path) -> Non
         assert report["ok"] is None
         # X3 は知識（台帳）の分だけ・R1・R3 は実装済み。全体の合否は話の分が入るまで言わない
         assert report["mismatches"]["X3"]["implemented"] is True
-        assert report["mismatches"]["X3"]["covers"] == ["knowledge"]
+        assert report["mismatches"]["X3"]["covers"][0] == "knowledge"
         assert report["reports"]["R1"]["implemented"] is True
         assert report["reports"]["R3"]["implemented"] is True
 

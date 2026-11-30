@@ -1550,7 +1550,17 @@ async def _r1(
     }
 
 
-async def check(client: Any, *, ledger_reader: LedgerReader | None = None) -> dict[str, Any]:
+#: X3 の話の側の入力を読む口。``(T0 より後の 1 行の ✓ の一覧, 読めない話の数)``。
+#: 各要素は ``{batch: 手番のまとまりの鍵, at: ✓ の時刻}``（手番の ``confirmed`` の控え）。
+ChatReader = Callable[[str], Awaitable[tuple[list[dict[str, Any]], int]]]
+
+
+async def check(
+    client: Any,
+    *,
+    ledger_reader: LedgerReader | None = None,
+    chat_reader: ChatReader | None = None,
+) -> dict[str, Any]:
     """検査（読むだけ）。X1・X2・X3（``ledger_reader`` があるとき）・R1・R2・R3。"""
     x1: dict[str, Any] = {}
     total_diff = 0
@@ -1601,6 +1611,25 @@ async def check(client: Any, *, ledger_reader: LedgerReader | None = None) -> di
                 {"fact": _with_display(index.get(m["fact"].id)) or m["fact"].key, "at": m["at"]}
                 for m in missing[:3]
             ],
+        }
+    if chat_reader is not None and t0 is not None:
+        asked, unreadable_chats = await chat_reader(t0)
+        have = {
+            (r["batch"]["key"], r["when"])
+            for r in await list_confirmations(client, limit=1_000_000)
+            if r.get("batch") and r["verb"] == rec.VERB_CONFIRM
+        }
+        missing_chat = [
+            a for a in asked if (a["batch"], rec.normalize_time(a["at"])) not in have
+        ]
+        base = x3 if x3["implemented"] else {"count": 0, "implemented": True, "covers": []}
+        x3 = {
+            **base,
+            "count": int(base["count"] or 0) + len(missing_chat),
+            "covers": [*base.get("covers", []), "chat-one-row"],
+            "checked_chat_rows": len(asked),
+            "unreadable_chats": unreadable_chats,
+            "chat_examples": missing_chat[:3],
         }
     r1 = await _r1(client, folded, placements, resolutions, index)
     r3_facts = sorted(folded.retracted & folded.placed)

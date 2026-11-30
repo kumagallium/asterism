@@ -120,7 +120,11 @@ def register_records(
                 from asterism_api.knowledge_review import make_ledger_reader
 
                 reader = make_ledger_reader(cfg.registry_root)
-            out = await record_store.check(_client(request), ledger_reader=reader)
+            out = await record_store.check(
+                _client(request),
+                ledger_reader=reader,
+                chat_reader=getattr(request.app.state, "record_chat_reader", None),
+            )
         except HTTPException:
             raise
         except Exception as exc:

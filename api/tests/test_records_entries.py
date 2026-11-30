@@ -523,7 +523,7 @@ def test_x3_catches_a_ledger_confirmation_that_has_no_record(tmp_path: Path) -> 
         pr.save_ledger(_env.root, led, at="2999-01-01T00:00:00+00:00")
         rep = _check(client)
         x3 = rep["mismatches"]["X3"]
-        assert x3["count"] == 1 and x3["covers"] == ["knowledge"] and x3["unreadable_ledgers"] == 0
+        assert x3["count"] == 1 and x3["covers"][0] == "knowledge" and x3["unreadable_ledgers"] == 0
         assert rep["ok_so_far"] is False
         # 確認の口を通せば、X3 は 0 に戻る
         assert _review(client, "unconfirm", [row["key"]]).status_code == 200
@@ -756,3 +756,26 @@ def test_server_and_ui_sentence_limit_are_both_six() -> None:
     )
     m = re.search(r"export const SENTENCE_LIMIT = (\d+)", ui)
     assert m and int(m.group(1)) == chat_turns.SENTENCE_LIMIT == 6
+
+
+def test_x3_covers_one_row_confirms_and_catches_a_missing_record(tmp_path: Path) -> None:
+    import asyncio
+
+    client, sid, turn, only = _one_row_confirm(tmp_path)
+    with client:
+        r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only})
+        assert r.status_code == 200
+        x3 = _check(client)["mismatches"]["X3"]
+        assert "chat-one-row" in x3["covers"] and x3["checked_chat_rows"] >= 1
+        assert x3["count"] == 0
+        # わざと壊す: 1 行の ✓ の確かめを消すと、X3 が数える
+        from asterism import records as rc
+
+        c = client.app.state.client
+        asyncio.run(
+            c.sparql_update(
+                f"DELETE WHERE {{ GRAPH <{rc.RECORDS_GRAPH}> {{ ?c a <{rc.rec('Confirmation')}> ; "
+                f"<{rc.rec('verb')}> ?v ; ?p ?o }} }}"
+            )
+        )
+        assert _check(client)["mismatches"]["X3"]["count"] >= 1
