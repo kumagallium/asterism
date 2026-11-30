@@ -44,6 +44,15 @@ export interface ImportQuestion {
   count: number
 }
 
+/** 前回の写しとの差（api の ``pair_relations.growth``・14f）。最初の取り込みは null。 */
+export interface ImportGrowth {
+  claims: { new: number; gone: number }
+  terms: { new: number; gone: number; paired: number; attached: number; attached_ratio: number | null }
+  pairs: { new: number; changed: number; retry: number; same: number; confirmed: number; confirmed_changed: number; gone: number }
+  /** 聞く組を全部、失敗なしで読み終えた回か。欠けていれば false（読み終えたと言わない）。 */
+  complete: boolean
+}
+
 /** ジョブの result（結果の 1 枚）。 */
 export interface ImportResult {
   source: string
@@ -63,6 +72,8 @@ export interface ImportResult {
   }
   questions: ImportQuestion[]
   questions_total: number
+  /** 前回との差。最初の取り込み・差が数えられない走り・形が違うときは null。 */
+  growth: ImportGrowth | null
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -100,6 +111,32 @@ export function normalizeSources(body: unknown): ImportSource[] {
   return out
 }
 
+/** 前回との差の形を検査して整える（数は ``num()`` で読む）。3 つの欄のどれかが辞書でなければ null。 */
+export function normalizeGrowth(v: unknown): ImportGrowth | null {
+  if (!isObj(v) || !isObj(v.claims) || !isObj(v.terms) || !isObj(v.pairs)) return null
+  const { claims: c, terms: t, pairs: p } = v
+  return {
+    claims: { new: num(c.new), gone: num(c.gone) },
+    terms: {
+      new: num(t.new),
+      gone: num(t.gone),
+      paired: num(t.paired),
+      attached: num(t.attached),
+      attached_ratio: typeof t.attached_ratio === 'number' && Number.isFinite(t.attached_ratio) ? t.attached_ratio : null,
+    },
+    pairs: {
+      new: num(p.new),
+      changed: num(p.changed),
+      retry: num(p.retry),
+      same: num(p.same),
+      confirmed: num(p.confirmed),
+      confirmed_changed: num(p.confirmed_changed),
+      gone: num(p.gone),
+    },
+    complete: v.complete === true,
+  }
+}
+
 /** ジョブの result の形を検査して整える。壊れていれば null。 */
 export function normalizeResult(v: unknown): ImportResult | null {
   if (!isObj(v) || typeof v.source !== 'string' || !isObj(v.copied) || !isObj(v.relations)) return null
@@ -127,6 +164,7 @@ export function normalizeResult(v: unknown): ImportResult | null {
         : [],
     ),
     questions_total: num(v.questions_total),
+    growth: normalizeGrowth(v.growth),
   }
 }
 

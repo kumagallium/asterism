@@ -61,6 +61,20 @@
     "close": "Close",
     "label": "Import result"
   },
+  "growth": {
+    "title": "Added since last time",
+    "claims": "{{n}} new findings",
+    "claimsGone": "{{n}} new findings, {{gone}} findings gone",
+    "terms": "Of {{new}} new terms, {{attached}} ({{pct}}%) are linked by a relation to a term that was already there",
+    "noTerms": "No new terms",
+    "pairs": "{{n}} pairs to read again ({{new}} new, {{changed}} with changed content). The {{same}} unchanged pairs are not read again",
+    "pairsRetry": "{{n}} pairs to read again ({{new}} new, {{changed}} with changed content, {{retry}} that failed last time). The {{same}} unchanged pairs are not read again",
+    "confirmed": "The {{n}} confirmed pairs are not read again and stay as they are",
+    "confirmedChanged": "The {{n}} confirmed pairs are not read again and stay as they are ({{changed}} of them have changed content)",
+    "termsPending": "{{new}} new terms (their relations are not read yet)",
+    "pairsPending": "{{n}} pairs need reading again ({{new}} new, {{changed}} with changed content). They were not finished this time",
+    "pairsPendingRetry": "{{n}} pairs need reading again ({{new}} new, {{changed}} with changed content, {{retry}} that failed last time). They were not finished this time"
+  },
   "sources": {
     "title": "Imported",
     "source": "Source",

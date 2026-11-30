@@ -275,6 +275,33 @@ step0 は ingest を import しない（項目は api が辞書で渡す）。�
 
 穴: 種類の無い「言えない」組・全部の「言えない」組の判定し直しはしない。ジョブの結果は取り込み元ごと（`sources`）と合計（`total`）。
 
+## 育つ（14f）
+
+写し直しで「変わった組だけ読み直す・確認済みは上書きしない」は 14c の指紋と `plan_run` で成り立っている（変えない）。
+14f が足すのは、その結果を数えて見せることと、前回との差。純関数は `pair_relations`（AI もストアも触らない）。
+
+- `plan_reasons(ledger, tasks)`: 組の鍵 → 理由。`new`（台帳に件が無い・件に `state` が無い）／`confirmed`（`confirmed` があり
+  指紋が同じか件の指紋が `None`）／`confirmed_changed`（`confirmed` があり指紋が違う）／`changed`（指紋が違う）／
+  `retry`（`failed`）／`same`。**`new`・`changed`・`retry` の鍵は `plan_run`（`force` なし）の聞く組と必ず一致する**（テストで縛る）。
+- `snapshot(copy)`: `{"terms": [語 id…], "claims": [知見 id…]}`（昇順・重複なし）。
+- `growth(before, copy, tasks, reasons, ledger_after, ledger_before=None, complete=True)`: `before` が `None`・形違いなら `None`。
+  `claims.new／gone`・`terms.new／gone`・`terms.paired`（新しい語のうち、前からある語と同じ知見に出た語）・
+  `terms.attached`（新しい語のうち、見せる関係で前からある語とつながった語）・`terms.attached_ratio`（`attached / new`・4 桁・
+  `new` が 0 なら `None`＝「新しい語のうち、既存の語に乗った割合」）・`pairs.*`（理由ごとの数。`gone` は走る前の台帳の件
+  〔`orphan` でなく `state` あり。`plan_run` が残す取り込み元の行から確認した件は除く〕のうち `tasks` に鍵が無い数）。語の id で比べるので、表記ゆれで既存の語に束ねられた語は「新しい語」に入らない。
+- `complete`（`growth` の欄）: この回で読み終えたか。`run_relations` が 1 つの真偽にまとめる。`force` でない・取り消し／
+  打ち切り／例外でない・計画した組を全部聞いた（`done == len(todo_all)`）・失敗が 0（`failed` も `kept_stale` も 0）。
+  画面は、偽のとき新しい用語の割合を言わず、組の行は「この回では読み終えていません」にする（AI 未設定・`relations: false`・
+  取り消し・打ち切り・`limit`・失敗あり）。
+- 台帳の欄 `seen`（`snapshot` の形）: **最後に、聞く組を全部読み終えたときの写しの控え**。`load_ledger` は形が違えば欄ごと外し、
+  `strip_unconfirmed` は消す。`run_relations` は、`complete` が真の走りの最後の保存の前にだけ更新する
+  （読み終えていない回は進めない。次に読み終えた回が、前に読み終えた時点との差を言えるように）。
+- 差の相手 `before` は台帳の `seen`、無ければ `baseline`。`run_import` は `copy_knowledge` の前に、今の写しがあり `copy_is_current`
+  なら読んで `snapshot` を `baseline` に渡す（14f より前の台帳でも最初の写し直しに差が出る。`seen` があればそちらが勝つ）。
+- 結果の 1 枚の最上位に `growth`（最初の取り込み・`force`・差が数えられないときは `null`）。画面は「前回から増えた分」の節を出す。保存はしない（ジョブの返りだけ）。
+
+14f で作らないもの: 指紋・`plan_run` の変更・確認済みを読み直す導線（`confirmed_changed` は数で知らせるだけ）・`growth` の保存と一覧への表示。
+
 ## 本物のデータで確かめたこと（2026-11-18）
 
 手元の実データ（知見 1,515・語 390）で、製品のプロンプトと検査をそのまま通した。AI の役は 2 通り
@@ -335,9 +362,15 @@ step0 は ingest を import しない（項目は api が辞書で渡す）。�
   台帳には残るので、入れ直せば出る（14e-1）。
 - 取り込み元の行から確認した件の語が写しから消えたとき、`summary` には数えられるが一覧（読む口）には出ない（14e-1）。
 - 取り込み元の行から確認した件は、取り込み元がその関係を消しても台帳に残る（14e-1）。
+- 読み終えていない回（`complete` が偽）は、`growth` を出しても `seen` を進めず、画面は割合を言わない。差は次に読み終えるまで同じ起点から数える（14f）。
+- 「新しい用語」の分母は、知見に 1 度も出ない語と、名前が変わって id が変わった語も含む。割合は低めに出うる（14f）。
+- `seen` は知見の id を全部持つので、知見が万の桁になると台帳が数百 KB 増える（14f）。
+- `_baseline` の `find_copy_dataset` はイベントループ上で registry を走査する（既存の `_current_copy` と同じ作り・14f）。
+- 14f より前の台帳で `seen` が無く、かつ写しが取り下げ済み・版の食い違いで `baseline` も取れない最初の写し直しは `growth` が `null`（14f）。
 
 ## 更新 log
 
+- 2026-11-30: 育つ（PR 14f・上の節）。
 - 2026-11-18: 起案・決定（PR 14c）。
 - 2026-11-18: 確認・「違う」・人が付ける口を追記（PR 14e-1・§6）。
 - 2026-11-18: 確認済みを正本に置く（PR 14e-1b・§7）。

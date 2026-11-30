@@ -12,7 +12,7 @@ import '../../i18n'
 import { prepareGraphium, type ConnectDeps } from './graphiumConnect'
 import { GraphiumCard, ImportNotice, ImportProgress, ImportResultCard, ImportSources, SHOW_RESULT_QUESTIONS, type SourcesProps } from './ImportViews'
 import { result } from './testData'
-import type { ImportSource } from './knowledgeImportApi'
+import type { ImportGrowth, ImportSource } from './knowledgeImportApi'
 
 type El = ReactElement<Record<string, unknown>>
 const isEl = (n: unknown): n is El => !!n && typeof n === 'object' && 'props' in (n as object)
@@ -335,5 +335,77 @@ describe('つなぐ手順（prepareGraphium）', () => {
     expect(await prepareGraphium(form, '/u', b.deps)).toEqual({ code: 'http', detail: 'graphium は無効です' })
     expect(b.mem.sourceProvider).toEqual({ list: 'a', get: 'b', add: 'c' }) // 足した knowledge も戻る
     expect((b.mem.mcpServers as { graphium: { enabled: boolean } }).graphium.enabled).toBe(false)
+  })
+})
+
+describe('前回から増えた分（14f）', () => {
+  const props = (r = result()) => ({ showQuestions: false, result: r, name: '実験ノート', lang: 'ja' as const, onAsk: noop, onGraph: noop, onClose: noop, onOpenSettings: noop })
+  const grown = (over: Partial<ImportGrowth> = {}): ImportGrowth => ({
+    claims: { new: 10, gone: 0 },
+    terms: { new: 4, gone: 0, paired: 3, attached: 2, attached_ratio: 0.5 },
+    pairs: { new: 9, changed: 3, retry: 0, same: 257, confirmed: 0, confirmed_changed: 0, gone: 0 },
+    complete: true,
+    ...over,
+  })
+  const html = (g: ImportGrowth | null) => renderToStaticMarkup(<ImportResultCard {...props(result({ growth: g }))} />)
+  it('growth が無い（最初の取り込み）なら節を出さず、今の見た目のまま', () => {
+    const h = html(null)
+    expect(h).not.toContain('import-growth')
+    expect(h).toContain('import-added')
+  })
+  it('growth があれば「足しました」の行の後に節を出す・確認済みが無ければその行は出さない', () => {
+    const h = html(grown())
+    expect(h).toContain('data-testid="import-growth"')
+    expect(h.indexOf('import-added')).toBeLessThan(h.indexOf('import-growth'))
+    expect(h).toContain('growth.title')
+    expect(h).toContain('growth.claims')
+    expect(h).not.toContain('growth.claimsGone')
+    expect(h).toContain('growth.terms')
+    expect(h).toContain('growth.pairs')
+    expect(h).not.toContain('growth.pairsRetry')
+    expect(h).not.toContain('import-growth-confirmed')
+  })
+  it('なくなった知見・前に失敗した組があるときは、その言い方の文にする', () => {
+    const h = html(grown({ claims: { new: 1, gone: 2 }, pairs: { ...grown().pairs, retry: 2 } }))
+    expect(h).toContain('growth.claimsGone')
+    expect(h).toContain('growth.pairsRetry')
+  })
+  it('新しい用語が 0 なら「ありません」の文・割合の文は出さない', () => {
+    const h = html(grown({ terms: { new: 0, gone: 0, paired: 0, attached: 0, attached_ratio: null } }))
+    expect(h).toContain('growth.noTerms')
+    expect(h).not.toContain('growth.terms"')
+    expect(h.match(/growth\.terms/g)).toBeNull()
+  })
+  it('確認済みの組があれば「そのまま残しています」の行・知見が変わった分があれば言い足す', () => {
+    const base = grown().pairs
+    const a = html(grown({ pairs: { ...base, confirmed: 5 } }))
+    expect(a).toContain('data-testid="import-growth-confirmed"')
+    expect(a).toContain('growth.confirmed')
+    expect(a).not.toContain('growth.confirmedChanged')
+    const b = html(grown({ pairs: { ...base, confirmed: 4, confirmed_changed: 1 } }))
+    expect(b).toContain('growth.confirmedChanged')
+    // 変わった分だけでも（confirmed が 0 でも）行は出る
+    expect(html(grown({ pairs: { ...base, confirmed_changed: 1 } }))).toContain('import-growth-confirmed')
+  })
+  it('読み終えた回（complete が真）は割合の文と「読み直す組」の文', () => {
+    const h = html(grown())
+    expect(h).toContain('growth.terms')
+    expect(h).not.toContain('growth.termsPending')
+    expect(h).not.toContain('growth.pairsPending')
+  })
+  it('読み終えていない回（complete が偽）は割合を出さず「読み終えていません」の文にする', () => {
+    const h = html(grown({ complete: false }))
+    expect(h).toContain('growth.termsPending')
+    expect(h).not.toContain('growth.terms"')
+    expect(h.match(/growth\.terms[^P-]/g)).toBeNull()
+    expect(h).toContain('growth.pairsPending')
+    expect(h).not.toContain('growth.pairsRetry')
+    expect(h).toContain('growth.claims') // 知見の行は今のまま
+    // 前に失敗した組があれば、その言い方の文
+    expect(html(grown({ complete: false, pairs: { ...grown().pairs, retry: 1 } }))).toContain('growth.pairsPendingRetry')
+    // 新しい用語が 0 なら、読み終えていなくても「ありません」
+    const none = html(grown({ complete: false, terms: { new: 0, gone: 0, paired: 0, attached: 0, attached_ratio: null } }))
+    expect(none).toContain('growth.noTerms')
+    expect(none).not.toContain('growth.termsPending')
   })
 })

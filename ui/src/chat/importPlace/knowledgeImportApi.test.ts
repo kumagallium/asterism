@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ImportApiError, listImports, normalizeResult, normalizeSources, removeImport, startBundleImport, startMcpImport } from './knowledgeImportApi'
+import { ImportApiError, listImports, normalizeGrowth, normalizeResult, normalizeSources, removeImport, startBundleImport, startMcpImport } from './knowledgeImportApi'
 
 const mockFetch = (res: Partial<Response> & { json?: () => Promise<unknown> }) => {
   const f = vi.fn(async () => ({ ok: true, status: 200, ...res }) as Response)
@@ -28,6 +28,29 @@ describe('形の検査', () => {
     expect(r?.questions).toHaveLength(1)
     expect(r?.relations.skipped).toBe('ai_unset')
     expect(r?.questions_total).toBe(9)
+    expect(r?.growth).toBeNull() // growth が無ければ null（最初の取り込み）
+  })
+  it('growth: 形が合えば数を読み、壊れていれば null（結果の 1 枚は壊さない）', () => {
+    const ok = {
+      claims: { new: 10, gone: 1 },
+      terms: { new: 4, gone: 0, paired: 3, attached: 2, attached_ratio: 0.5 },
+      pairs: { new: 9, changed: 3, retry: 0, same: 257, confirmed: 5, confirmed_changed: 1, gone: 0 },
+      complete: true,
+    }
+    expect(normalizeGrowth(ok)).toEqual(ok)
+    // complete が欠けている・真偽でないなら false（読み終えたと言わない）
+    const noFlag: Record<string, unknown> = { ...ok }
+    delete noFlag.complete
+    expect(normalizeGrowth(noFlag)?.complete).toBe(false)
+    expect(normalizeGrowth({ ...ok, complete: 'yes' })?.complete).toBe(false)
+    // 数でない値は 0・割合は数でなければ null
+    const odd = normalizeGrowth({ ...ok, claims: { new: 'x' }, terms: { new: 2, attached_ratio: 'a' } })
+    expect(odd?.claims).toEqual({ new: 0, gone: 0 })
+    expect(odd?.terms).toMatchObject({ new: 2, attached: 0, attached_ratio: null })
+    for (const bad of [null, 'x', 3, [], {}, { claims: {}, terms: {} }, { ...ok, pairs: [] }]) expect(normalizeGrowth(bad)).toBeNull()
+    const base = { source: 'a', copied: { claims: 1 }, relations: {} }
+    expect(normalizeResult({ ...base, growth: ok })?.growth).toEqual(ok)
+    expect(normalizeResult({ ...base, growth: { claims: 1 } })?.growth).toBeNull()
   })
 })
 
