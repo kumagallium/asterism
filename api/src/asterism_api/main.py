@@ -6448,6 +6448,19 @@ def build_app(
         lifespan=lifespan,
     )
 
+    @app.exception_handler(OuterWithdrawError)
+    async def _outer_withdraw_failed(request: Request, exc: Exception) -> JSONResponse:
+        """外側のストアから外せなかった（C20）。操作は失敗にする（内側は変えない）。"""
+        return JSONResponse(
+            {
+                "detail": {
+                    "code": "outer_store.withdraw_failed",
+                    "message": str(exc),
+                }
+            },
+            status_code=503,
+        )
+
     @app.exception_handler(record_ticket_mod.TicketClosed)
     async def _ticket_closed(request: Request, exc: Exception) -> JSONResponse:
         """合言葉の合う記録の札が、もう閉じている。閉じた札には乗れない（新しい札も開かない）。"""
@@ -12006,6 +12019,8 @@ def build_app(
         # 版 graph が消える前に引く。外せなくても削除は止めない。
         try:
             await crosswalk_runtime.drop_evidence_in_graphs(client, sorted(to_drop), ticket=ticket)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず、削除も失敗にする（内側はまだ変えていない）
         except Exception:
             logger.warning("delete dataset: could not drop paper evidence", exc_info=True)
         for g in sorted(to_drop):

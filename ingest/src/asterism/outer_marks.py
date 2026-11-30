@@ -163,6 +163,14 @@ def attach_mirror(client: Any, mirror: Any | None) -> bool:
     return True
 
 
+async def require_outer(client: Any) -> None:
+    """外す向きを含む操作（テーマを取り除く・話や相談の取り消し・知識の取り外し）の最初に呼ぶ。
+    外側が設定されていて届かなければ ``OuterWithdrawError``（何も変える前に失敗にする）。"""
+    mirror = mirror_of(client)
+    if mirror is not None:
+        await mirror.ensure_reachable()
+
+
 async def after_write(client: Any, graphs: Iterable[str] = (), *, hub: bool = False) -> None:
     """足す向きの書き込みのあと、外側を合わせる。失敗しても書き込みは成功のまま
     （遅れとして残り、次の合わせ・起動時・手の同期が追いつく）。"""

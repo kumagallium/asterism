@@ -1093,6 +1093,17 @@ class OuterMirror:
                 f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}: {exc}"
             ) from exc
 
+    async def ensure_reachable(self) -> None:
+        """外す向きを含む操作の最初に呼ぶ。外側に届かなければ、何も変える前に失敗にする。"""
+        try:
+            ok = await self.outer.ping()
+        except Exception:
+            ok = False
+        if not ok:
+            raise OuterWithdrawError(
+                "外側のストアに届きません（外す向きの操作は行いません）。外側が戻ってから、もう一度押してください"
+            )
+
     async def apply_removal(self, update: str) -> None:
         """内側で行う削除と同じ更新を、外側で先に行う（線を外す・用語を消す・目録から消す）。"""
         try:

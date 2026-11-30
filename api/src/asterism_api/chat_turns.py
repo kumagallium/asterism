@@ -36,6 +36,7 @@ from asterism import (
     chat_sessions,
     crosswalk_runtime,
     graph_diff,
+    outer_marks,
     query_tools,
     record_store,
     relation_catalog,
@@ -44,6 +45,7 @@ from asterism import (
 )
 from asterism import record_ticket as rt
 from asterism import records as rec
+from asterism.outer_mirror import OuterWithdrawError
 from asterism.record_ticket import RecordTicket
 from asterism.shared_vocab import SharedTerm, normalize_label
 from asterism_step0.graph_propose import (
@@ -3102,6 +3104,8 @@ async def revert_confirmed(
     turn = _find(session, turn_id)
     if turn.get("attachment") or turn.get("attach_run"):
         raise TurnRefused(409, _DATA_NO_REVERT[lg])
+    # 外す向き: 外側に届かなければ、何も変える前に失敗にする
+    await outer_marks.require_outer(client)
     commit = turn.get("commit")
     if turn.get("state") != "confirmed" or not isinstance(commit, dict):
         raise TurnRefused(
@@ -3169,6 +3173,8 @@ async def revert_confirmed(
                             client, ln["source"], ln["target"], ln["relation"], stale,
                             ticket=ticket,
                         )
+                except OuterWithdrawError:
+                    raise  # 外側から外せなかった: 握らず、取り消しも失敗にする
                 except Exception:
                     logger.warning("chat revert: keeping a supported line failed", exc_info=True)
                     undone["failed"].append(
@@ -3184,6 +3190,8 @@ async def revert_confirmed(
                 await crosswalk_runtime.remove_alignment(
                     client, ln["source"], ln["target"], ln["relation"], ticket=ticket
                 )
+            except OuterWithdrawError:
+                raise
             except Exception:
                 logger.warning("chat revert: remove_alignment failed", exc_info=True)
                 undone["failed"].append(
@@ -3219,6 +3227,8 @@ async def revert_confirmed(
             continue
         try:
             await crosswalk_runtime.remove_evidence(client, src, dst, rel, fresh, ticket=ticket)
+        except OuterWithdrawError:
+            raise
         except Exception:
             logger.warning("chat revert: remove_evidence failed", exc_info=True)
             undone["failed"].append(
@@ -3304,6 +3314,8 @@ async def revert_confirmed(
             gone_slugs.add(slug)
         except shared_vocab.TermHasLines:
             undone["kept"].append({"slug": slug, "reason": msg["linked"]})
+        except OuterWithdrawError:
+            raise
         except Exception:
             logger.warning("chat revert: remove_term failed", exc_info=True)
             undone["failed"].append(

@@ -39,9 +39,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from asterism import outer_marks, relation_catalog
 from asterism import record_ticket as _rt
 from asterism import records as _records
-from asterism import relation_catalog
 from asterism import shared_vocab as sv
 from asterism.crosswalk_runtime import (
     ALIGNMENT_GRAPH,
@@ -57,6 +57,7 @@ from asterism.crosswalk_runtime import (
     remove_alignment,
     remove_evidence,
 )
+from asterism.outer_mirror import OuterWithdrawError
 from asterism.query_tools import remove_registry_query_tools_by_name
 from asterism.shared_vocab import CQSpec, SharedTerm, normalize_label
 
@@ -2334,6 +2335,8 @@ async def remove_theme_cascade(
 
     ``ticket`` (必須) — 記録の札。"""
     ticket = _rt.require_ticket(ticket, "remove_theme_cascade")
+    # 外す向き: 外側に届かなければ、何も変える前に失敗にする（外が答え続けないため）
+    await outer_marks.require_outer(client)
     data = ensure_migrated(root)
     theme = next((t for t in data["themes"] if t["id"] == theme_id), None)
     if theme is None:
@@ -2365,6 +2368,8 @@ async def remove_theme_cascade(
                 client, str(rec["from"]), str(rec["to"]), str(rec["relation"]), ticket=ticket
             )
             removed_rel.append(rec)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず、操作も失敗にする
         except Exception:
             logger.warning("themes: removing a line of a theme failed", exc_info=True)
             kept_rel.append(rec)

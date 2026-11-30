@@ -39,6 +39,7 @@ from asterism import (
     crosswalk_runtime,
     evidence,
     ledger_answer,
+    outer_marks,
     record_store,
     records,
     shared_vocab,
@@ -46,6 +47,7 @@ from asterism import (
     themes,
 )
 from asterism import record_ticket as rt
+from asterism.outer_mirror import OuterWithdrawError
 from asterism.record_ticket import RecordTicket
 from asterism.subjects import valid_dataset_id
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
@@ -1362,6 +1364,8 @@ def register_chat(
         if target.get("attachment") or target.get("attach_run"):
             raise HTTPException(409, chat_turns._DATA_NO_REVERT["en" if lang == "en" else "ja"])
         if suggestions:
+            # 外す向き: 外側に届かなければ、何も変える前に失敗にする
+            await outer_marks.require_outer(_client())
             failed: list[dict[str, str]] = []
             why = chat_turns._REVERT_FAILED["en" if lang == "en" else "ja"]
             # この手番のまとまりの提案に確かめがある行は、取り消す（外すつもりの控え＝remove）。
@@ -1396,6 +1400,8 @@ def register_chat(
                     await crosswalk_runtime.remove_alignment(
                         _client(), item["subject"], item["term"], item["relation"], ticket=ticket
                     )
+                except OuterWithdrawError:
+                    raise  # 外側から外せなかった: 握らず、取り消しも失敗にする
                 except Exception:
                     logger.warning("chat revert: suggestion line not removed", exc_info=True)
                     failed.append(

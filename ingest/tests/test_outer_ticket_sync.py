@@ -187,3 +187,54 @@ async def test_forty_concurrent_writers_do_not_lose_the_lag(st: Stores) -> None:
 async def test_mark_functions_do_not_write_to_the_outer_store(st: Stores) -> None:
     await outer_marks.mark_writing(st.outer, ["https://x/y"])
     assert outer_marks.MARKS_GRAPH not in await graph_names(st.outer)
+
+
+async def test_require_outer_passes_when_up_and_fails_when_down(st: Stores) -> None:
+    await outer_marks.require_outer(st.inner_client)  # 届く: 何も起きない
+
+    async def dead() -> bool:
+        return False
+
+    real = st.outer.ping
+    st.outer.ping = dead  # type: ignore[method-assign]
+    with pytest.raises(OuterWithdrawError):
+        await outer_marks.require_outer(st.inner_client)
+    st.outer.ping = real  # type: ignore[method-assign]
+
+    # 外側が未設定の形: 今までどおり通す
+    class _Bare: ...
+
+    await outer_marks.require_outer(_Bare())
+
+
+async def test_remove_alignment_goes_outer_first_and_fails_with_inner_untouched(st: Stores) -> None:
+    from asterism import crosswalk_runtime as cr
+    from asterism import relation_catalog
+
+    rel = sorted(relation_catalog.align_relations())[0]
+    src, tgt = cr.canonical_ends(rel, f"{EX}term/zzz-a", f"{EX}term/zzz-b")
+    rel_iri = relation_catalog.align_relations()[rel]
+    align = substrate.ALIGNMENT_GRAPH
+    triple = f"<{src}> <{rel_iri}> <{tgt}>"
+    await put(st.inner_client, align, f"{triple} .")
+    await substrate.mark_graph_promoted(
+        st.inner_client, align, ticket=__import__("outer_world").ticket()
+    )
+    await st.mirror.sync(deep=True)
+    assert await triples_of(st.outer, align) == 1
+
+    async def down(_: str) -> None:
+        raise ConnectionError("outer down")
+
+    real = st.outer.sparql_update
+    st.outer.sparql_update = down  # type: ignore[method-assign]
+    with pytest.raises(OuterWithdrawError):
+        async with _machine(st) as t:
+            await cr.remove_alignment(st.inner_client, src, tgt, rel, ticket=t)
+    st.outer.sparql_update = real  # type: ignore[method-assign]
+    assert await triples_of(st.inner_client, align) == 1  # 内側は変わっていない
+    async with _machine(st) as t:
+        await cr.remove_alignment(st.inner_client, src, tgt, rel, ticket=t)
+    assert await triples_of(st.inner_client, align) == 0
+    assert await triples_of(st.outer, align) == 0
+    await _clean(st)
