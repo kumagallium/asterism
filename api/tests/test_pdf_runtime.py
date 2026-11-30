@@ -1099,6 +1099,7 @@ def _run_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, extra: list[st
         return None
 
     monkeypatch.setattr(local, "run_startup_sample", _noop)
+    monkeypatch.setattr(local, "verify_stores", _noop)  # つながらない URL のまま通す
     monkeypatch.setenv("CSV2RDF_OXIGRAPH_URL", "http://127.0.0.1:9")
     monkeypatch.delenv("ASTERISM_API_TOKEN", raising=False)
     saved = dict(os.environ)

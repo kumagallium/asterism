@@ -45,7 +45,7 @@ echo "==> checking Oxigraph at $OXIGRAPH_URL"
 if ! curl -fsS --max-time 5 -X POST "$OXIGRAPH_URL/query" \
   -H 'Content-Type: application/sparql-query' --data 'ASK{?s ?p ?o}' >/dev/null; then
   echo "error: Oxigraph not reachable at $OXIGRAPH_URL." >&2
-  echo "  start it with: docker compose -f compose.yaml up -d oxigraph" >&2
+  echo "  start it with: docker compose -f compose.yaml up -d oxigraph-inner" >&2
   exit 1
 fi
 

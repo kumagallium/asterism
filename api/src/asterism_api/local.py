@@ -57,6 +57,7 @@ from asterism import subjects as subjects_mod
 from asterism import substrate
 from asterism.dataset_summary import DEMO_DATASET_ID
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+from asterism.store_role import verify_stores
 from fastapi import APIRouter, Request
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
@@ -165,7 +166,12 @@ def ensure_write_token(home: Path) -> str:
 
 
 def local_env(
-    home: Path, oxigraph_url: str, token: str, *, mcp_url: str | None = None
+    home: Path,
+    oxigraph_url: str,
+    token: str,
+    *,
+    mcp_url: str | None = None,
+    outer_url: str | None = None,
 ) -> dict[str, str]:
     """Env defaults for a local run, applied with ``setdefault`` (user wins).
 
@@ -182,7 +188,11 @@ def local_env(
         "CSV2RDF_ERROR_ROOT": str(sources / "errors"),
         "CSV2RDF_JOBS_LOG": str(sources / "jobs.jsonl"),
         "CSV2RDF_REGISTRY_ROOT": str(sources / "registry"),
+        # 内側のストア（今までのストア）。今までの名前も同じ先を指す。
         "CSV2RDF_OXIGRAPH_URL": oxigraph_url,
+        "ASTERISM_INNER_STORE_URL": oxigraph_url,
+        # 外側のストア（公開済みの写し）。起きていないときは入れない（外側なし）。
+        **({"ASTERISM_OUTER_STORE_URL": outer_url} if outer_url else {}),
         "ASTERISM_API_TOKEN": token,
         "ASTERISM_EXPOSE_RAW_SPARQL": "1",
         "ASTERISM_ALLOW_PRIVATE_LLM_BASE": "1",
@@ -463,6 +473,32 @@ def wait_oxigraph_ready(
             pass
         time.sleep(0.2)
     return False
+
+
+def spawn_outer_store(
+    binary: str, home: Path
+) -> tuple[str | None, subprocess.Popen[bytes] | None]:
+    """外側のストア（2 つ目の Oxigraph）を起こす。起きなければ警告して ``(None, None)``。
+
+    置き場は ``<データの家>/oxigraph_outer``・loopback の別の空きポート。内側（今の
+    ``oxigraph_store``）には触れない。外側が起きなくても、外側なしで続ける（今の動きを変えない）。
+    """
+    try:
+        port = _free_port()
+        url = f"http://127.0.0.1:{port}"
+        log = home / "logs" / "oxigraph_outer.log"
+        child = spawn_oxigraph(binary, home / "oxigraph_outer", log, port)
+    except OSError as exc:
+        logger.warning("outer store: could not start (%s) — continuing without it", exc)
+        return None, None
+    if not wait_oxigraph_ready(url, child):
+        _terminate(child)
+        logger.warning("outer store did not become ready — continuing without it (see %s)", log)
+        return None, None
+    logger.info(
+        "outer store: %s (pid %d, store %s)", url, child.pid, home / "oxigraph_outer"
+    )
+    return url, child
 
 
 def _terminate(process: subprocess.Popen[bytes]) -> None:
@@ -1352,8 +1388,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--oxigraph-url",
         default=None,
-        help="use a running Oxigraph instead of spawning one "
-        "(also honored: env CSV2RDF_OXIGRAPH_URL)",
+        help="use a running Oxigraph (the inner store) instead of spawning one "
+        "(also honored: env ASTERISM_INNER_STORE_URL, then CSV2RDF_OXIGRAPH_URL)",
+    )
+    parser.add_argument(
+        "--outer-store-url",
+        default=None,
+        help="the outer store (a running Oxigraph) to use with --oxigraph-url "
+        "(also honored: env ASTERISM_OUTER_STORE_URL). Without it, no outer store "
+        "when the inner store is an external one",
     )
     parser.add_argument(
         "--ui-dist", default=None, help="path to the built SPA (default: repo ui/dist)"
@@ -1397,8 +1440,17 @@ def main(argv: list[str] | None = None) -> int:
 
     token = (os.environ.get("ASTERISM_API_TOKEN") or "").strip() or ensure_write_token(home)
 
-    oxigraph_url = args.oxigraph_url or os.environ.get("CSV2RDF_OXIGRAPH_URL")
+    oxigraph_url = (
+        args.oxigraph_url
+        or (os.environ.get("ASTERISM_INNER_STORE_URL") or "").strip()
+        or os.environ.get("CSV2RDF_OXIGRAPH_URL")
+    )
+    # 外側: 外のストアを指す分岐（--oxigraph-url）では子を起こさず、渡された URL があればそれ。
+    outer_url: str | None = (
+        args.outer_store_url or (os.environ.get("ASTERISM_OUTER_STORE_URL") or "").strip() or None
+    )
     child: subprocess.Popen[bytes] | None = None
+    outer_child: subprocess.Popen[bytes] | None = None
     if not oxigraph_url:
         binary = find_oxigraph_binary()
         if binary is None:
@@ -1418,9 +1470,14 @@ def main(argv: list[str] | None = None) -> int:
             child.pid,
             home / "oxigraph_store",
         )
+        # 2 つ目の子（外側）。URL が明示されていなければ起こす。起きなければ外側なしで続ける。
+        if not outer_url:
+            outer_url, outer_child = spawn_outer_store(binary, home)
 
     mcp_url = None if args.no_mcp else f"http://127.0.0.1:{args.port}{MCP_PATH}"
-    for key, value in local_env(home, oxigraph_url, token, mcp_url=mcp_url).items():
+    for key, value in local_env(
+        home, oxigraph_url, token, mcp_url=mcp_url, outer_url=outer_url
+    ).items():
         os.environ.setdefault(key, value)
 
     ui_dist = find_ui_dist(args.ui_dist)
@@ -1468,6 +1525,14 @@ def main(argv: list[str] | None = None) -> int:
         from asterism_api.main import Settings
 
         settings = Settings()
+
+        # つないだ先の印（内側／外側）を確かめる。種まきが最初の書き込みなので、その前に。
+        # 取り違えていたら何も書かずに止める（子はこの finally で止まる）。
+        try:
+            asyncio.run(verify_stores(oxigraph_url, outer_url))
+        except Exception as exc:
+            logger.error("store role check failed — nothing was written: %s", exc)
+            return 2
 
         # PDF を読み取る部品（Docling サイドカー。ADR desktop-pdf-runtime.md）。
         # 入っていれば、サイドカーの起動待ちは別スレッドで行う＝起動を止めない
@@ -1539,6 +1604,8 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if demo_child is not None:
             _terminate(demo_child)
+        if outer_child is not None:
+            _terminate(outer_child)
         if child is not None:
             _terminate(child)
         # Oxigraph の穏やかな停止を待たせないよう、部品の停止は最後(shutdown は 2 秒ほどで返る)。

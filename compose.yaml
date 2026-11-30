@@ -19,9 +19,14 @@
 
 services:
 
-  oxigraph:
+  # 2 つのストア（docs/architecture/proposal-confirmation-model.md §3）。
+  #   oxigraph-inner = 今までのストア（./data/oxigraph_store をそのまま載せる・データを動かさない）
+  #   oxigraph       = 外側のストア（新しい ./data/oxigraph_outer・公開済みの写しだけを置く）
+  # 今までのサービス名 `oxigraph`（ポート 7878）は外側へ譲った: 古い版の部品や外に登録済みの
+  # 設定が今までの名前を指し続けても、そこにあるのは外側（作り終えるまでは空）で内側ではない。
+  oxigraph-inner:
     image: ghcr.io/oxigraph/oxigraph:latest
-    container_name: asterism_oxigraph
+    container_name: asterism_oxigraph_inner
     command: >
       serve
       --location /data
@@ -30,14 +35,29 @@ services:
       # Loopback-only. Oxigraph has NO authentication and serves a WRITABLE
       # /update endpoint — publishing it on all interfaces lets anyone on the
       # network read the whole graph or DROP it, bypassing every typed-tool gate.
-      # Sibling services reach it in-network via http://oxigraph:7878, so this
+      # Sibling services reach it in-network via http://oxigraph-inner:7878, so this
       # host mapping exists only for local debugging.
-      - "127.0.0.1:7878:7878"   # SPARQL endpoint (read + write) — localhost only
+      - "127.0.0.1:7878:7878"   # 内側のストア (read + write) — localhost only（今までの 7878）
     volumes:
       - ./data/oxigraph_store:/data
     # NOTE: Oxigraph image は scratch-like で wget/curl/sh が無いため、TCP/HTTP
     # ベースの内部 healthcheck は書けない。代わりに togomcp 側で起動時に SPARQL
     # endpoint が応答するまで待つ ENTRYPOINT を持たせる (infra/togomcp/Dockerfile)。
+    restart: unless-stopped
+
+  oxigraph:
+    image: ghcr.io/oxigraph/oxigraph:latest
+    container_name: asterism_oxigraph
+    command: >
+      serve
+      --location /data
+      --bind 0.0.0.0:7878
+    ports:
+      # Loopback-only（上と同じ理由）。外側のストアは、upload-api の「写す役」だけが書く
+      # 前提（読むだけの戸口は外側が作られる段で付く）。
+      - "127.0.0.1:7879:7878"   # 外側のストア (read + write) — localhost only
+    volumes:
+      - ./data/oxigraph_outer:/data
     restart: unless-stopped
 
   togomcp:
@@ -55,9 +75,12 @@ services:
       #   docker compose build --build-arg TOGOMCP_REF=<sha> togomcp
     container_name: asterism_togomcp
     depends_on:
-      - oxigraph
+      - oxigraph-inner
     environment:
       TOGOMCP_DIR: /data/togomcp
+      # 外側のストアが作られる段で外す: 今の動きを変えないため、起動時に待つ先を内側へ明示する
+      # （外側はまだ空）。togomcp が実際に問う先は data/togomcp/resources/endpoints.csv の行。
+      OXIGRAPH_HOST: oxigraph-inner
     volumes:
       - ./data/togomcp:/data/togomcp:ro
     ports:
@@ -76,9 +99,14 @@ services:
       dockerfile: infra/upload-api/Dockerfile
     container_name: asterism_upload_api
     depends_on:
+      - oxigraph-inner
       - oxigraph
     environment:
-      CSV2RDF_OXIGRAPH_URL: http://oxigraph:7878
+      # 内側（今までのストア）と外側（公開済みの写し）。内側の印を確かめ、無ければ付ける。
+      # CSV2RDF_OXIGRAPH_URL は今までの名前（ASTERISM_INNER_STORE_URL が先に読まれる）。
+      ASTERISM_INNER_STORE_URL: http://oxigraph-inner:7878
+      ASTERISM_OUTER_STORE_URL: http://oxigraph:7878
+      CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       CSV2RDF_DROP_ROOT: /data/sources/csv
       CSV2RDF_RDF_ROOT: /data/sources/rdf/starrydata
       CSV2RDF_ERROR_ROOT: /data/sources/errors/starrydata
@@ -91,6 +119,9 @@ services:
       # every togomcp tool only after `docker compose restart togomcp`
       # (verified live 2026-08-12).
       ASTERISM_TOGOMCP_DIR: /data/togomcp
+      # togomcp の endpoints.csv に書く問い先。外側のストアが作られる段で外す: 今の動きを変えない
+      # ため、今までのストア（内側）を指す。
+      ASTERISM_TOGOMCP_ENDPOINT_URL: http://oxigraph-inner:7878/query
     volumes:
       - ./data/sources:/data/sources
       # Writable here; the togomcp container mounts the same dir read-only.
@@ -108,15 +139,17 @@ services:
   asterism:
     # Phase 2 #3: self-built FastMCP server. Provides starrydata-specific
     # tools (currently just template_curve_fetch) that complement togomcp's
-    # generic run_sparql. Connects to Oxigraph directly over mcp-net.
+    # generic run_sparql. Connects to the store directly (inner store until the outer store is built).
     build:
       context: .
       dockerfile: infra/asterism/Dockerfile
     container_name: asterism_self_mcp
     depends_on:
-      - oxigraph
+      - oxigraph-inner
     environment:
-      CSV2RDF_OXIGRAPH_URL: http://oxigraph:7878
+      # 外側のストアが作られる段で外す: 外側の部品は外側だけを読む。それまでは、今の動きを
+      # 変えないため、今までのストア（内側）を明示する（外側はまだ空）。
+      CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       # The typed surface IS the registry: a workbench-onboarded dataset declares
       # its tools at registry/<id>/query_tools.yaml, and find_datasets reads the
       # same tree to say which datasets exist. Without this the MCP front serves

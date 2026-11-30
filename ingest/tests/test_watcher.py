@@ -331,3 +331,52 @@ async def test_watch_tree_resolves_symlinked_root(tmp_path: Path) -> None:
         link, on_ready, settle_s=0.0, events_source=_events_once([(Change.added, str(f))])
     )
     assert seen == [f]
+
+
+# ---------------------------------------------------------------------------
+# CLI: 最初に内側の印を確かめる・環境変数が先
+
+
+def test_cli_checks_the_inner_role_before_watching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from asterism import store_role, watcher
+
+    urls: list[str] = []
+    watched: list[str] = []
+
+    async def verify(url: str, outer_url: str | None = None) -> None:
+        urls.append(url)
+
+    async def fake_watch(cfg: object, client: object, **kw: object) -> None:
+        watched.append(client.config.base_url)  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(store_role, "verify_stores", verify)
+    monkeypatch.setattr(watcher, "watch", fake_watch)
+    monkeypatch.setenv("ASTERISM_INNER_STORE_URL", "http://inner.test:7878")
+    argv = ["--drop-root", str(tmp_path / "d"), "--oxigraph-url", "http://old.test:1"]
+    assert watcher._main(argv) == 0
+    assert urls == ["http://old.test:1"]  # 引数が先
+    assert watched == ["http://old.test:1"]
+    assert watcher._main(["--drop-root", str(tmp_path / "d")]) == 0
+    assert urls[-1] == "http://inner.test:7878"  # 引数が無ければ環境変数
+    monkeypatch.delenv("ASTERISM_INNER_STORE_URL")
+    assert watcher._main(["--drop-root", str(tmp_path / "d")]) == 0
+    assert urls[-1] == "http://localhost:7878"  # どちらも無ければ既定
+
+
+def test_cli_stops_without_watching_when_the_role_is_wrong(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from asterism import store_role, watcher
+
+    async def refuse(url: str, outer_url: str | None = None) -> None:
+        raise store_role.StoreRoleError("外側の印がある")
+
+    async def never(cfg: object, client: object, **kw: object) -> None:
+        raise AssertionError("watch must not start")
+
+    monkeypatch.setattr(store_role, "verify_stores", refuse)
+    monkeypatch.setattr(watcher, "watch", never)
+    monkeypatch.delenv("ASTERISM_INNER_STORE_URL", raising=False)
+    assert watcher._main(["--drop-root", str(tmp_path / "d")]) == 2

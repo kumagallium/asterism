@@ -46,6 +46,9 @@ from asterism_api.local import (
     legacy_data_home,
     local_env,
     main,
+    spawn_outer_store,
+    spawn_oxigraph,
+    wait_oxigraph_ready,
 )
 from asterism_api.main import Settings
 
@@ -863,3 +866,250 @@ def test_local_env_carries_the_mcp_endpoint(tmp_path: Path) -> None:
     assert local_env(home, "http://x", "tok", mcp_url=url)["ASTERISM_MCP_URL"] == url
     # --no-mcp: absent, not empty — Settings must see "no endpoint here".
     assert "ASTERISM_MCP_URL" not in local_env(home, "http://x", "tok")
+
+
+# ---------------------------------------------------------------------------
+# 2 つのストア（内側・外側）: 子が 2 つ起きる・2 つとも止まる・今のフォルダが内側になる
+
+_STORE_ROLE_ASK = (
+    "ASK { GRAPH <https://kumagallium.github.io/asterism/graph/store-role> "
+    '{ ?s <https://kumagallium.github.io/asterism/vocab#storeRole> "%s" } }'
+)
+_has_oxigraph = pytest.mark.skipif(
+    find_oxigraph_binary() is None, reason="no oxigraph binary (ASTERISM_OXIGRAPH_BIN / PATH)"
+)
+
+
+def test_local_env_carries_both_store_urls(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    env = local_env(home, "http://127.0.0.1:1", "tok", outer_url="http://127.0.0.1:2")
+    assert env["ASTERISM_INNER_STORE_URL"] == "http://127.0.0.1:1"
+    assert env["CSV2RDF_OXIGRAPH_URL"] == "http://127.0.0.1:1"  # 今までの名前も内側
+    assert env["ASTERISM_OUTER_STORE_URL"] == "http://127.0.0.1:2"
+    # 外側が起きていないときは、入れない（外側なし）
+    assert "ASTERISM_OUTER_STORE_URL" not in local_env(home, "http://127.0.0.1:1", "tok")
+
+
+def test_outer_store_that_cannot_start_is_a_warning_not_a_failure(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # すぐ終わるコマンドを「oxigraph」として渡す＝2 つ目が起きない
+    caplog.set_level(logging.WARNING)
+    url, child = spawn_outer_store("/usr/bin/false", tmp_path / "home")
+    assert (url, child) == (None, None)
+    assert any("outer store" in r.message for r in caplog.records)
+
+
+def _query_ask(url: str, query: str) -> bool:
+    r = httpx.post(
+        url + "/query",
+        content=query,
+        headers={
+            "Content-Type": "application/sparql-query",
+            "Accept": "application/sparql-results+json",
+        },
+        timeout=5.0,
+    )
+    r.raise_for_status()
+    return bool(r.json()["boolean"])
+
+
+def _ps_children_commands(parent_pid: int) -> dict[int, str]:
+    out = subprocess.run(
+        ["ps", "-eo", "pid=,ppid=,command="], capture_output=True, text=True, check=True
+    ).stdout
+    found: dict[int, str] = {}
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[1].isdigit() and int(parts[1]) == parent_pid:
+            found[int(parts[0])] = parts[2]
+    return found
+
+
+def _run_local(home: Path, port: int) -> subprocess.Popen[bytes]:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("CSV2RDF_OXIGRAPH_URL", "ASTERISM_INNER_STORE_URL", "ASTERISM_OUTER_STORE_URL")
+    }
+    return subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "asterism_api.local",
+            "--port",
+            str(port),
+            "--data-dir",
+            str(home),
+            "--no-browser",
+            "--no-ask",
+            "--no-mcp",
+            "--log-level",
+            "warning",
+        ],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+
+
+def _stop_local(proc: subprocess.Popen[bytes]) -> None:
+    if proc.poll() is None:
+        proc.send_signal(signal.SIGTERM)
+        try:
+            proc.wait(timeout=15.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5.0)
+    if proc.stdout:
+        proc.stdout.close()
+
+
+@_has_oxigraph
+@pytest.mark.skipif(not _HAS_PS, reason="no `ps` on this platform")
+def test_local_runs_two_oxigraph_children_and_stops_both(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    port = _free_port()
+    proc = _run_local(home, port)
+    try:
+        if not _wait_for_health(f"http://127.0.0.1:{port}/health", proc, timeout_s=40.0):
+            output = proc.stdout.read().decode("utf-8", "replace") if proc.stdout else ""
+            pytest.fail(f"asterism-local did not become ready:\n{output}")
+        body = httpx.get(f"http://127.0.0.1:{port}/health", timeout=3.0).json()
+        assert body["oxigraph"] is True
+        assert body["outer_store"] == "ok"  # 2 つ目が起きて、アプリがつないでいる
+        kids = _ps_children_commands(proc.pid)
+        inner = [pid for pid, cmd in kids.items() if "oxigraph_store" in cmd]
+        outer = [pid for pid, cmd in kids.items() if "oxigraph_outer" in cmd]
+        assert len(inner) == 1 and len(outer) == 1, kids
+        proc.send_signal(signal.SIGTERM)
+        proc.wait(timeout=15.0)
+        deadline = time.monotonic() + 5.0
+        alive = {inner[0], outer[0]}
+        while alive and time.monotonic() < deadline:
+            alive = {
+                pid
+                for pid in alive
+                if subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode == 0
+            }
+            time.sleep(0.2)
+        assert not alive, f"children left after SIGTERM: {alive}"
+    finally:
+        _stop_local(proc)
+
+
+@_has_oxigraph
+@pytest.mark.skipif(not _HAS_PS, reason="no `ps` on this platform")
+def test_existing_data_home_keeps_its_data_and_becomes_the_inner_store(tmp_path: Path) -> None:
+    """データのある家（oxigraph_store にデータがあり印が無い）を上げる。"""
+    home = tmp_path / "home"
+    binary = find_oxigraph_binary()
+    assert binary is not None
+    # 今までの家を作る: 印の無いストアに、名前つきグラフと既定グラフのデータ
+    seed_port = _free_port()
+    seed_url = f"http://127.0.0.1:{seed_port}"
+    seed = spawn_oxigraph(binary, home / "oxigraph_store", tmp_path / "seed.log", seed_port)
+    try:
+        assert wait_oxigraph_ready(seed_url, seed)
+        for update in (
+            'INSERT DATA { GRAPH <https://ex/old> { <https://ex#s> <https://ex#p> "kept" } }',
+            'INSERT DATA { <https://ex#d> <https://ex#p> "kept-default" }',
+        ):
+            httpx.post(
+                seed_url + "/update",
+                content=update,
+                headers={"Content-Type": "application/sparql-update"},
+                timeout=5.0,
+            ).raise_for_status()
+    finally:
+        seed.terminate()
+        seed.wait(timeout=10)
+    store = home / "oxigraph_store"
+    assert not _query_ask_after(binary, store, tmp_path, _STORE_ROLE_ASK % "inner")
+
+    port = _free_port()
+    proc = _run_local(home, port)
+    try:
+        if not _wait_for_health(f"http://127.0.0.1:{port}/health", proc, timeout_s=40.0):
+            output = proc.stdout.read().decode("utf-8", "replace") if proc.stdout else ""
+            pytest.fail(f"asterism-local did not become ready:\n{output}")
+    finally:
+        _stop_local(proc)
+
+    # 今のフォルダが内側になり、データは残り、外側は別のフォルダで外側の印を持つ
+    assert _query_ask_after(binary, home / "oxigraph_store", tmp_path, _STORE_ROLE_ASK % "inner")
+    assert _query_ask_after(
+        binary,
+        home / "oxigraph_store",
+        tmp_path,
+        'ASK { GRAPH <https://ex/old> { <https://ex#s> <https://ex#p> "kept" } }',
+    )
+    assert _query_ask_after(
+        # 既定グラフの三つ組は、起動の移し替え（今までの動き）で canonical/legacy へ移る。
+        # 消えてはいない
+        binary,
+        home / "oxigraph_store",
+        tmp_path,
+        'ASK { GRAPH ?g { <https://ex#d> <https://ex#p> "kept-default" } }',
+    )
+    assert _query_ask_after(binary, home / "oxigraph_outer", tmp_path, _STORE_ROLE_ASK % "outer")
+    assert not _query_ask_after(
+        binary,
+        home / "oxigraph_outer",
+        tmp_path,
+        'ASK { GRAPH ?g { ?s <https://ex#p> "kept" } }',
+    )
+
+
+def _query_ask_after(binary: str, store: Path, tmp_path: Path, query: str) -> bool:
+    """止めたストアのフォルダをもう一度起こして問う（取り違えた子が残らないように）。"""
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    child = spawn_oxigraph(binary, store, tmp_path / "ask.log", port)
+    try:
+        assert wait_oxigraph_ready(url, child)
+        return _query_ask(url, query)
+    finally:
+        child.terminate()
+        child.wait(timeout=10)
+
+
+@_has_oxigraph
+def test_main_stops_before_seeding_when_the_inner_url_points_at_an_outer_store(
+    tmp_path: Path,
+) -> None:
+    """外側の印のあるストアを内側として渡すと、種まきの前（何も書かずに）止まる。"""
+    import asyncio
+    from unittest import mock
+
+    from asterism.store_role import ROLE_OUTER, ensure_seal
+
+    binary = find_oxigraph_binary()
+    assert binary is not None
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    child = spawn_oxigraph(binary, tmp_path / "wrong", tmp_path / "wrong.log", port)
+    try:
+        assert wait_oxigraph_ready(url, child)
+        probe = OxigraphClient(OxigraphConfig(base_url=url))
+
+        async def _seal_as_outer() -> None:
+            try:
+                await ensure_seal(probe, ROLE_OUTER, write=True, label="t")
+            finally:
+                await probe.aclose()
+
+        asyncio.run(_seal_as_outer())
+        with mock.patch.dict(os.environ):
+            for k in (
+                "CSV2RDF_OXIGRAPH_URL",
+                "ASTERISM_INNER_STORE_URL",
+                "ASTERISM_OUTER_STORE_URL",
+            ):
+                os.environ.pop(k, None)
+            rc = main(["--data-dir", str(tmp_path / "home"), "--oxigraph-url", url, "--no-browser"])
+        assert rc == 2
+        assert not (tmp_path / "home" / "sources" / "registry").exists()  # 種まきは走っていない
+    finally:
+        child.terminate()
+        child.wait(timeout=10)

@@ -88,6 +88,9 @@ from asterism.query_tools import (
 )
 from asterism.rml_summary import summarize_rml
 from asterism.starrydata import IngestConfig
+from asterism.store_copy import OuterStoreWriter
+from asterism.store_inner import InnerStore
+from asterism.store_role import verify_stores
 from asterism.watcher import (
     DEFAULT_GRAPH_PREFIX,
     DEFAULT_SETTLE_S,
@@ -3052,7 +3055,22 @@ class Settings:
         # Where materialized schema bundles are persisted so the Gallery can
         # list what has been built (authoring→catalog half of the lifecycle).
         self.registry_root = Path(e.get("CSV2RDF_REGISTRY_ROOT", "/data/sources/registry"))
-        self.oxigraph_url = e.get("CSV2RDF_OXIGRAPH_URL", "http://oxigraph:7878")
+        # 2 つのストア（ADR proposal-confirmation-model.md §3）。内側＝今までのストア。
+        # ASTERISM_INNER_STORE_URL を先に読み、無ければ今までの CSV2RDF_OXIGRAPH_URL を
+        # 内側として読む（デスクトップと、自分の compose を持つ人のため）。どちらも無いときの
+        # 既定は内側の名前。
+        self.inner_store_url = (
+            (e.get("ASTERISM_INNER_STORE_URL") or "").strip()
+            or (e.get("CSV2RDF_OXIGRAPH_URL") or "").strip()
+            or "http://oxigraph-inner:7878"
+        )
+        # 今のコードは oxigraph_url（＝内側）を読む。ルートは付け替えない。
+        self.oxigraph_url = self.inner_store_url
+        # 外側のストア（公開済みの写し）。無ければ None＝外側なし。
+        self.outer_store_url = (e.get("ASTERISM_OUTER_STORE_URL") or "").strip() or None
+        # 起動時の印の検査で、ストアがまだ起きていないときに待つ秒数（compose ではアプリ本体が
+        # ストアより先に立ち上がりうる）。印が合わないことは待たずに失敗する。
+        self.store_wait_s = float(e.get("ASTERISM_STORE_WAIT_S", "20"))
         # Docling PDF→structure sidecar (ADR pdf-docling-conversion.md). The ONE place
         # the document layer runs ML, isolated out of this image. Unset → PDF ingest
         # fails with a clear 4xx (like absent pandoc); Word/JATS/CSV/JSON are unaffected.
@@ -6081,7 +6099,19 @@ def build_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         watcher_cfg.ensure_dirs()
+        # つないだ先の印（内側／外側）は、URL からクライアントを作ったときだけ確かめる。
+        # 差し込まれたクライアント（テスト）は内側として包むだけ。本番の起動は必ず URL から作る。
+        # 失敗は握りつぶさず、起動を失敗にする（取り違えたまま動かさない）。
+        if oxigraph_client is None:
+            await verify_stores(
+                cfg.oxigraph_url, cfg.outer_store_url, wait_s=cfg.store_wait_s
+            )
         client = oxigraph_client or OxigraphClient(OxigraphConfig(base_url=cfg.oxigraph_url))
+        outer_writer: OuterStoreWriter | None = None
+        if cfg.outer_store_url:
+            outer_writer = OuterStoreWriter.wrap(
+                OxigraphClient(OxigraphConfig(base_url=cfg.outer_store_url))
+            )
         # #20 FROM-merge: Ask reads a cross-dataset FROM-merge over the canonical
         # graphs, which excludes the raw default graph. Relocate any pre-existing
         # default-graph data (legacy / seed loaded before this change) into
@@ -6196,6 +6226,8 @@ def build_app(
                 name="asterism-append-watcher",
             )
         app.state.client = client
+        app.state.inner = InnerStore.wrap(client)
+        app.state.outer_writer = outer_writer
         app.state.watcher_cfg = watcher_cfg
         app.state.watcher_task = task
         app.state.sweeper_task = sweeper
@@ -6214,6 +6246,8 @@ def build_app(
                         await asyncio.wait_for(bg, timeout=2.0)
                     except (TimeoutError, asyncio.CancelledError):
                         bg.cancel()
+            if outer_writer is not None:
+                await outer_writer.aclose()
             if oxigraph_client is None:
                 await client.aclose()
 
@@ -6261,8 +6295,15 @@ def build_app(
     async def health() -> JSONResponse:
         client: OxigraphClient = app.state.client
         ok = await client.ping()
+        # 外側のストアは別の鍵で足す（unset／ok／down）。状態コードには効かせない
+        # （"oxigraph" の鍵と 200／503 は内側の生き死にだけで決める。
+        # デスクトップの殻と CI が見る）。
+        outer_writer: OuterStoreWriter | None = getattr(app.state, "outer_writer", None)
+        outer = "unset"
+        if outer_writer is not None:
+            outer = "ok" if await outer_writer.ping() else "down"
         return JSONResponse(
-            {"status": "ok" if ok else "degraded", "oxigraph": ok},
+            {"status": "ok" if ok else "degraded", "oxigraph": ok, "outer_store": outer},
             status_code=200 if ok else 503,
         )
 

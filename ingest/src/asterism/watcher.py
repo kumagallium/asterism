@@ -477,7 +477,11 @@ def _main(argv: list[str] | None = None) -> int:
         "--error-root", type=Path, default=Path("data/sources/errors/starrydata")
     )
     p.add_argument("--jobs-log", type=Path, default=Path("data/sources/jobs.jsonl"))
-    p.add_argument("--oxigraph-url", default="http://localhost:7878")
+    p.add_argument(
+        "--oxigraph-url",
+        default=None,
+        help="inner store URL (default: env ASTERISM_INNER_STORE_URL, then http://localhost:7878)",
+    )
     p.add_argument("--graph-prefix", default=DEFAULT_GRAPH_PREFIX)
     p.add_argument(
         "--named-graphs",
@@ -506,14 +510,32 @@ def _main(argv: list[str] | None = None) -> int:
         ),
     )
 
+    import os
+
+    import httpx
+
     from asterism.oxigraph_client import OxigraphConfig
+    from asterism.store_role import StoreRoleError, verify_stores
 
-    async def runner() -> None:
-        async with OxigraphClient(OxigraphConfig(base_url=args.oxigraph_url)) as client:
+    # 内側のストアの URL。優先順は 引数 > 環境変数 ASTERISM_INNER_STORE_URL > 既定。
+    inner_url = (
+        args.oxigraph_url
+        or (os.environ.get("ASTERISM_INNER_STORE_URL") or "").strip()
+        or "http://localhost:7878"
+    )
+
+    async def runner() -> int:
+        # 最初に内側の印を確かめる（取り違えたストアへは、何も書かずに止まる）。
+        try:
+            await verify_stores(inner_url)
+        except (StoreRoleError, httpx.HTTPError) as exc:
+            logger.error("store role check failed — nothing was written: %s", exc)
+            return 2
+        async with OxigraphClient(OxigraphConfig(base_url=inner_url)) as client:
             await watch(cfg, client)
+        return 0
 
-    asyncio.run(runner())
-    return 0
+    return asyncio.run(runner())
 
 
 if __name__ == "__main__":

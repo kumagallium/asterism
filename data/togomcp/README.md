@@ -18,7 +18,7 @@
 
 このリポジトリでは **必要最低限の 2 ファイル**だけを置く:
 
-- [`resources/endpoints.csv`](resources/endpoints.csv) — `starrydata` → `http://oxigraph:7878/query` を登録
+- [`resources/endpoints.csv`](resources/endpoints.csv) — `starrydata` → `http://oxigraph-inner:7878/query`（今までのストア＝内側）を登録。外側のストアが作られる段で外側へ付け替える
 - [`mie/starrydata.yaml`](mie/starrydata.yaml) — starrydata の MIE 本番版
 
 `resources/` 内の他のファイル (MIE_prompt.md / togomcp_usage_guide_v5.md など) は

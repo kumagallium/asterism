@@ -27,6 +27,7 @@ uv.lock
 data/sources/
 data/qlever/
 data/oxigraph_store/
+data/oxigraph_outer/
 data/logs/
 # Phase 2 #5 full-scale benchmark: generated TTLs / oxigraph store / logs are
 # large + regeneratable. Keep the scripts and RESULTS.md, ignore work/.

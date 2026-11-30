@@ -6,12 +6,20 @@
 #   caddy ──────── TLS + Basic-auth + SPA + routing (the only public surface)
 #     ├─ /api,/jobs ─▶ api (asterism-api: propose/materialize/ingest/promote/sparql)
 #     └─ /demo ──────▶ demo-agent (grounded Ask)
-#   api, demo-agent ─▶ oxigraph (SPARQL store, INTERNAL only — never published)
+#   api, demo-agent ─▶ oxigraph-inner (inner SPARQL store, INTERNAL only — never published)
+#   api ────────────▶ oxigraph (outer store — copies of published facts, INTERNAL only)
 #   api ────────────▶ docling (PDF→structure ML sidecar, INTERNAL only)
 #
-# Two networks keep the store off the public edge:
-#   web  = caddy <-> api, demo-agent
-#   data = api, demo-agent <-> oxigraph, docling   (caddy is NOT on this net)
+# Two stores (docs/architecture/proposal-confirmation-model.md §3): the INNER store
+# is today's store, unchanged (it keeps the existing volume `oxigraph-data`, so no
+# data moves); the OUTER store is new and empty until it is built. The old service
+# name `oxigraph` now means the OUTER store, so anything that still points at the
+# old name reaches the (empty) outer store, never the inner one.
+#
+# Three networks keep the stores off the public edge:
+#   web   = caddy <-> api, demo-agent
+#   data  = api, demo-agent <-> oxigraph-inner, docling   (caddy is NOT on this net)
+#   outer = api <-> oxigraph                              (outer store + its readers)
 #
 # Secrets/operator config live in `asterism.env` (loaded via env_file). Compose
 # DOES interpolate env_file values, so the bcrypt Basic-auth hash must have its
@@ -28,16 +36,30 @@
 name: asterism-prod
 
 services:
-  oxigraph:
+  oxigraph-inner:
+    # 内側のストア＝今までのストア。今のボリューム oxigraph-data をそのまま載せる（データを動かさない）。
     image: ghcr.io/oxigraph/oxigraph:latest
-    container_name: asterism_prod_oxigraph
+    container_name: asterism_prod_oxigraph_inner
     command: ["serve", "--location", "/data", "--bind", "0.0.0.0:7878"]
     volumes:
       - oxigraph-data:/data
     networks: [data]
     restart: unless-stopped
     # Deliberately NO host port: Oxigraph has no auth and a writable /update
-    # endpoint. Siblings reach it in-network at http://oxigraph:7878.
+    # endpoint. Siblings reach it in-network at http://oxigraph-inner:7878.
+
+  oxigraph:
+    # 外側のストア＝公開済みの写しだけを置く新しいストア（作られるまでは空）。新しいボリューム。
+    # 今までのサービス名を引き継ぐ: 古い部品が今までの名前を指しても、届くのは外側（内側ではない）。
+    image: ghcr.io/oxigraph/oxigraph:latest
+    container_name: asterism_prod_oxigraph
+    command: ["serve", "--location", "/data", "--bind", "0.0.0.0:7878"]
+    volumes:
+      - oxigraph-outer-data:/data
+    networks: [outer]
+    restart: unless-stopped
+    # Deliberately NO host port (same reason). Only api (the writer) and the outer
+    # readers are on the `outer` network.
 
   docling:
     # PDF→structure ML sidecar (CPU torch, OCR off, concurrency 1). Self-contained
@@ -60,7 +82,11 @@ services:
     container_name: asterism_prod_api
     env_file: [asterism.env]          # ASTERISM_API_TOKEN (write/design gate)
     environment:
-      CSV2RDF_OXIGRAPH_URL: http://oxigraph:7878
+      # 内側（今までのストア）と外側（公開済みの写し）。内側の印を確かめ、無ければ付ける。
+      # CSV2RDF_OXIGRAPH_URL は今までの名前（ASTERISM_INNER_STORE_URL が先に読まれる）。
+      ASTERISM_INNER_STORE_URL: http://oxigraph-inner:7878
+      ASTERISM_OUTER_STORE_URL: http://oxigraph:7878
+      CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       ASTERISM_DOCLING_URL: http://docling:8090
       # Private 本体 UI は raw SPARQL を開ける (ADR store-mcp-split §7)。ホームの統計と
       # 開発者向け SPARQL ページが POST /api/sparql を叩くため、既定の「閉」のままだと
@@ -69,8 +95,8 @@ services:
       ASTERISM_EXPOSE_RAW_SPARQL: "1"
     volumes:
       - asterism-data:/data/sources    # registry + sources + jobs + append inbox
-    depends_on: [oxigraph]
-    networks: [web, data]
+    depends_on: [oxigraph-inner, oxigraph]
+    networks: [web, data, outer]
     restart: unless-stopped
 
   demo-agent:
@@ -83,7 +109,9 @@ services:
     container_name: asterism_prod_demo_agent
     env_file: [asterism.env]          # ASTERISM_DEMO_CORS_ORIGINS
     environment:
-      CSV2RDF_OXIGRAPH_URL: http://oxigraph:7878
+      # 外側のストアが作られる段で外す: 外側の部品は外側だけを読む。それまでは、今の動きを
+      # 変えないため、今までのストア（内側）を明示する（外側はまだ空）。
+      CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       CSV2RDF_REGISTRY_ROOT: /data/sources/registry
       # かつては「Ask は typed tools のみ」と意図的に渡していなかった（無認証の
       # 公開デモを想定した安全側）。このサイトは全体がセッションゲートの裏で、
@@ -96,7 +124,7 @@ services:
       ASTERISM_EXPOSE_RAW_SPARQL: "1"
     volumes:
       - asterism-data:/data/sources:ro
-    depends_on: [oxigraph]
+    depends_on: [oxigraph-inner]
     networks: [web, data]
     restart: unless-stopped
 
@@ -130,9 +158,11 @@ services:
 networks:
   web:
   data:
+  outer:
 
 volumes:
-  oxigraph-data:
+  oxigraph-data:        # 内側のストア（今までのボリューム。名前を変えない）
+  oxigraph-outer-data:  # 外側のストア（新しい）
   asterism-data:
   caddy-data:
   caddy-config:

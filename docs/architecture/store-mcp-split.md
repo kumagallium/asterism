@@ -8,6 +8,9 @@
 [`product_direction`](../../README.md)（決定論・型付きを主役、生 SPARQL は escape）。
 出所: ARiSE 提案（DBCLS/TogoMCP と構造を揃える）。
 
+その後、ストアは内側と外側の 2 つに分かれる（MCP フロントの後ろのストアは外側のストアになる）:
+[`proposal-confirmation-model.md`](proposal-confirmation-model.md) §7。
+
 ## 1. 文脈
 
 プラットフォーム上の MCP を **「薄い型付きクエリ窓口（MCP フロント）＋その後ろのストア」**

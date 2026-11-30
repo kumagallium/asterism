@@ -27,7 +27,7 @@ Asterism を「本番と同じように運用」するための構成。`compose
               ▼         ▼             ▼          (caddy は data 網に居ない)
         ┌──────────┐ ┌──────────┐
         │ oxigraph │ │ docling  │   ← どちらも内部のみ・ホストポートなし
-        │ (store)  │ │ (PDF ML) │
+        │ -inner   │ │ (PDF ML) │   （内側のストア。外側の `oxigraph` は網 `outer` で api だけと繋がる）
         └──────────┘ └──────────┘
 ```
 
@@ -37,12 +37,14 @@ Asterism を「本番と同じように運用」するための構成。`compose
 |---|---|---|---|
 | caddy | 80/443 | **80/443** | TLS・`forward_auth`→authgate・`ui/dist` 静的配信・`/api`/`/jobs`→api・`/demo`→demo-agent |
 | authgate | 9000 | なし | セッション Cookie ログイン（標準ライブラリのみ）。caddy が `/__auth/verify` を検証 |
-| api（asterism-api） | 8080 | なし | フルワークベンチ＋watcher。`CSV2RDF_OXIGRAPH_URL`・`ASTERISM_DOCLING_URL` |
+| api（asterism-api） | 8080 | なし | フルワークベンチ＋watcher。`ASTERISM_INNER_STORE_URL`・`ASTERISM_OUTER_STORE_URL`（無ければ `CSV2RDF_OXIGRAPH_URL` を内側として読む）・`ASTERISM_DOCLING_URL` |
 | demo-agent | 8090 | なし | 接地 Ask。registry を read 共有・Anthropic キーは毎リクエスト持参 |
-| oxigraph | 7878 | **なし** | SPARQL ストア。認証なし＝**絶対に公開しない**。`oxigraph-data` volume |
+| oxigraph-inner（コンテナ `asterism_prod_oxigraph_inner`） | 7878 | **なし** | 内側のストア（今までのストア）。認証なし＝**絶対に公開しない**。`oxigraph-data` volume（今のボリュームそのまま）。網 `data` |
+| oxigraph（コンテナ `asterism_prod_oxigraph`） | 7878 | **なし** | 外側のストア（公開済みの写しを置く新しいストア。作られるまでは空）。`oxigraph-outer-data` volume。網 `outer` |
 | docling | 8090 | なし | PDF→構造の ML サイドカー（CPU torch・OCR オフ・同時1）。落ちても非PDFは無影響 |
 
-ネットワーク2枚（`web`・`data`）で **oxigraph/docling を公開面（caddy）から隔離**する。
+ネットワーク3枚（`web`・`data`・`outer`）で **oxigraph/docling を公開面（caddy）から隔離**する（`data`＝api・demo-agent・内側のストア・docling／`outer`＝api と外側のストア）。
+詳しくは [`proposal-confirmation-model.md`](proposal-confirmation-model.md)。
 
 ## TLS / 認証モデル
 
@@ -63,7 +65,7 @@ Asterism を「本番と同じように運用」するための構成。`compose
   サーバ内共有秘密（`asterism.env`）でブラウザには出ない。`header_up` は SET なのでクライアント詐称も不可。
   Anthropic キーは別の `X-API-Key`（ユーザーが毎回持参・Ask/propose 用）。
 - caddy が SPA・`/api`・`/demo` を**同一オリジン**で配るので、ブラウザ↔backend は CORS 不要。
-- **store 境界**：oxigraph は `data` 網のみ。将来 Private Crucible が deploy する公開フロントは
+- **store 境界**：内側の oxigraph は `data` 網のみ（外側は `outer` 網のみ）。将来 Private Crucible が deploy する公開フロントは
   raw oxigraph でなく **api の read-only `/api/sparql`** を読む（`ASTERISM_EXPOSE_RAW_SPARQL` 既定 open）。
 
 ## シークレット / 設定（`asterism.env`）
@@ -78,9 +80,23 @@ Asterism を「本番と同じように運用」するための構成。`compose
 
 | volume | 内容 |
 |---|---|
-| `oxigraph-data` | SPARQL ストア（昇格済みグラフ等） |
+| `oxigraph-data` | 内側のストア（昇格済みグラフ等。今までのボリュームを名前を変えずに載せる） |
+| `oxigraph-outer-data` | 外側のストア（新しい。作られるまでは空） |
 | `asterism-data` | `/data/sources`：registry・取り込み元・jobs.jsonl・append inbox |
 | `caddy-data` / `caddy-config` | ACME 証明書 / ローカル CA（再起動で証明書を再取得しないため） |
+
+## 2 つのストアへ上げる手順（既存の本番機・初回だけ）
+
+今のコンテナ `asterism_prod_oxigraph` が今のボリューム `oxigraph-data` を開いたまま、新しい `oxigraph-inner` が同じボリュームを開くと、同じ RocksDB を取り合う。**先に止める**。
+
+```bash
+docker compose -f compose.prod.yaml down      # 止める（ボリュームは消えない。-v を付けない）
+docker compose -f compose.prod.yaml up -d --build
+```
+
+- `oxigraph-inner` が今のボリュームを開き、api が起動時に内側の印を付ける。`oxigraph`（外側）は新しいボリュームで空のまま起きる
+- 外に登録済みの MCP（Crucible の `asterism` など）が `asterism_prod_oxigraph` を `data` 網から指している場合は、**外側のストアが作られる段までは `asterism_prod_oxigraph_inner` に付け替える**（付け替えないと、名前が引けないか外側の空のストアに届き、内側は読めない）。[`crucible-registration.md`](crucible-registration.md) 参照
+- 未確認: 実際の本番機での手順の通し（この文書を書いた時点では手元の compose の構文と、今のボリュームを内側へ載せる定義までを確かめた）
 
 ## ビルド / デプロイ手順（x86_64 ホスト上で）
 

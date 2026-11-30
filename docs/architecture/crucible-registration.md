@@ -21,7 +21,7 @@ Crucible に載せない — 稼働中の Asterism 本番スタックのもの�
 │  ┌── compose #1: Asterism 本番スタック ──────────────────────────┐      │
 │  │  caddy(443) → api / demo-agent / authgate                     │      │
 │  │  ┌─ network: asterism-prod_data（外部公開なし）──────────┐   │      │
-│  │  │   oxigraph:7878   ← store。ここが唯一の真実            │   │      │
+│  │  │   oxigraph-inner:7878 ← 内側のストア（今までの store） │   │      │
 │  │  └────────────────────────────────────────────────────────┘   │      │
 │  └───────────────────────────────────────────────────────────────┘      │
 │                              ▲                                           │
@@ -116,7 +116,7 @@ Crucible UI（`http://127.0.0.1:8081`）の登録フォーム、または API �
 
 | env | 値 | 意味 |
 |---|---|---|
-| `CSV2RDF_OXIGRAPH_URL` | `http://asterism_prod_oxigraph:7878` | store の在り処。既定は `http://oxigraph:7878`（本番 compose のサービス名と同じ）なので省略しても当たるが、明示する |
+| `CSV2RDF_OXIGRAPH_URL` | `http://asterism_prod_oxigraph_inner:7878` | store の在り処。**外側のストアが作られる段までは内側**を指す（今までの `asterism_prod_oxigraph` は新しい外側＝空のストアの名前になった。付け替えないと名前が引けないか、空の外側に届く）。既定は `http://oxigraph-inner:7878` だが、明示する |
 | `ASTERISM_EXPOSE_RAW_SPARQL` | `false` | **任意 SPARQL の escape を出さない**。typed tool だけを公開する |
 | `ASTERISM_BUNDLED_TOOLS` | `1` | 同梱データセット（starrydata ほか）の宣言クエリツールを公開する。省略時は出ない（下記「宣言クエリツール」参照） |
 
@@ -132,7 +132,7 @@ curl -X POST http://127.0.0.1:8080/api/servers \
     "dify_auto_register": false,
     "auto_update": false,
     "env_vars": {
-      "CSV2RDF_OXIGRAPH_URL": "http://asterism_prod_oxigraph:7878",
+      "CSV2RDF_OXIGRAPH_URL": "http://asterism_prod_oxigraph_inner:7878",
       "ASTERISM_EXPOSE_RAW_SPARQL": "false",
       "ASTERISM_BUNDLED_TOOLS": "1"
     }
@@ -189,7 +189,7 @@ FastMCP の HTTP transport はパス `/mcp`。SSE ではなく Streamable HTTP�
 ## 5. 動作確認
 
 ```bash
-docker exec asterism python -c "import urllib.request;print(urllib.request.urlopen('http://asterism_prod_oxigraph:7878/query?query=ASK%20%7B%3Fs%20%3Fp%20%3Fo%7D',timeout=8).status)"
+docker exec asterism python -c "import urllib.request;print(urllib.request.urlopen('http://asterism_prod_oxigraph_inner:7878/query?query=ASK%20%7B%3Fs%20%3Fp%20%3Fo%7D',timeout=8).status)"
 # → 200 なら store に届いている
 ```
 

@@ -68,6 +68,19 @@ jobs:
         working-directory: ingest
         run: uv run ruff check src tests
 
+      # 本物の Oxigraph（つないだ先の印の検査は、代役の rdflib だけでは通って本物で落ちる差が
+      # ありうる）。取得元・版は desktop/scripts/bundle-backend.sh と同じ（GitHub の release の
+      # 単体の実行ファイル・v0.5.9）。新しい action は足さない。
+      - name: Install Oxigraph binary (for the real-store tests)
+        run: |
+          OXI_VERSION="v0.5.9"
+          mkdir -p "$RUNNER_TEMP/oxigraph-bin"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/oxigraph-bin/oxigraph" \
+            "https://github.com/oxigraph/oxigraph/releases/download/${OXI_VERSION}/oxigraph_${OXI_VERSION}_x86_64_linux_gnu"
+          chmod +x "$RUNNER_TEMP/oxigraph-bin/oxigraph"
+          "$RUNNER_TEMP/oxigraph-bin/oxigraph" --version
+          echo "ASTERISM_OXIGRAPH_BIN=$RUNNER_TEMP/oxigraph-bin/oxigraph" >> "$GITHUB_ENV"
+
       - name: Pytest
         working-directory: ingest
         run: uv run pytest tests/ -v

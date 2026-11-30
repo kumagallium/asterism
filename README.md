@@ -61,8 +61,10 @@ curl -F file=@papers.csv -H "X-Asterism-Token: $ASTERISM_API_TOKEN" \
 # Inspect ingest history (read-only, open)
 curl http://localhost:8080/jobs | jq
 
-# SPARQL directly against the (loopback-only) Oxigraph — for local debugging.
-# Oxigraph itself has no auth; never publish 7878 on a shared network.
+# SPARQL directly against the (loopback-only) inner store — for local debugging.
+# compose.yaml runs two Oxigraph stores: the inner store (today's store, host port 7878)
+# and the outer store (host port 7879, empty until it is built).
+# Oxigraph itself has no auth; never publish these ports on a shared network.
 curl -G http://localhost:7878/query \
   --data-urlencode 'query=SELECT (COUNT(*) AS ?c) WHERE { ?s ?p ?o }'
 
@@ -115,8 +117,10 @@ cd api && uv venv .venv && uv pip install -e ../ingest && uv pip install -e '.[l
 .venv/bin/asterism-local         # opens http://127.0.0.1:8080/
 ```
 
-Useful flags: `--data-dir`, `--oxigraph-url` (reuse a running store instead of
-spawning one), `--no-ask`, `--port`, `--no-browser`. Ask needs an LLM key (entered
+Two Oxigraph child processes run: the inner store (`<data dir>/oxigraph_store`, the
+store as before) and the outer store (`<data dir>/oxigraph_outer`). Useful flags:
+`--data-dir`, `--oxigraph-url` (reuse a running store as the inner store instead of
+spawning one; add `--outer-store-url` for an outer one), `--no-ask`, `--port`, `--no-browser`. Ask needs an LLM key (entered
 in the browser, or a local model): local LLMs (Ollama / LM Studio) work via
 Settings → provider `openai-compatible` with a local base URL.
 
@@ -165,11 +169,12 @@ togomcp catalog so its own `find_databases` finds it — is
 The quickstart above is for **local, single-user** use. Asterism is designed to be
 self-hosted over confidential, unpublished data, so the defaults are safe-by-default:
 
-- **Loopback by default.** Every published port in `compose.yaml` (Oxigraph `7878`,
-  upload-api `8080`, togomcp `8000`, MCP front `8002`) and `compose.demo.yaml`
-  (`8090`) binds to `127.0.0.1`. Oxigraph has *no* authentication and a writable
-  `/update` endpoint — never publish `7878` on a shared network. Sibling services
-  reach it in-network via `http://oxigraph:7878`.
+- **Loopback by default.** Every published port in `compose.yaml` (Oxigraph inner `7878`,
+  Oxigraph outer `7879`, upload-api `8080`, togomcp `8000`, MCP front `8002`) and
+  `compose.demo.yaml` (`8090`) binds to `127.0.0.1`. Oxigraph has *no* authentication
+  and a writable `/update` endpoint — never publish `7878`/`7879` on a shared network.
+  Sibling services reach the stores in-network via `http://oxigraph-inner:7878` (inner)
+  and `http://oxigraph:7878` (outer).
 - **Raw SPARQL is off by default.** The arbitrary read-only SPARQL escape (MCP
   `sparql_query`, `/api/sparql`, `/demo/sparql`) is withheld unless you set
   `ASTERISM_EXPOSE_RAW_SPARQL=1`. Typed, human-vetted query tools are always on.

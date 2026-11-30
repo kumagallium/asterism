@@ -1400,6 +1400,10 @@ def test_main_runs_the_startup_sample_before_build_local_app(
     def serve(app: Any, **kwargs: Any) -> None:
         log.append("serve")
 
+    async def no_role_check(*_a: Any, **_k: Any) -> None:  # つながらない URL のまま通す
+        return None
+
+    monkeypatch.setattr(local, "verify_stores", no_role_check)
     monkeypatch.setattr(local, "run_startup_sample", startup)
     monkeypatch.setattr(local, "OxigraphClient", _FakeClient)
     monkeypatch.setattr(local, "build_local_app", build)

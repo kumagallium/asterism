@@ -23,11 +23,13 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import httpx
 import yaml
 
 from asterism import metadata as m
 from asterism.metadata import SupportsMetadataStore
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+from asterism.store_role import StoreRoleError, verify_stores
 
 logger = logging.getLogger(__name__)
 
@@ -322,10 +324,21 @@ def _main(argv: list[str] | None = None) -> int:
         return 1
 
     only = set(args.dataset) if args.dataset else None
+    # ストアに触れるのは --store があるときだけ（環境変数 ASTERISM_INNER_STORE_URL があっても、
+    # --store が無ければ今までどおり触れない）。
+    store_url = args.store
     if args.store and not args.apply:
         logger.warning("--store has no effect without --apply (dry-run never writes to the store)")
 
-    return _run(args.registry, apply=args.apply, store_url=args.store, only=only)
+    if args.apply and store_url:
+        # 最初に内側の印を確かめる（取り違えたストアへは、何も書かずに止まる）。
+        try:
+            asyncio.run(verify_stores(store_url))
+        except (StoreRoleError, httpx.HTTPError) as exc:
+            print(f"error: store role check failed — nothing was written: {exc}", file=sys.stderr)
+            return 1
+
+    return _run(args.registry, apply=args.apply, store_url=store_url, only=only)
 
 
 if __name__ == "__main__":

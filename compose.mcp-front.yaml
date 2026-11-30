@@ -23,6 +23,12 @@
 #   # The front speaks MCP over HTTP on :8002 (path /mcp) — register THIS with
 #   # the platform (Crucible). Consumers get the typed tools only.
 #
+# 2 つのストア（docs/architecture/proposal-confirmation-model.md）: この MCP フロントの後ろの
+# ストアは、提供者が外へ出す**外側のストア**（公開済みの写しだけ）になる。内側のストア
+# （未確認・記録を含む）は提供者の中に残り、ここには出さない。変数名は今のまま
+# （CSV2RDF_OXIGRAPH_URL）で受けてよい。外側のストアが作られる段から、つないだ先の印
+# （外側の印）を確かめる。
+#
 # SECURITY (remote store): Oxigraph's own auth is thin. Put the external SPARQL
 # endpoint behind TLS + auth + network restriction (reverse proxy / tunnel), and
 # expose only read access to this front. See docs/architecture/store-mcp-split.md.
