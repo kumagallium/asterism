@@ -20,6 +20,7 @@ from pathlib import Path
 import httpx
 import pytest
 from asterism import substrate
+from asterism.records import RECORDS_GRAPH
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from fastapi.testclient import TestClient
 
@@ -148,7 +149,9 @@ class _Store:
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = request.content.decode("utf-8")
         if request.url.path == "/update":
-            self.updates.append(body)
+            # 記録のグラフ（確かめ・まとまりの記録）への書き込みは、公開した名前の更新ではない
+            if f"<{RECORDS_GRAPH}>" not in body:
+                self.updates.append(body)
             if self.refuse_updates:
                 return httpx.Response(400, text="parse error")
             return httpx.Response(204)
