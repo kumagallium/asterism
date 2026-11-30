@@ -426,6 +426,10 @@ async def build_world(client: Any) -> World:
     chat_lines["moved"] = await _put_line(
         client, V + "th", "isPartOf", V + "lat", by="ai", batch=f"{SID}:t4", reason="r", at=_t(15)
     )
+    # 取り消された手番（t3）のまとまりを持ったまま残った線: その手番の確かめは作らない
+    chat_lines["reverted_left"] = await _put_line(
+        client, V + "pr", "raises", V + "th", by="ai", batch=f"{SID}:t3", reason="r", at=c3
+    )
     # t5 / t6
     chat_lines["suggested"] = await _put_line(
         client, EXO + "b", "equivalentClass", V + "lat", by="machine", batch=f"{SID}:t5", at=_t(17)
@@ -651,6 +655,7 @@ async def test_each_road_of_a_line(client: Any) -> None:
     # 引き継ぎ: 元の手番（t3）の確かめは作らず、引き継ぎ先（t4）の確かめになる
     moved = _one_add(p, f["chat_moved"], batch_key=f"{SID}:t4", detail="whole-reply")
     assert not [a for a in p.adds if a.batch_key == f"{SID}:t3"]
+    _one_reading(p, f["chat_reverted_left"], rec.ORIGIN_UNKNOWN, "unmapped-row")
     assert moved.at == rec.normalize_time(_t(15))
     # 結べそうな線・結ぶ列・結ぶ列に対応しない機械の線
     _one_add(p, f["chat_suggested"], entry=rec.ENTRY_SUGGESTED_LINES)
@@ -984,6 +989,20 @@ async def test_x5_fails_when_broken_on_purpose(client: Any) -> None:
     )
     x5 = (await rs.check(client, backfill_reader=_reader(w)))["mismatches"]["X5"]
     assert x5["duplicate_readings"] == 1 and x5["count"] >= 1
+    await client.sparql_update(
+        f"DELETE WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ <{rid2}> ?p ?o }} }}"
+    )
+    # (c) だけが原因: 「やめた」の確かめを 1 件消す（同じ事実の別の確かめは残る＝(a) は 0）
+    cid = rec.confirmation_id(
+        rec.VERB_RETIRE, rt.catalog_fact(XW + "u_human").id, rec.normalize_time(_t(4))
+    )
+    await client.sparql_update(
+        f"DELETE WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"<{rs._iri(rec.RESOURCE_CONFIRMATION, cid)}> ?p ?o }} }}"
+    )
+    x5 = (await rs.check(client, backfill_reader=_reader(w)))["mismatches"]["X5"]
+    assert x5["no_confirmation_or_reading"] == 0 and x5["to_add"] == 1 and x5["count"] == 1
+    await bf.run(client, _reader(w), apply=True)
     # 済んだ印が無ければ X5 は何も言わない（まだ走らせていない）
     await client.sparql_update(
         f"DELETE WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ <{rs.BACKFILL_NODE}> ?p ?o }} }}"
