@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import csv
+import dataclasses
 import io
 import json
 import logging
@@ -1669,6 +1670,8 @@ async def _declare_suggestions(
 ) -> dict[str, str]:
     """結べそうな線の確定の確かめを①で書く。返り = ``{確かめの IRI: 線の事実の ID}``。
     書けなければ :class:`RecordWriteFailed`（何も書かずに失敗）。"""
+    from asterism import record_ticket as rt
+
     from asterism_api import record_tickets
     from asterism_api.sky_suggestions_routes import line_declaration
 
@@ -1683,7 +1686,7 @@ async def _declare_suggestions(
         if d.fact.id in first:
             continue
         first.add(d.fact.id)
-        decls.append(d)
+        decls.append(dataclasses.replace(d, intent=rt.INTENT_PLACE))
     try:
         iris = await record_tickets.decide(app.state.client, ticket, *decls, owner=True)
     except Exception as exc:

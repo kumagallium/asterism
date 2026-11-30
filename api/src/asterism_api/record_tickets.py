@@ -164,8 +164,10 @@ async def decide(
 
 
 async def drop(client: Any, ticket: rt.RecordTicket, iris: list[str]) -> None:
-    """②で不成立だった物の確かめを取りやめる（①で書いた分のうち ``iris``）。失敗は握る
-    （書きかけが残れば、起動時の片づけが決める）。"""
+    """②で不成立だった物の確かめを取りやめる（①で書いた分のうち ``iris``）。
+
+    取りやめに失敗したら、札を書きかけで残す（``leave_pending``）。起動時の片づけが、ストアの姿で
+    決める（外れていない線の ``unconfirm``・置かれていない線の ``confirm`` を閉じない）。"""
     if client is None or not iris:
         return
     try:
@@ -173,7 +175,10 @@ async def drop(client: Any, ticket: rt.RecordTicket, iris: list[str]) -> None:
     except Exception:
         import logging
 
-        logging.getLogger(__name__).warning("record: could not drop declarations", exc_info=True)
+        ticket.leave_pending = True
+        logging.getLogger(__name__).warning(
+            "record: could not drop declarations (left pending)", exc_info=True
+        )
 
 
 def machine(

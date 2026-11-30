@@ -197,11 +197,14 @@ def register_sky_suggestions(
             # 確かめの①: 先頭 6 件＝見て確かめた／残り（折りたたみの中）＝決めた（collapsed）。
             # 提案した誰が＝機械（名前の一致）。確かめた時刻は線に入れる時刻と同じ
             decls = []
+            decl_index: list[int] = []
             for i, it in enumerate(body.items):
                 if (it.subject, it.term, it.relation) not in by_key:
                     continue
                 decls.append(line_declaration(it.subject, it.term, it.relation, i, at))
-            await record_tickets.decide(_client(), ticket, *decls)
+                decl_index.append(i)
+            written = await record_tickets.decide(_client(), ticket, *decls)
+            iri_of = dict(zip(decl_index, written, strict=False))
             for i, it in enumerate(body.items):
                 key = (it.subject, it.term, it.relation)
                 row = by_key.get(key)
@@ -225,6 +228,8 @@ def register_sky_suggestions(
                         {"subject": it.subject, "term": it.term, "relation": it.relation}
                     )
                 except ValueError as exc:  # 閉じた規則で断られた（循環・種別 など）
+                    if i in iri_of:  # 結べなかった線の確かめは取りやめる
+                        await record_tickets.drop(_client(), ticket, [iri_of[i]])
                     msg = str(exc)
                     why = "invalid"
                     if msg == "cycle":

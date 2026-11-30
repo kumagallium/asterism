@@ -83,6 +83,7 @@ async def sweep(client: Any, root: Any, items: list[record_store.PendingItem]) -
         for it in items
         if (it.fact is not None and it.fact.kind == records.FACT_DESIGN)
         or (it.verb == records.VERB_UNCONFIRM and not it.intent)
+        or it.intent == rt.INTENT_PLACE  # 結べそうな線の確定: 線ごとに決める
     ]
     out.update(await record_store.store_state_sweep(client, by_store))
     rest = [it for it in items if it not in by_store]
@@ -101,7 +102,7 @@ async def sweep(client: Any, root: Any, items: list[record_store.PendingItem]) -
 
 
 def _theme_exists(root: Any, key: str, group: list[record_store.PendingItem]) -> bool | None:
-    """手番が無いまとまり（テーマの直の確定）の確かめが指すテーマが、今あるか。読めなければ ``None``。
+    """手番が無いまとまりの確かめが指すテーマが、今あるか。読めなければ ``None``。
 
     まとまりの鍵が既定の形（``<テーマの ID>@<時刻>``）ならそのテーマの有無。画面から鍵を渡された
     ときは、確かめの線をどれかのテーマが持っているか（確定は、確かめを書いた線をテーマの関係に

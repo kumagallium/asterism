@@ -20,8 +20,8 @@ from pathlib import Path
 import httpx
 import pytest
 from asterism import substrate
-from asterism.records import RECORDS_GRAPH
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+from asterism.records import RECORDS_GRAPH
 from fastapi.testclient import TestClient
 
 from asterism_api import registry

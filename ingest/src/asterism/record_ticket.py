@@ -154,6 +154,7 @@ INTENT_WRITE: Final[str] = "write"  # 新しく置く線・用語
 INTENT_EVIDENCE: Final[str] = "evidence"  # 今は線に無い根拠を足す
 INTENT_REMOVE: Final[str] = "remove"  # 線を外す
 INTENT_MOVE: Final[str] = "move"  # 来歴を引き継ぎ先のまとまりへ移す
+INTENT_PLACE: Final[str] = "place"  # 線を置くつもり（片づけは事実ごとに決める）
 INTENT_NOTHING: Final[str] = "nothing"  # 何も足さない・何も外さない
 
 

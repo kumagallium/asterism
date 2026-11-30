@@ -130,12 +130,18 @@ def test_whole_reply_confirm_writes_again_after_an_earlier_turns_check_was_withd
 ) -> None:
     client, sid, t1, aux = _chat_two_turns(tmp_path)
     with client:
-        assert client.post(f"/api/chat/sessions/{sid}/turns/{t1['id']}/confirm", json={}).status_code == 200
+        assert (
+            client.post(f"/api/chat/sessions/{sid}/turns/{t1['id']}/confirm", json={}).status_code
+            == 200
+        )
         n1 = len(_line_rows(client))
         assert n1 >= 1
         assert client.post(f"/api/chat/sessions/{sid}/turns/{t1['id']}/revert").status_code == 200
         t2 = aux["say"](client, sid, "ナノ析出物を足して", scope=aux["scope"])["turn"]
-        assert client.post(f"/api/chat/sessions/{sid}/turns/{t2['id']}/confirm", json={}).status_code == 200
+        assert (
+            client.post(f"/api/chat/sessions/{sid}/turns/{t2['id']}/confirm", json={}).status_code
+            == 200
+        )
         mine = [x for x in _line_rows(client) if x["batch"]["key"] == t2["batch"]]
         # T2 のまとまりに、取り消されていない確かめがある（T1 の確かめの有無に引きずられない）
         assert mine and all(x["state"] == "settled" for x in mine)
@@ -178,6 +184,7 @@ def test_x3_counts_one_confirmation_missing_from_a_multi_row_turn(tmp_path: Path
     import asyncio
 
     from asterism import records as rc
+
     from tests.test_chat_scope import _approved_session
     from tests.test_records_entries import _chat_env
 
@@ -210,6 +217,7 @@ def test_publish_failing_after_the_flag_but_before_meta_json_stays_pending_then_
     import asyncio
 
     from asterism import record_store
+
     from asterism_api import main as main_mod
     from tests.test_upper_questions import _app, _dataset, _stage
 
@@ -242,6 +250,7 @@ def test_publish_failing_after_the_flag_but_before_meta_json_stays_pending_then_
 
 def _nothing_only_theme_commit(tmp_path: Path, monkeypatch: Any):
     from asterism import record_store
+
     from tests.test_themes_api import Q_LOWER, _heat_body
     from tests.test_themes_api import _app as theme_app
 
@@ -272,7 +281,7 @@ def test_a_nothing_only_theme_commit_is_settled_by_the_sweep_when_the_theme_exis
 
     from asterism import record_store
 
-    client, app, b, r = _nothing_only_theme_commit(tmp_path, monkeypatch)
+    client, app, _b, r = _nothing_only_theme_commit(tmp_path, monkeypatch)
     assert r.status_code == 201, r.text
     pend = [x for x in _recs(client, entry="chat") if x["state"] == "pending"]
     assert pend and all(x["verb"] == "confirm" for x in pend)
@@ -291,7 +300,7 @@ def test_a_nothing_only_theme_commit_is_removed_by_the_sweep_when_the_theme_is_g
 
     from asterism import record_store, themes
 
-    client, app, b, r = _nothing_only_theme_commit(tmp_path, monkeypatch)
+    _client, app, b, r = _nothing_only_theme_commit(tmp_path, monkeypatch)
     assert r.status_code == 201, r.text
     root = tmp_path / "registry"
     data = themes.load_themes_file(root)
@@ -314,7 +323,9 @@ def test_shown_of_a_directionless_relation_is_compared_after_ordering_the_ends(
 
     _env, client = _ready(tmp_path)
     with client:
-        eq = next(r for r in _rows(client).values() if r["state"] == "relation" and r["rel"] == "eq")
+        eq = next(
+            r for r in _rows(client).values() if r["state"] == "relation" and r["rel"] == "eq"
+        )
         a, b = eq["from"]["id"], eq["to"]["id"]
         # 画面が逆向きで出していても、向きの無い関係は同じ関係（確認が断られず、見て確かめた）
         shown = {eq["key"]: {"rel": "eq", "from": b, "to": a}}
@@ -337,7 +348,12 @@ def test_assign_with_the_subject_on_the_later_term_is_still_seen_by_person(tmp_p
         # 主語を b（後ろの語）にして付け、画面も b → a で出していた
         r = client.post(
             "/api/knowledge-copies/lab/relations/assign",
-            json={"key": key, "rel": "eq", "subject": "b", "shown": {"rel": "eq", "from": b, "to": a}},
+            json={
+                "key": key,
+                "rel": "eq",
+                "subject": "b",
+                "shown": {"rel": "eq", "from": b, "to": a},
+            },
         )
         assert r.status_code == 200, r.text
         if not r.json().get("changed"):
@@ -469,7 +485,7 @@ def _chain_reply(n: int) -> str:
 
 def _whole_reply_updates(tmp_path: Path, rows: int) -> tuple[int, int]:
     from tests.test_chat_api import _say
-    from tests.test_themes_api import _LLM, Q_LOWER, KEY
+    from tests.test_themes_api import _LLM, KEY, Q_LOWER
     from tests.test_themes_api import _app as theme_app
 
     app, _ = theme_app(tmp_path, _LLM(_chain_reply(rows)))
@@ -545,3 +561,72 @@ def test_removing_a_line_that_does_not_exist_writes_no_unconfirm(tmp_path: Path)
         assert client.post("/api/crosswalk/align", json={**body, "remove": True}).status_code == 200
         un = [x for x in _recs(client) if x["verb"] == "unconfirm"]
         assert len(un) == 1 and un[0]["state"] == "settled"
+
+
+# ---------------------------------------------------------------------------
+# 14. 確かめの取りやめ（drop）に失敗したら、札を書きかけで残し、片づけがストアの姿で決める
+
+
+def _failing_discard(monkeypatch: Any) -> None:
+    from asterism import record_store
+
+    async def boom(*a: Any, **k: Any) -> None:
+        raise RuntimeError("discard failed")
+
+    monkeypatch.setattr(record_store, "discard_written", boom)
+
+
+def test_drop_leaves_the_ticket_pending_when_the_discard_fails(monkeypatch: Any) -> None:
+    """``drop`` を使う全部の入口（テーマを取り除く・相談の図・結べそうな線）に効く土台。"""
+    import asyncio
+
+    from asterism import record_store
+    from asterism import record_ticket as rt
+    from asterism import records as rc
+
+    from asterism_api import record_tickets
+
+    t = rt.RecordTicket(kind=rt.TICKET_PERSON, entry=rc.ENTRY_CONSULT)
+    t.written_confirmations = ["c1"]
+    _failing_discard(monkeypatch)
+    asyncio.run(record_tickets.drop(object(), t, ["c1"]))  # 失敗を握る
+    assert t.leave_pending is True
+    monkeypatch.undo()
+    t2 = rt.RecordTicket(kind=rt.TICKET_PERSON, entry=rc.ENTRY_CONSULT)
+
+    async def ok(*a: Any, **k: Any) -> None:
+        return None
+
+    monkeypatch.setattr(record_store, "discard_written", ok)
+    asyncio.run(record_tickets.drop(object(), t2, ["c1"]))
+    assert t2.leave_pending is False
+
+
+def test_a_failing_drop_in_the_chat_suggestion_turn_is_swept_per_line(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import asyncio
+
+    from asterism import record_store
+
+    app, _ = _app(tmp_path, _Stub())
+    with TestClient(app, headers=_AUTH) as client:
+        sid, follow = _followup_turn(client, tmp_path)
+        items = follow["reply"]["suggestions"]
+        # 1 件を却下して候補から外す → その線は結ばれず、確かめの取りやめが要る
+        assert (
+            client.post("/api/sky/suggestions/dismiss", json={"items": items[:1]}).status_code
+            == 200
+        )
+        _failing_discard(monkeypatch)
+        r = client.post(f"/api/chat/sessions/{sid}/turns/{follow['id']}/confirm", json={})
+        monkeypatch.undo()
+        assert r.status_code == 200, r.text
+        rows = _suggestion_rows(client)
+        assert rows and all(x["state"] == "pending" for x in rows)  # 閉じない
+        n_before = len(rows)
+        out = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
+        # 置かれていない線の確かめは消す・置かれた線の確かめは閉じる（札ごとには決めない）
+        assert out["aborted"] >= 1 and out["settled"] == n_before - out["aborted"]
+        rows = _suggestion_rows(client)
+        assert all(x["state"] == "settled" and x["placed"] for x in rows)

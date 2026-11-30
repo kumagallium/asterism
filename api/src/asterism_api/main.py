@@ -12450,7 +12450,8 @@ def build_app(
                     pred = relation_catalog.align_relations().get(body.relation)
                     declare = bool(pred) and await shared_vocab._ask(
                         client,
-                        f"ASK {{ GRAPH <{crosswalk_runtime.ALIGNMENT_GRAPH}> {{ <{s_}> <{pred}> <{t_}> }} }}",
+                        f"ASK {{ GRAPH <{crosswalk_runtime.ALIGNMENT_GRAPH}> "
+                        f"{{ <{s_}> <{pred}> <{t_}> }} }}",
                     )
                 if declare:
                     await record_tickets.decide(

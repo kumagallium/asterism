@@ -1336,7 +1336,7 @@ async def facts_confirmed_in_batch(client: Any, batch_key: str, fact_ids: list[s
     """そのまとまりの鍵（入口は問わない）の提案に、**取り消されていない**確かめ（``confirm``・
     書きかけを含む）がある事実の ID。返事全体の ✓ が、前に 1 行ずつ ✓ 済みの行に確かめを重ねて
     書かないために引く（契約 §4.2）。別の手番・別の入口のまとまりの確かめ、取り消し済みの確かめは
-    数えない（取り消しは、提案への ``unconfirm`` か、事実への ``unconfirm``。同じ時刻は外す側が勝つ）。
+    数えない（取り消しは提案か事実への ``unconfirm``。同じ時刻は外す側が勝つ）。
     """
     if not fact_ids or not batch_key:
         return set()
