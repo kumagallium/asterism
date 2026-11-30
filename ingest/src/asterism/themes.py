@@ -2007,6 +2007,36 @@ async def _line_exists(client: Any, ln: _Line) -> bool:
     )
 
 
+async def _lines_state(client: Any, lines: list[_Line]) -> dict[tuple[str, str, str], set[str]]:
+    """線がストアに在るかと、来歴に付いている根拠の文を、**1 回の問い**でまとめて読む。
+
+    返りは ``{(source, relation, target): 根拠の文の集合}``。ストアに無い線は入らない。
+    行の数で問いの回数が増えない（✓ の①の中で行ごとに ASK を走らせない）。"""
+    from asterism.crosswalk_runtime import _alignment_iri
+
+    uniq = list(dict.fromkeys((ln.source, ln.relation, ln.target) for ln in lines))
+    if not uniq:
+        return {}
+    preds = relation_catalog.align_relations()
+    rows = " ".join(
+        f"(<{s}> <{preds[r]}> <{t}> <{_alignment_iri(s, r, t)}>)" for s, r, t in uniq
+    )
+    res = await client.sparql_select(
+        f"SELECT ?s ?p ?o ?e WHERE {{ VALUES (?s ?p ?o ?n) {{ {rows} }} "
+        f"GRAPH <{ALIGNMENT_GRAPH}> {{ ?s ?p ?o . "
+        f"OPTIONAL {{ ?n <http://www.w3.org/ns/prov#wasDerivedFrom> ?e }} }} }}"
+    )
+    binds = res.get("results", {}).get("bindings", []) if isinstance(res, dict) else []
+    by_pred = {preds[r]: r for _s, r, _t in uniq}
+    out: dict[tuple[str, str, str], set[str]] = {}
+    for b in binds:
+        key = (b["s"]["value"], by_pred.get(b["p"]["value"], ""), b["o"]["value"])
+        out.setdefault(key, set())
+        if "e" in b:
+            out[key].add(b["e"]["value"])
+    return out
+
+
 async def check_commit(client: Any, root: Path | str, body: dict, *, at: str) -> None:
     """:func:`commit_theme` が断る検査だけを、**何も書かずに**走らせる（断れば ``ThemeError``）。
     承認の前に「通るか」を見るために使う（論文の公開の前・提案を出す前）。根拠の文が公開済みかの

@@ -2139,13 +2139,12 @@ async def _declare_only(
 
     by_key = {r.key: r for r in plan.rows}
     confirmer = ticket.confirmer or (rec.AGENT_PERSON, "local-user")
-    pending: list[tuple[dict, Any, Any, Any, str, str]] = []
+    pending: list[tuple[dict, Any, Any, Any, str, bool]] = []
     for w in wanted:
         rk = themes.draft_rel_key(
             str(w.get("from")), _rel_short(str(w.get("rel"))), str(w.get("to"))
         )
-        if skip and rk in skip:
-            continue
+        in_skip = bool(skip and rk in skip)
         # 押した行の見分け: 1 行の ✓ は画面に出した行。返事全体の ✓ は classify_rows で決める
         cls = (classes or {}).get(rk, ROW_SENTENCE_SHOWN)
         if cls == ROW_GROUNDING:
@@ -2168,21 +2167,31 @@ async def _declare_only(
         )
         if ln is None:
             continue
-        pending.append((w, f, t, ln, cls, rk))
+        pending.append((w, f, t, ln, cls, in_skip))
+    # 線がストアに在るか・来歴の根拠は、1 回の問いでまとめて読む（行の数で問いが増えない）
+    state = await themes._lines_state(client, [x[3] for x in pending])
     # この手番のまとまりに、取り消されていない確かめがある事実だけを除く（契約 §4.2）
     already = await record_store.facts_confirmed_in_batch(
         client,
         ticket.batch_key or "",
         [rt.line_fact(x[3].source, x[3].relation, x[3].target).id for x in pending],
     )
-    for w, f, t, ln, cls, _rk in pending:
-        if rt.line_fact(ln.source, ln.relation, ln.target).id in already and classes is not None:
-            continue  # 前に 1 行ずつ ✓ 済み（確かめが既にある）。重ねて書かない
-        exists = await themes._line_exists(client, ln)
+    for w, f, t, ln, cls, in_skip in pending:
+        key = (ln.source, ln.relation, ln.target)
+        exists = key in state
+        # 飛ばしてよいのは「その線が今ストアに在る」ときだけ。人が手で消した線をこの ✓ が置き直す
+        # なら、確かめを宣言する（種の行＝別の手番の ✓ で一緒に確定／この手番で ✓ 済みの行＝文の位置）
+        if exists:
+            if in_skip:
+                continue  # 種の行（既にある確定の物を下書きへ読み込んだだけ）
+            if rt.line_fact(*key).id in already and classes is not None:
+                continue  # 前に 1 行ずつ ✓ 済み（確かめが既にある）。重ねて書かない
+        elif in_skip:
+            cls = ROW_OTHER_TURN
         if not exists:
             intent, says, evidence = rt.INTENT_WRITE, "relation", tuple(ln.evidence)
         else:
-            before = await themes._evidence_of(client, ln) if ln.evidence else set()
+            before = state[key]
             fresh = tuple(e for e in ln.evidence if e not in before)
             intent = rt.INTENT_EVIDENCE if fresh else rt.INTENT_NOTHING
             says, evidence = "evidence-added", fresh
@@ -2237,15 +2246,15 @@ async def declare_commit_plan(
     ``nothing``）。
     機械が足す線（接地など）には書かない。失敗は :class:`RecordWriteFailed`。"""
     confirmer = ticket.confirmer or (rec.AGENT_PERSON, "local-user")
+    state = await themes._lines_state(client, [x for x in plan.lines if not x.machine])
     for ln in plan.lines:
         if ln.machine:
             continue
-        exists = await themes._line_exists(client, ln)
-        if not exists:
+        key = (ln.source, ln.relation, ln.target)
+        if key not in state:
             intent, says, evidence = rt.INTENT_WRITE, "relation", tuple(ln.evidence)
         else:
-            before = await themes._evidence_of(client, ln) if ln.evidence else set()
-            fresh = tuple(e for e in ln.evidence if e not in before)
+            fresh = tuple(e for e in ln.evidence if e not in state[key])
             intent = rt.INTENT_EVIDENCE if fresh else rt.INTENT_NOTHING
             says, evidence = "evidence-added", fresh
         from asterism import confirmed_store as cs
