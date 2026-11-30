@@ -254,7 +254,7 @@ def test_third_step_failure_keeps_the_operation_and_the_sweep_settles_it() -> No
         first = await rs.sweep_pending(c, {rec.ENTRY_KNOWLEDGE: sweeper})
         assert first["settled"] == 1
         second = await rs.sweep_pending(c, {rec.ENTRY_KNOWLEDGE: sweeper})
-        assert second == {"pending": 0, "settled": 0, "aborted": 0, "kept": 0}
+        assert second == {"pending": 0, "settled": 0, "aborted": 0, "kept": 0, "undecidable": {}}
         await rs.sync_placements(c)
         rep = await _report(c)
         assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
