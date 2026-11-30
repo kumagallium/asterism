@@ -695,3 +695,27 @@ def test_undeclared_check_catches_an_entry_that_forgets_to_declare(
     with TestClient(app, headers=_AUTH) as client:
         assert client.post(f"/api/datasets/{dsid}/promote").status_code == 200
         assert _undeclared(client) == {"design": 1}
+
+
+def test_x3_covers_whole_reply_turns_and_the_check_says_ok_when_everything_is_implemented(
+    tmp_path: Path,
+) -> None:
+    from asterism import records as rc
+
+    client, _sid, _turn_ = _confirm_whole(tmp_path)
+    with client:
+        rep = _check(client)
+        x3 = rep["mismatches"]["X3"]
+        assert "chat-turn" in x3["covers"] and x3["count"] == 0
+        assert rep["implemented_all"] is True and rep["ok"] is True
+        # わざと壊す: 確かめを全部消すと、返事全体の ✓ の手番が X3 に数えられ、全体の合否が落ちる
+        c = client.app.state.client
+        asyncio.run(
+            c.sparql_update(
+                f"DELETE WHERE {{ GRAPH <{rc.RECORDS_GRAPH}> {{ ?c a <{rc.rec('Confirmation')}> ; "
+                f"<{rc.rec('verb')}> ?v ; ?p ?o }} }}"
+            )
+        )
+        broken = _check(client)
+        assert broken["mismatches"]["X3"]["count"] >= 2  # 1 行の ✓ と返事全体の ✓
+        assert broken["ok"] is False
