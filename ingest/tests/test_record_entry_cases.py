@@ -348,13 +348,11 @@ def test_b_a_line_the_person_removed_is_awaiting_sync_until_the_sync_places_it_a
     assert out["after"]["mismatches"]["X2"]["count"] == 0
 
 
-def test_c_unconfirming_the_knowledge_that_placed_the_line_hides_the_chat_check_from_r1() -> (
+def test_c_unconfirming_the_knowledge_that_placed_the_line_counts_the_chat_check_in_r1() -> (
     None
 ):
-    """契約 §8 (c) は「話の確かめが R1『別の入口の操作で外れた』」と書くが、今の ``_r1`` は、
-    台帳の組の結び先に解決された線（``resolved_lines``）を候補から除く。知識が置いた線は必ず
-    結びを持つので、(c) の話の確かめは R1 に出ない（動きは変えない・実際の動きを固定して報告する）。
-    線の事実の軸（``/facts``）では、確かめはあるのに置かれていない（checked・not placed）。"""
+    """契約 §8 (c): 知識が置いた線に話の ✓ → 知識を取り消す → 線が消え、話の確かめが R1
+    「別の入口の操作で外れた」。結んだ組の確かめが取り消されたので、結び先の線を候補から除かない。"""
     c = _Client()
     pair, line = _pair("s1"), _line(A, B)
 
@@ -381,7 +379,8 @@ def test_c_unconfirming_the_knowledge_that_placed_the_line_hides_the_chat_check_
 
     out = _run(go())
     assert out["line"]["axes"]["checked"] is True and out["line"]["axes"]["placed"] is False
-    assert out["check"]["reports"]["R1"]["count"] == 0  # 契約の例は 1（実際の動きと違う）
+    r1 = out["check"]["reports"]["R1"]
+    assert r1["count"] == 1 and r1["by_cause"] == {"removed-by-other-entry": 1}
     assert out["check"]["mismatches"]["X1"]["count"] == 0
     assert out["check"]["mismatches"]["X2"]["count"] == 0
 
@@ -518,3 +517,70 @@ def test_the_sweep_tells_a_retract_the_rebuild_put_back_from_one_that_never_happ
 
     got = _run(go())
     assert got == {"rebuilt": "True", "never": "False"}
+
+
+# ---------------------------------------------------------------------------
+# R1: 結んだ組が今も確かめで効いている線だけを、線として数えない（反証 3）
+
+
+async def _chat_check_on_line(c: _Client, line: rt.FactRef) -> None:
+    async with rs.person_ticket(c, rec.ENTRY_CHAT, batch_key="sess:t1") as t:
+        t.declare(_confirm(line, at="2026-11-30T01:00:00+00:00"))
+        await rs.begin(c, t)
+
+
+async def _drop_line(c: _Client) -> None:
+    async with rs.machine_ticket(c, rt.ENTRY_KNOWLEDGE_SYNC) as t:
+        s, tt = cw.canonical_ends(REL, A, B)
+        await cw.remove_alignment(c, s, tt, REL, ticket=t)
+
+
+def test_r1_counts_the_chat_check_when_the_pair_was_denied() -> None:
+    """組への「違う」: 組の確かめが効かなくなるので、結び先の線の話の確かめを R1 に数える。"""
+    c = _Client()
+    pair, line = _pair("s1"), _line(A, B)
+
+    async def go() -> dict[str, Any]:
+        await _confirm_pair_and_place(c, [pair], A, B)
+        await _chat_check_on_line(c, line)
+        async with rs.person_ticket(c, rec.ENTRY_KNOWLEDGE) as t:
+            t.declare(
+                rt.Declaration(
+                    verb=rec.VERB_DENY, fact=pair, at="2026-11-30T02:00:00+00:00", on="fact"
+                )
+            )
+            await rs.begin(c, t)
+        await _drop_line(c)
+        return await _report(c)
+
+    r1 = _run(go())["reports"]["R1"]
+    assert r1["count"] == 1 and r1["by_cause"] == {"removed-by-other-entry": 1}
+
+
+def test_r1_counts_both_when_the_import_was_removed_but_the_chat_also_checked_the_line() -> None:
+    """取り込み元を外した（組の確かめは残り、線が外れた）。話も確かめた線は、組とは別に数える。"""
+    c = _Client()
+    pair, line = _pair("s1"), _line(A, B)
+
+    async def go() -> dict[str, Any]:
+        await _confirm_pair_and_place(c, [pair], A, B)
+        await _chat_check_on_line(c, line)
+        await _drop_line(c)
+        return await _report(c)
+
+    r1 = _run(go())["reports"]["R1"]
+    assert r1["count"] == 2
+    assert r1["by_cause"] == {"awaiting-sync": 1, "removed-by-other-entry": 1}
+
+
+def test_r1_does_not_double_count_a_line_checked_only_through_its_pair() -> None:
+    c = _Client()
+    pair = _pair("s1")
+
+    async def go() -> dict[str, Any]:
+        await _confirm_pair_and_place(c, [pair], A, B)
+        await _drop_line(c)
+        return await _report(c)
+
+    r1 = _run(go())["reports"]["R1"]
+    assert r1["count"] == 1 and r1["by_cause"] == {"awaiting-sync": 1}

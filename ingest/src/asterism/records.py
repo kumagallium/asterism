@@ -580,6 +580,9 @@ class Folded:
     checked: frozenset[str]
     #: checked のうち、自分の確かめでなく前提としてだけ入っている物（用語・問い）。
     premise_only: frozenset[str]
+    #: checked のうち、自分の（台帳の組でない）提案の確かめで効いている物。台帳の組の結び先の線が
+    #: 組を通してだけ確認済みか、別の入口の確かめも持つかの見分け（R1 が二重に数えないため）。
+    own_checked: frozenset[str]
     placed: frozenset[str]  # **置かれている**事実（その事実の最新の置いた記録が「置かれた」）
     placed_origin: Mapping[str, str]  # placed の事実 → 最新の「置かれた」の rec:origin
     checked_and_placed: frozenset[str]  # 確認済みで置かれている
@@ -755,6 +758,11 @@ def fold(
     premise = frozenset(presupposed) - denied
     checked = frozenset(((active | premise) - retracted) - replaced_set)
     premise_only = frozenset(f for f in checked if f not in active)
+    own_checked = frozenset(
+        by_id[pid].fact
+        for pid in supporting
+        if by_id[pid].fact not in bridges and by_id[pid].fact in checked
+    )
 
     # ----- 置かれているか -----
     last_placement: dict[str, tuple[_OrderKey, PlacementRecord]] = {}
@@ -796,6 +804,7 @@ def fold(
         needs_recheck=needs_recheck,
         checked=checked,
         premise_only=premise_only,
+        own_checked=own_checked,
         placed=placed,
         placed_origin=placed_origin,
         checked_and_placed=both,

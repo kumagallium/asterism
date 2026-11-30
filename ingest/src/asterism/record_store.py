@@ -1589,7 +1589,11 @@ async def _r1(
         k2 = (rec.normalize_time(r.at), r.id)
         if r.pair not in line_of_pair or k2 > line_of_pair[r.pair][0]:
             line_of_pair[r.pair] = (k2, r.line)
-    resolved_lines = {line for _, line in line_of_pair.values()}
+    # 結んだ組が**今も確かめの軸で効いている**線だけを、組の側の数え方に任せて候補から除く
+    # （組への「違う」・取り消しで組の確かめが無いなら、線の確かめを数える。契約 §8 (c)）
+    resolved_lines = {
+        line for pair, (_, line) in line_of_pair.items() if pair in folded.checked
+    } - set(folded.own_checked)  # 自分の（組でない）確かめも持つ線は、線として数える
     cands = sorted(
         f
         for f in folded.checked_not_placed
