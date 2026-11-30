@@ -39,7 +39,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import httpx
-from asterism import chat_sessions, documents, shared_vocab
+from asterism import chat_sessions, documents, record_store, records, shared_vocab
 from asterism.class_schema import class_labels
 from asterism.mapping_ir_read import read_mapping_ir
 from asterism.record_ticket import RecordTicket, carry_headers
@@ -1305,15 +1305,24 @@ async def discard_dataset(
         return True
     if (data.get("meta") or {}).get("promoted"):
         return True
-    http = make_http(app, token, {})
+    client = getattr(app.state, "client", None)
+    # 内部の呼びは機械の札を開いて運ぶ（運ばないと、人の札が開く）
+    ctx = (
+        record_store.machine_ticket(client, records.ENTRY_CHAT)
+        if client is not None
+        else contextlib.nullcontext(None)
+    )
     try:
-        res = await http.delete(f"/api/datasets/{dataset_id}")
-        return res.status_code in (200, 202, 204, 404)
+        async with ctx as ticket:
+            http = make_http(app, token, {}, ticket=ticket)
+            try:
+                res = await http.delete(f"/api/datasets/{dataset_id}")
+                return res.status_code in (200, 202, 204, 404)
+            finally:
+                await http.aclose()
     except Exception:
         logger.warning("attach: discard failed", exc_info=True)
         return False
-    finally:
-        await http.aclose()
 
 
 def interrupted_reply(lang: str) -> dict:

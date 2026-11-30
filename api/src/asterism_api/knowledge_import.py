@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 from collections.abc import Awaitable, Callable, Sequence
@@ -28,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from asterism import knowledge_bundle as kb
-from asterism import ledger_answer
+from asterism import ledger_answer, record_store, records
 from asterism import pair_relations as pr
 from fastapi import FastAPI, HTTPException, Request
 
@@ -74,6 +75,14 @@ def _now() -> str:
 
 def _busy_message(source: str, kind: str) -> str:
     return f"{source} は別の作業 ({kind}) が走っている途中です"
+
+
+def _machine_ticket(app: FastAPI) -> Any:
+    """内部の呼びが運ぶ機械の札（ストアが無ければ札なし）。"""
+    client = getattr(app.state, "client", None)
+    if client is None:
+        return contextlib.nullcontext(None)
+    return record_store.machine_ticket(client, records.ENTRY_KNOWLEDGE)
 
 
 def _hold(app: FastAPI, source: str, kind: str) -> None:
@@ -510,7 +519,11 @@ def register_knowledge_import_routes(
                 raise HTTPException(500, "台帳を更新できませんでした") from exc
             meta = registry.load_meta(root, dataset_id) or {}
             try:
-                async with make_http(app, cfg.api_token, {}) as http:
+                # 内部の呼びは機械の札を開いて運ぶ（運ばないと、人の札が開く）
+                async with (
+                    _machine_ticket(app) as ticket,
+                    make_http(app, cfg.api_token, {}, ticket=ticket) as http,
+                ):
                     if meta.get("promoted"):  # 引用してきた版は消さずに取り下げる
                         res = await http.post(f"/api/datasets/{dataset_id}/retract")
                     else:  # 公開前（途中で止まった写し）は消してよい

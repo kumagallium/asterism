@@ -245,3 +245,26 @@ def test_the_sweep_removes_a_write_whose_ledger_never_changed(tmp_path: Path) ->
         assert out["aborted"] == 1
         assert _records(client, entry="knowledge") == []
         assert asyncio.run(record_store.sweep_pending(c, env.app.state.record_sweepers))["pending"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 内部の呼びが札を運ぶ（取り込み元を外す）
+
+
+def test_removing_an_import_retracts_under_a_machine_ticket(tmp_path: Path) -> None:
+    env = _RealEnv(tmp_path)
+    with TestClient(env.app, headers=_AUTH) as client:
+        env.copy(client)
+        placed = client.get(
+            "/api/records/placements", params={"kind": "design", "limit": 100}
+        ).json()["rows"]
+        assert placed and {r["outcome"] for r in placed} == {"placed"}
+        r = client.delete("/api/knowledge-imports/lab")
+        assert r.status_code == 200, r.text
+        rows = client.get(
+            "/api/records/placements", params={"kind": "design", "limit": 100}
+        ).json()["rows"]
+        removed = [x for x in rows if x["outcome"] == "removed"]
+        assert removed and all(x["by"].startswith("machine:") for x in removed)
+        assert not any(x["by"].startswith("person:") for x in rows if x["outcome"] == "removed")
+        assert _check(client)["mismatches"]["X1"]["count"] == 0
