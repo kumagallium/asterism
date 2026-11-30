@@ -2410,24 +2410,43 @@ async def _literal_predicates(client: OxigraphClient, graph_iri: str) -> list[di
 
 
 # The draft-stats correspondence card (kantan-mode ADR K12) counts data rows of
-# these persisted tabular sources only. Instrument text (.txt/.dat/.asc) has
-# preambles / logical records a bare line count would misread, and JSON/XML have
-# no "rows" — those are skipped rather than guessed. An .xlsx upload was already
-# converted to derived .csv files at attach, so it IS covered via those.
+# these persisted tabular sources only. JSON/XML have no "rows" — those are
+# skipped rather than guessed. An .xlsx upload was already converted to derived
+# .csv files at attach, so it IS covered via those.
 _ROW_COUNT_SUFFIXES = (".csv", ".tsv")
+# Instrument text has preambles / odd delimiters a bare line count would misread,
+# so it is counted through the SAME reader the ingest uses, under the dialect the
+# design pinned (``ast:sourceEncoding`` / … on the logical source) — never by
+# counting lines. Without this the chat reply for an attached .txt said "0 行".
+_ROW_COUNT_DIALECT_SUFFIXES = (".txt", ".dat", ".asc")
 
 
-def _count_source_rows(root: Path, dataset_id: str) -> dict[str, int]:
+def _count_source_rows(
+    root: Path, dataset_id: str, dialects: Mapping[str, SourceDialect] | None = None
+) -> dict[str, int]:
     """Header-excluded data-row counts of a dataset's persisted tabular source.
 
-    Best-effort by contract: only ``.csv`` / ``.tsv`` are counted (see
-    ``_ROW_COUNT_SUFFIXES``); a file that cannot be read is silently omitted —
-    the correspondence card is enrichment, never a gate. Quoted embedded
-    newlines are handled by the csv reader (a raw line count would overcount).
+    Best-effort by contract: ``.csv`` / ``.tsv`` are counted with the csv reader
+    (quoted embedded newlines are one row — a raw line count would overcount);
+    instrument text (``_ROW_COUNT_DIALECT_SUFFIXES``) is counted through
+    ``asterism.dialect.dialect_rows`` under its pinned dialect from ``dialects``
+    (``{source basename: SourceDialect}``; absent = the default read rules). A
+    file that cannot be read is silently omitted — the correspondence card is
+    enrichment, never a gate.
     """
     out: dict[str, int] = {}
     for path in registry.list_source_files(root, dataset_id):
         suffix = path.suffix.lower()
+        if suffix in _ROW_COUNT_DIALECT_SUFFIXES:
+            try:
+                from asterism.dialect import DEFAULT_DIALECT, dialect_rows
+
+                dialect = (dialects or {}).get(path.name) or DEFAULT_DIALECT
+                rows = sum(1 for _ in dialect_rows(path, dialect))
+            except (OSError, UnicodeError, LookupError, csv.Error, ImportError):
+                continue
+            out[path.name] = max(0, rows - 1)  # minus the header row
+            continue
         if suffix not in _ROW_COUNT_SUFFIXES:
             continue
         delimiter = "\t" if suffix == ".tsv" else ","
@@ -9538,7 +9557,16 @@ def build_app(
                     entry["curie"] = curie
                 classes.append(entry)
 
-        source_rows = await asyncio.to_thread(_count_source_rows, cfg.registry_root, dataset_id)
+        def _rows_by_source() -> dict[str, int]:
+            # Off the event loop: parsing the mapping's dialect annotations (rdflib)
+            # and reading every source file are both blocking.
+            try:
+                pinned = _dialected_sources(str(artifacts.get("mapping.rml.ttl") or ""))
+            except _DialectReadError:
+                pinned = {}  # enrichment only: an unreadable annotation just loses the count
+            return _count_source_rows(cfg.registry_root, dataset_id, pinned)
+
+        source_rows = await asyncio.to_thread(_rows_by_source)
         # `counted` separates "nothing has been taken in yet" from "the count
         # failed": without it the UI said the latter for both, which reads as an
         # error on a screen where nothing is wrong (2026-08-19 review).
