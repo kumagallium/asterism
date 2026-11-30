@@ -82,7 +82,7 @@ from asterism.ontology_projection import (
     project_mapping_ir,
     project_model_yaml,
 )
-from asterism.outer_mirror import OuterIO, OuterMirror, OuterWithdrawError
+from asterism.outer_mirror import HubBuilder, OuterIO, OuterMirror, OuterWithdrawError
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from asterism.prov_graph import prov_graph
 from asterism.query_tools import (
@@ -1856,6 +1856,28 @@ def _error_text(detail: object) -> str:
 # DEBOUNCED background rebuild, so a burst of device-feed batches coalesces into one
 # rebuild instead of running the O(new-rows) append into an O(all-shared) hub rebuild
 # per batch. Both are idempotent (drop + replace) and best-effort (never block).
+
+
+def make_outer_hub_builder(registry_root: Path) -> HubBuilder:
+    """外側のハブを、外側に在る公開中の物だけから作る口（取り下げた物の値が残らない）。
+    設定は登録簿から読む。写す役と ``asterism-outer`` の道具が共有する。"""
+
+    async def build(
+        io: OuterIO, perspective_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> None:
+        config = crosswalk_runtime.load_config(registry_root, perspective_id)
+        if config is None:
+            return
+        await crosswalk_runtime.build_hub(
+            io,
+            config,
+            built_at=datetime.now(UTC).isoformat(),
+            perspective_id=perspective_id,
+            concept_labels=_concept_labels_for_config(registry_root, config),
+            ticket=ticket,
+        )
+
+    return build
 
 
 async def _outer_startup_sync(mirror: OuterMirror) -> None:
@@ -6158,21 +6180,7 @@ def build_app(
             raise HTTPException(400, "Gemini needs an API key — set one in Settings")
         return _resolve_llm_inner(provider, model, api_base, api_key, max_tokens=max_tokens)
 
-    async def _outer_hub_builder(
-        io: OuterIO, perspective_id: str, ticket: record_ticket_mod.RecordTicket
-    ) -> None:
-        """外側のハブを、外側に在る公開中の物だけから作る（取り下げた物の値が残らない）。"""
-        config = crosswalk_runtime.load_config(cfg.registry_root, perspective_id)
-        if config is None:
-            return
-        await crosswalk_runtime.build_hub(
-            io,
-            config,
-            built_at=datetime.now(UTC).isoformat(),
-            perspective_id=perspective_id,
-            concept_labels=_concept_labels_for_config(cfg.registry_root, config),
-            ticket=ticket,
-        )
+    _outer_hub_builder = make_outer_hub_builder(cfg.registry_root)
 
     watcher_cfg = WatcherConfig(
         drop_root=cfg.drop_root,
@@ -6559,6 +6567,40 @@ def build_app(
         records_mod.ENTRY_CONSULT,
     ):
         app.state.record_sweepers.setdefault(_entry, record_store_mod.store_state_sweep)
+
+    # ------------------------------------------------------------------
+    # 外側のストア（内側から作る・保つ）の検査と道具。鍵が要る（内側の物を読むため）。
+    # ------------------------------------------------------------------
+
+    def _outer_mirror_or_404() -> OuterMirror:
+        mirror: OuterMirror | None = getattr(app.state, "outer_mirror", None)
+        if mirror is None:
+            raise HTTPException(404, "外側のストアが設定されていません")
+        return mirror
+
+    @app.get("/api/outer/check", dependencies=_write_auth)
+    async def outer_check(deep: bool = True) -> JSONResponse:
+        """グラフごとに、在るべきか・在るか・文の数（内側と外側）・印の差を返す。
+
+        食い違い（``mismatch``。0 でなければならない）と遅れ（``lag``）を数える。外側に内側の物が
+        漏れていないか（``leaks``・``probe_hits``）と、知っている違反 W2（外側に在る版の中の、
+        未確認の印つきの主語）の件数 ``w2_unconfirmed_subjects`` も返す。"""
+        mirror = _outer_mirror_or_404()
+        return JSONResponse(await mirror.check(deep=deep))
+
+    @app.post("/api/outer/sync", dependencies=_write_auth)
+    async def outer_sync() -> JSONResponse:
+        """遅れている分だけ外側へ合わせる。"""
+        mirror = _outer_mirror_or_404()
+        res = await mirror.sync(deep=True)
+        return JSONResponse(res.as_dict())
+
+    @app.post("/api/outer/rebuild", dependencies=_write_auth)
+    async def outer_rebuild() -> JSONResponse:
+        """外側を、在るべき姿へ全部合わせ直す（外側を空にしてからではなく、違う所を直す）。"""
+        mirror = _outer_mirror_or_404()
+        res = await mirror.rebuild()
+        return JSONResponse(res.as_dict())
 
     @app.get("/health")
     async def health() -> JSONResponse:

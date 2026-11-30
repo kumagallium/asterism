@@ -405,6 +405,11 @@ class OuterMirror:
         self.checkpoint: Callable[[str], None] | None = None
         #: 外側の直近の同期の結果（``/health`` 用）
         self._pending = False
+        #: 外側のハブを作るのに掛かった秒（直近）。重ければ、足す向きの合わせでは裏で作り直す。
+        self.last_hub_seconds = 0.0
+        self.hub_inline_limit_s = 2.0
+        self._hub_task: asyncio.Task[None] | None = None
+        self._hub_again = False
         self.last_error: str | None = None
         self.last_sync: dict[str, Any] | None = None
 
@@ -760,19 +765,56 @@ class OuterMirror:
             # 全部を作っている最中など。あとで 1 回追いつく（呼び手を長く待たせない）
             self._pending = True
             return None
+        # ハブは「遅れてよい物」: 作るのが重ければ（直近の実測）裏で作り直す。取り下げ・削除の
+        # 寄与を抜く向きは、``withdraw_dataset`` が先に済ませる（ここでは握らない）
+        defer = self.last_hub_seconds > self.hub_inline_limit_s
         try:
-            res = await self.sync(deep=False, defer_hub=False)
+            res = await self.sync(deep=False, defer_hub=defer)
             if force_hub:
-                async with self._lock:
-                    plan = await self.plan()
-                    r2 = SyncResult()
-                    await self._rebuild_hubs(plan, r2, only=None)
-                    res.hubs_rebuilt += r2.hubs_rebuilt
+                if defer:
+                    res.deferred_hub = True
+                else:
+                    async with self._lock:
+                        plan = await self.plan()
+                        r2 = SyncResult()
+                        await self._rebuild_hubs(plan, r2, only=None)
+                        res.hubs_rebuilt += r2.hubs_rebuilt
+            if res.deferred_hub:
+                self.schedule_hub()
             self.last_error = None
             return res
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
             raise
+
+    def schedule_hub(self) -> None:
+        """外側のハブを、裏で作り直す（重いとき）。すでに走っていれば、それが終わってから 1 回追いつく。"""
+        if self._hub_task is not None and not self._hub_task.done():
+            self._hub_again = True
+            return
+        self._hub_task = asyncio.create_task(self._hub_job(), name="asterism-outer-hub")
+
+    async def _hub_job(self) -> None:
+        while True:
+            self._hub_again = False
+            try:
+                async with self._lock:
+                    plan = await self.plan()
+                    await self._rebuild_hubs(plan, SyncResult(), only=None)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                logger.warning("outer hub rebuild failed (will be caught up)", exc_info=True)
+                return
+            if not self._hub_again:
+                return
+
+    async def drain(self) -> None:
+        """裏のハブの作り直しが終わるのを待つ（試験・停止のため）。"""
+        task = self._hub_task
+        if task is not None:
+            await asyncio.shield(task)
 
     async def _set_built(self, by: str) -> None:
         async with self._lock:
@@ -1021,10 +1063,13 @@ class OuterMirror:
         if self.hub_builder is None:
             return
         targets = list(only) if only is not None else list(plan.hubs)
+        t0 = time.monotonic()
         for hk in targets:
             t = _rt.RecordTicket(kind=_rt.TICKET_MACHINE, entry=_rt.ENTRY_HUB_REBUILD)
             await self.hub_builder(self.outer, self._perspective_of(hk), t)
             res.hubs_rebuilt.append(hk)
+        if targets:
+            self.last_hub_seconds = time.monotonic() - t0
         if only is None:
             sig = await self._hub_signature(plan)
             await self._record_synced(HUB_SIGNATURE_KEY, None, 0, sig)

@@ -238,3 +238,25 @@ async def test_remove_alignment_goes_outer_first_and_fails_with_inner_untouched(
     assert await triples_of(st.inner_client, align) == 0
     assert await triples_of(st.outer, align) == 0
     await _clean(st)
+
+
+async def test_heavy_hub_is_rebuilt_in_the_background_but_withdraw_never_is(st: Stores) -> None:
+    """ハブが重ければ（直近の実測）足す向きの合わせでは裏で作り直す。取り下げの寄与を抜く向きは先に済む。"""
+    hub = substrate.CANONICAL_GRAPH_BASE + "crosswalk"
+    await put(st.inner_client, hub, f"<{EX}hub/x> <{EX}fromGraph> <{EX}x> .")
+    async with _machine(st) as t:
+        await substrate.mark_graph_promoted(st.inner_client, hub, ticket=t)
+    await publish(st.inner_client, "ds-h1", 1, triples=f"<{EX}h/1> <{EX}p/name> {lit('h')} .")
+    await st.mirror.sync()
+    st.mirror.last_hub_seconds = 99.0  # 重いと実測された
+    await publish(st.inner_client, "ds-h2", 1, triples=f"<{EX}h/2> <{EX}p/name> {lit('h2')} .")
+    res = await st.mirror.sync_after()
+    assert res is not None and res.deferred_hub is True and res.hubs_rebuilt == []
+    await st.mirror.drain()
+    assert (await st.mirror.check())["lag"] == 0
+    assert await triples_of(st.outer, hub) == 2  # 外側に在る公開中の版（2 つ）から作り直した
+    # 取り下げの寄与は、重くても先に（その場で）抜く
+    st.mirror.last_hub_seconds = 99.0
+    before = await triples_of(st.outer, hub)
+    await st.mirror.withdraw_dataset("ds-h2")
+    assert await triples_of(st.outer, hub) == before - 1

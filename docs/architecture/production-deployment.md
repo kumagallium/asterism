@@ -95,6 +95,7 @@ docker compose -f compose.prod.yaml up -d --build
 ```
 
 - `oxigraph-inner` が今のボリュームを開き、api が起動時に内側の印を付ける。`oxigraph`（外側）は新しいボリュームで空のまま起きる
+- 外側（`oxigraph`）は `--timeout-s 60` で起こす（`--union-default-graph` は付けない）。api は起動時に外側を内側から作る（出来た印が無ければ全部。裏で走り、画面は先に動く）。巨大なストアで時間が掛かるときは、上げる前に `asterism-outer rebuild`（`--inner-url`・`--outer-url`）で作っておける。`GET /api/outer/check` で食い違い・遅れ・漏れを見る（鍵が要る）。外側へ届かない間、取り下げ・削除・線を外す操作は失敗する（外が答え続けないため）
 - 外に登録済みの MCP（Crucible の `asterism` など）が `asterism_prod_oxigraph` を `data` 網から指している場合は、**外側のストアが作られる段までは `asterism_prod_oxigraph_inner` に付け替える**（付け替えないと、名前が引けないか外側の空のストアに届き、内側は読めない）。[`crucible-registration.md`](crucible-registration.md) 参照
 - 未確認: 実際の本番機での手順の通し（この文書を書いた時点では手元の compose の構文と、今のボリュームを内側へ載せる定義までを確かめた）
 

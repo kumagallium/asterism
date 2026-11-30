@@ -116,17 +116,18 @@ def plan(metas: Iterable[dict[str, Any]], flags: dict[str, StoreFlag]) -> list[F
                         "（公開へ戻さない）",
                     )
                 )
-        elif flag is not None and flag.status == substrate.STATUS_PROMOTED:
-            if meta_retracted:
-                out.append(
-                    FlagFix(
-                        did,
-                        ACTION_META_PROMOTED,
-                        key,
-                        "ストアの旗は公開。meta.json を公開に直した（取り下げない）",
-                    )
+        elif flag is not None and flag.status == substrate.STATUS_PROMOTED and meta_retracted:
+            out.append(
+                FlagFix(
+                    did,
+                    ACTION_META_PROMOTED,
+                    key,
+                    "ストアの旗は公開。meta.json を公開に直した（取り下げない）",
                 )
+            )
         elif meta_promoted and not meta_retracted:
+            # 旗が無い（作り直した）か、旗は公開で meta も公開: 今までどおり meta の版へ旗を揃える
+            # （データの入れ替えの途中で落ちたとき、旗が古い版を指したままになる穴を、起動が直す）
             out.append(
                 FlagFix(
                     did,

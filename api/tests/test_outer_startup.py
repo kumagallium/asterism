@@ -225,3 +225,23 @@ def test_startup_builds_the_outer_store_and_unset_outer_is_unchanged(
     # 外側が未設定の形: 今までどおり（外側を作らない・/health は unset）
     h2 = _boot(tmp_path, inner, None)
     assert h2["outer_store"] == "unset"
+
+
+def test_publish_while_outer_was_down_is_caught_up_by_the_next_startup(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    """外側が止まっている間の公開（内側だけに入る）は、起動し直すと外側が追いつく。"""
+    inner, outer = real_pair
+    _did1, _key1, vg1 = _seed(tmp_path, inner, store="promoted")
+    _boot(tmp_path, inner, outer)
+    assert vg1 in _promoted_in(outer)
+    # 外側を使わずに（外側が止まっている形）内側だけで 2 つ目を公開する
+    _did2, _key2, vg2 = _seed(tmp_path, inner, store="promoted")
+    assert vg2 in _promoted_in(inner) and vg2 not in _promoted_in(outer)
+    app = build_app(_settings(tmp_path, inner, outer), start_watcher=False)
+    with TestClient(app):  # 起動すると外側が追いつく（裏で走るので、出るまで待つ）
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and vg2 not in _promoted_in(outer):
+            time.sleep(0.2)
+        assert vg2 in _promoted_in(outer)
+    assert vg1 in _promoted_in(outer)

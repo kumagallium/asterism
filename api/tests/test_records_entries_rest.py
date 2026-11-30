@@ -408,7 +408,7 @@ def test_whole_reply_confirm_killed_after_the_write_is_settled_by_the_sweep(
 # 契約 §8 (f): 取り下げが meta.json の書き込みだけ落ちる → 再起動 → R3
 
 
-def test_retract_failing_only_in_meta_json_stays_pending_and_the_restart_reports_r3(
+def test_retract_failing_only_in_meta_json_stays_pending_and_the_restart_keeps_it_retracted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from asterism_api import registry
@@ -435,14 +435,18 @@ def test_retract_failing_only_in_meta_json_stays_pending_and_the_restart_reports
             "/api/records/placements", params={"kind": "design", "limit": 100}
         ).json()["rows"]
         assert placed[0]["outcome"] == "removed"
-    # 再起動: meta.json は「公開中」のまま → 旗の立て直しが戻す → 取り下げは起きて戻った（R3）
+    # 再起動: meta.json は「公開中」のままだが、取り下げの正はストアの旗（H6 の解消・契約 §8.6 D6）。
+    # 旗の立て直しは公開へ戻さず、meta.json を旗に合わせる（R3＝取り下げたのに公開へ戻った版は 0 のまま）
     app2 = build_app(_settings(tmp_path), oxigraph_client=_OxClient(store), start_watcher=False)
     with TestClient(app2, headers=_AUTH) as client2:
         rows = [x for x in _recs(client2, entry="table") if x["verb"] == "retract"]
         assert [x["state"] for x in rows] == ["settled"]
         rep = _check(client2)
-        assert rep["reports"]["R3"]["count"] == 1
+        assert rep["reports"]["R3"]["count"] == 0
         assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+        assert client2.get("/health").json()["startup_fixes"] == 1
+        meta = registry.load_dataset(tmp_path / "registry", dsid)["meta"]  # type: ignore[index]
+        assert meta["status"] == "retracted"
 
 
 def test_retract_that_never_wrote_the_flag_is_swept_away(

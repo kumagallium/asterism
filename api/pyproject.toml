@@ -52,6 +52,7 @@ local = [
 asterism-api = "asterism_api.main:_main"
 asterism-local = "asterism_api.local:main"
 asterism-records-backfill = "asterism_api.records_backfill:_main"
+asterism-outer = "asterism_api.outer_cli:_main"
 
 [build-system]
 requires = ["hatchling"]

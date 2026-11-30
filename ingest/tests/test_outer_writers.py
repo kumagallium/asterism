@@ -24,6 +24,7 @@ OUTER_WRITE_ALLOWED: dict[str, str] = {
     "ingest/src/asterism/store_copy.py": "外側へ書くクライアントの定義",
     "ingest/src/asterism/outer_mirror.py": "写す役（外側へ書く唯一の役）",
     "api/src/asterism_api/main.py": "起動で外側のクライアントを作り、写す役へ渡す（自分では書かない）",
+    "api/src/asterism_api/outer_cli.py": "道具 asterism-outer（check・sync・rebuild）。写す役 OuterMirror を作って渡すだけで、自分では書かない",
     "ingest/src/asterism/store_role.py": "印の確かめ（外側の印を書く）。取り違えの検査の部品",
     "ingest/src/asterism/store_outer.py": "docstring の言及だけ",
     "ingest/src/asterism/store_inner.py": "docstring の言及だけ",
