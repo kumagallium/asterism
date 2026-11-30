@@ -255,7 +255,7 @@ def test_the_sweep_removes_a_write_whose_ledger_never_changed(tmp_path: Path) ->
 # 内部の呼びが札を運ぶ（取り込み元を外す）
 
 
-def test_removing_an_import_retracts_under_a_machine_ticket(tmp_path: Path) -> None:
+def test_removing_an_import_retracts_under_the_persons_ticket(tmp_path: Path) -> None:
     env = _RealEnv(tmp_path)
     with TestClient(env.app, headers=_AUTH) as client:
         env.copy(client)
@@ -269,8 +269,9 @@ def test_removing_an_import_retracts_under_a_machine_ticket(tmp_path: Path) -> N
             "/api/records/placements", params={"kind": "design", "limit": 100}
         ).json()["rows"]
         removed = [x for x in rows if x["outcome"] == "removed"]
-        assert removed and all(x["by"].startswith("machine:") for x in removed)
-        assert not any(x["by"].startswith("person:") for x in rows if x["outcome"] == "removed")
+        # 取り込み元を外すのは人の操作: 人の札が運ばれ、取り下げは人が外した事になる
+        assert removed and all(x["by"].startswith("person:") for x in removed)
+        assert not any(x["by"].startswith("machine:") for x in rows if x["outcome"] == "removed")
         assert _check(client)["mismatches"]["X1"]["count"] == 0
 
 

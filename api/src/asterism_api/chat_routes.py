@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import unicodedata
@@ -1320,6 +1321,37 @@ def register_chat(
             status_code=409,
         )
 
+    async def _declare_withdraw(
+        ticket: RecordTicket, turns: list[dict], at: str, *, rows: int | None = None
+    ) -> None:
+        """未確認の返事を戻す（引っ込める）の確かめを①で書く。相手は戻す手番のまとまり、件数は
+        戻した行の数。戻す手番は画面で特定されるが、中身の指紋は運ばない（``decided-by-person``・
+        ``no-fingerprint``）。ストアには触らない。書けなければ 503（何も戻さない）。"""
+        if not turns:
+            return
+        first = turns[0]
+        n = rows if rows is not None else sum(
+            len((t.get("reply") or {}).get("ops") or []) for t in turns
+        )
+        ticket.declare(
+            rt.Declaration(
+                verb=records.VERB_WITHDRAW,
+                fact=None,
+                at=at,
+                on="batch",
+                kind=records.KIND_DECIDED_BY_PERSON,
+                basis=records.BASIS_NO_FINGERPRINT,
+                count=n,
+                batch_entry=records.ENTRY_PAPER if first.get("paper") else records.ENTRY_CHAT,
+                batch_key=str(first.get("batch") or ""),
+            )
+        )
+        try:
+            await record_store.begin(_client(), ticket)
+        except Exception as exc:
+            logger.warning("chat revert: could not write the record", exc_info=True)
+            raise HTTPException(503, "確かめの記録を書けませんでした") from exc
+
     async def _revert_confirmed(
         session: dict, target: dict, lang: str, ticket: RecordTicket
     ) -> JSONResponse:
@@ -1459,13 +1491,26 @@ def register_chat(
                 reverted_ids = [turn_id]
                 if is_suggestion or target.get("attachment") or target.get("attach_run"):
                     if is_suggestion:
-                        if not await chat_attach.revert_suggestion(
-                            app, target, token=cfg.api_token
-                        ):
-                            why = chat_turns._REVERT_FAILED["en" if lang == "en" else "ja"]
-                            return _revert_failed(
-                                session, target, lang, [{"what": "dismiss", "reason": why}]
+                        async with record_tickets.person(
+                            request,
+                            records.ENTRY_CHAT,
+                            single_user=cfg.single_user,
+                            batch_key=target.get("batch"),
+                        ) as ticket:
+                            await _declare_withdraw(
+                                ticket,
+                                [target],
+                                _now(),
+                                rows=len((target.get("reply") or {}).get("suggestions") or []),
                             )
+                            if not await chat_attach.revert_suggestion(
+                                app, target, token=cfg.api_token
+                            ):
+                                ticket.leave_pending = True  # 戻せなかった。片づけが決める
+                                why = chat_turns._REVERT_FAILED["en" if lang == "en" else "ja"]
+                                return _revert_failed(
+                                    session, target, lang, [{"what": "dismiss", "reason": why}]
+                                )
                     else:  # 📎 の表・論文: 取り込んだ未公開のデータを消して、返事を戻す
                         if target.get("paper"):  # 12b: 論文が下書きに入れた差分も戻す
                             try:
@@ -1523,13 +1568,33 @@ def register_chat(
                     batch_key=target.get("batch"),
                 ) as ticket:
                     return await _revert_confirmed(session, target, lang, ticket)
-            try:
-                turn, undone = chat_turns.revert(
-                    session, turn_id, root=root, at=_now(), lang=lang
+            at = _now()
+            proposed = target is not None and target.get("state") == "proposed"
+            async with (
+                record_tickets.person(
+                    request,
+                    records.ENTRY_CHAT,
+                    single_user=cfg.single_user,
+                    batch_key=target.get("batch"),
                 )
-            except chat_turns.TurnRefused as exc:
-                raise _refused(exc) from exc
-            saved = chat_sessions.save_session(root, session)
+                if proposed
+                else contextlib.nullcontext(None)
+            ) as ticket:
+                if ticket is not None:
+                    # 戻される手番（この返事と、あとの未確認の返事）。書き換えの前に宣言する
+                    start = session["turns"].index(target)
+                    await _declare_withdraw(
+                        ticket,
+                        [t for t in session["turns"][start:] if chat_turns._is_theme_proposal(t)],
+                        at,
+                    )
+                try:
+                    turn, undone = chat_turns.revert(
+                        session, turn_id, root=root, at=at, lang=lang
+                    )
+                except chat_turns.TurnRefused as exc:
+                    raise _refused(exc) from exc
+                saved = chat_sessions.save_session(root, session)
             card = _draft_card(saved, lang)
         return JSONResponse(
             {"turn": turn, "session": _head(saved), "draft": card, "reverted": undone}
