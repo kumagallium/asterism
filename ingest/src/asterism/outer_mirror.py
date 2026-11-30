@@ -1,0 +1,1116 @@
+# ruff: noqa: E501, RUF001
+# RUF001: 利用者に見せる日本語の文言（全角括弧）。IRI・SPARQL の文字列には全角を入れない。
+"""外側のストアへ写す役（ADR ``proposal-confirmation-model.md`` 外側のストア）。
+
+**外側へ書けるのは、この役と、理由つきの許可リストに載せた物だけ**（取り込みの検査
+``tests/test_outer_writers.py``）。外側の中身は、内側の今の姿から**決まる**（外側だけに在る物は
+無い）。写す役は「在るべき姿」と「今の外側」を比べて、違う所だけを直す。なので、何度走らせても
+同じ・途中で止まっても続きから・いつでも作り直せる。
+
+在るべき姿（契約 §1.1・§8.4・§8.6）:
+
+* 版のグラフ — 公開中の版だけ（旗が ``promoted``。``liveGraph`` が指す版。旧い鍵のグラフは旗が在れば）
+* ``ontology/{id}``・``meta/{id}`` — 公開中のデータセットの分だけ
+* ``moved/{id}`` — 公開中のデータセットの、外側に在る ID へ辿り着く連鎖の行の全部
+* 旗 ``control`` — ``promoted`` と ``liveGraph`` の行だけ
+* 線・共通の語彙・関係の目録・操作の目録・取り込み元の目録 — 全部（線は端点が読み範囲に在る物だけ）
+* ハブ — 外側に在る公開中の物だけから作る
+* 控え（``outer-synced``）・出来た印（``outer-built``）・つないだ先の印 — 外側だけの物
+
+写し方:
+
+* 小さいグラフ — 仮のグラフ ``…/graph/outer-tmp/…`` へ入れ、入れ終わってから 1 回の更新（``MOVE``）で差し替える
+* 版 — 同じ名前へ直に入れ（外側の旗が指すまで読み手には見えない）、最後に旗を 1 回の更新で切り替える。
+  blank node を含む版は 1 回で（小分けにすると node が割れる）。含まない版は上限つきの小分け
+* グラフごとの「同じか」— 小さいグラフは中身の指紋・版は印と文の数。印は :mod:`asterism.outer_marks`
+
+外す向き（取り下げ・削除・線を外す・用語を消す）は、**外側が先**（:meth:`OuterMirror.withdraw_dataset`・
+:meth:`OuterMirror.apply_removal`）。失敗したら呼び手の操作も失敗にする。足す向きは内側が先で、
+失敗しても操作は成功のまま遅れとして残る（:meth:`OuterMirror.sync_after`）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import re
+import time
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, field
+from typing import Any, Final, Protocol
+
+from asterism import outer_marks, records, substrate
+from asterism import record_ticket as _rt
+from asterism.store_copy import OuterStoreWriter
+from asterism.store_outer import OuterStore
+from asterism.store_role import STORE_ROLE_GRAPH
+
+logger = logging.getLogger(__name__)
+
+_LC: Final[str] = substrate.LIFECYCLE_GRAPH_BASE
+#: 外側の控え（グラフごとに「写したときの印・文の数・指紋」）。
+OUTER_SYNCED_GRAPH: Final[str] = _LC + "outer-synced"
+#: 外側の「出来た印」。4b は、この印が無い外側を読まない。
+OUTER_BUILT_GRAPH: Final[str] = _LC + "outer-built"
+#: 仮のグラフの名前の頭（読み手が走査しない名前）。
+OUTER_TMP_BASE: Final[str] = _LC + "outer-tmp/"
+#: 削除したデータセットの語の控え（内側）。``…/graph/retired-terms/{id}``。
+RETIRED_TERMS_BASE: Final[str] = _LC + "retired-terms/"
+
+_AST: Final[str] = substrate.ASTERISM_NS
+SYNCED_MARK: Final[str] = _AST + "syncedMark"
+SYNCED_COUNT: Final[str] = _AST + "syncedCount"
+SYNCED_PRINT: Final[str] = _AST + "syncedPrint"
+SYNCED_SCOPE: Final[str] = _AST + "syncedScope"
+BUILT_AT: Final[str] = _AST + "builtAt"
+BUILT_BY: Final[str] = _AST + "builtBy"
+_BUILT_SUBJECT: Final[str] = "https://kumagallium.github.io/asterism/store/outer"
+HUB_SIGNATURE_KEY: Final[str] = _LC + "outer-hub-signature"
+
+#: 版を小分けに読む件数（1 回の読みの上限）。
+DEFAULT_CHUNK: Final[int] = 50_000
+#: 小さいグラフの上限（これを超えるグラフは「小さい」扱いにしない＝仮経由で写さない）。
+KN_REVIEW_STATE: Final[str] = "https://kumagallium.github.io/asterism/vocab/knowledge#reviewState"
+XW: Final[str] = "https://kumagallium.github.io/asterism/crosswalk/vocab#"
+
+_BNODE_SAFE = re.compile(r"[^A-Za-z0-9]")
+#: 旗のグラフの主語のうち、ハブの鍵（``canonical/crosswalk`` と ``canonical/crosswalk/<視点>``）を除く条件。
+#: 線のグラフ（``…/crosswalk/alignment``）はハブではない。
+_NOT_HUB_FILTER: Final[str] = (
+    f'FILTER(!(STR(?c) = "{substrate.CANONICAL_GRAPH_BASE}crosswalk" '
+    f'|| STRSTARTS(STR(?c), "{substrate.CANONICAL_GRAPH_BASE}crosswalk/")) '
+    f'|| STR(?c) = "{substrate.ALIGNMENT_GRAPH}")'
+)
+
+Row = tuple[str, str, str]
+
+
+class OuterMirrorError(RuntimeError):
+    """外側へ合わせられなかった。"""
+
+
+class OuterWithdrawError(OuterMirrorError):
+    """外す向きで、外側から外せなかった（呼び手の操作も失敗にする）。"""
+
+
+class _Reader(Protocol):
+    async def sparql_select(self, query: str) -> dict[str, object]: ...
+
+
+# ---------------------------------------------------------------------------
+# 外側へ読み書きする口（この module だけが作る）
+
+
+class OuterIO:
+    """外側を読み、書く。**書ける物はこれだけ**（``OuterStoreWriter`` を包む）。
+
+    ``substrate`` の関数（``canonical_graphs``・``chunked_drop_graph`` など）や ``build_hub`` が
+    受け取る「読み書きできるクライアント」の形に合わせてある。
+    """
+
+    def __init__(self, reader: OuterStore, writer: OuterStoreWriter) -> None:
+        self._reader = reader
+        self._writer = writer
+
+    async def sparql_select(self, query: str) -> dict[str, object]:
+        return await self._reader.sparql_select(query)
+
+    async def sparql_construct(self, query: str) -> str:
+        return await self._reader.sparql_construct(query)
+
+    async def sparql_ask(self, query: str) -> bool:
+        return await self._reader.sparql_ask(query)
+
+    async def graph_triple_count(self, graph_iri: str) -> int:
+        return await self._reader.graph_triple_count(graph_iri)
+
+    async def sparql_update(self, update: str) -> None:
+        await self._writer.sparql_update(update)
+
+    async def post_turtle_bytes(self, payload: bytes, graph_iri: str | None = None) -> int:
+        return await self._writer.post_turtle_bytes(payload, graph_iri)
+
+    async def ping(self) -> bool:
+        return await self._reader.ping()
+
+    async def aclose(self) -> None:
+        await self._writer.aclose()
+        await self._reader.aclose()
+
+
+# ---------------------------------------------------------------------------
+# 行（N-Triples の項）と指紋
+
+
+def _nt_iri(v: str) -> str:
+    return f"<{v}>"
+
+
+def _esc(s: str) -> str:
+    return (
+        s.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+        .replace("\t", "\\t")
+    )
+
+
+def nt_term(b: dict[str, Any]) -> str:
+    """SPARQL の結果の 1 つの値を、N-Triples の項にする。"""
+    t = b.get("type")
+    v = str(b.get("value", ""))
+    if t == "uri":
+        return _nt_iri(v)
+    if t == "bnode":
+        return "_:b" + _BNODE_SAFE.sub("", v)
+    lang = b.get("xml:lang")
+    if lang:
+        return f'"{_esc(v)}"@{lang}'
+    dt = b.get("datatype")
+    if dt and dt != "http://www.w3.org/2001/XMLSchema#string":
+        return f'"{_esc(v)}"^^<{dt}>'
+    return f'"{_esc(v)}"'
+
+
+def rows_to_ntriples(rows: Iterable[Row]) -> bytes:
+    return "".join(f"{s} {p} {o} .\n" for s, p, o in rows).encode("utf-8")
+
+
+def fingerprint(rows: Iterable[Row]) -> str:
+    """文を並べた物のハッシュ。blank node の名前には依らない（写すと名前が変わるため）。"""
+
+    def anon(x: str) -> str:
+        return "_:" if x.startswith("_:") else x
+
+    lines = sorted(f"{anon(s)} {anon(p)} {anon(o)}" for s, p, o in rows)
+    h = hashlib.sha256()
+    for ln in lines:
+        h.update(ln.encode("utf-8"))
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def _bindings(data: dict[str, object]) -> list[dict[str, Any]]:
+    results: Any = data.get("results", {})
+    return list(results.get("bindings", [])) if isinstance(results, dict) else []
+
+
+async def _select_rows(reader: _Reader, query: str) -> list[Row]:
+    out: list[Row] = []
+    for b in _bindings(await reader.sparql_select(query)):
+        out.append((nt_term(b["s"]), nt_term(b["p"]), nt_term(b["o"])))
+    return out
+
+
+async def _ask(reader: _Reader, query: str) -> bool:
+    data = await reader.sparql_select(query)
+    return bool(data.get("boolean", False))
+
+
+async def _count(reader: _Reader, where: str) -> int:
+    data = await reader.sparql_select(f"SELECT (COUNT(*) AS ?c) WHERE {{ {where} }}")
+    bs = _bindings(data)
+    return int(bs[0]["c"]["value"]) if bs else 0
+
+
+def _sha(parts: Iterable[str]) -> str:
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+async def _graph_names_with_prefix(reader: _Reader, prefix: str) -> list[str]:
+    data = await reader.sparql_select(
+        f'SELECT DISTINCT ?g WHERE {{ GRAPH ?g {{}} FILTER(STRSTARTS(STR(?g), "{prefix}")) }} ORDER BY ?g'
+    )
+    return [b["g"]["value"] for b in _bindings(data)]
+
+
+async def _has_triples(reader: _Reader, graph: str) -> bool:
+    return await _ask(reader, f"ASK {{ GRAPH <{graph}> {{ ?s ?p ?o }} }}")
+
+
+# ---------------------------------------------------------------------------
+# 行の選び手（契約 §8.5）
+
+
+class RowSelector:
+    """版を写すときに通す行を選ぶ。P0 は「全部通す」。
+
+    ``where(graph)`` は ``?s ?p ?o`` を束縛する SPARQL の本体。数える・読むの両方で同じ物を使う
+    （数えた件数と写した件数が食い違わない）。
+    """
+
+    name = "all"
+
+    def where(self, graph: str) -> str:
+        return f"GRAPH <{graph}> {{ ?s ?p ?o }}"
+
+
+class DropUnconfirmed(RowSelector):
+    """未確認の印（``kn:reviewState`` が ``verified`` でない）の付いた主語の行を落とす。
+
+    P0 では使わない（切り替えれば効くことをテストで確かめる）。閉じる段は P3（W2）。"""
+
+    name = "drop-unconfirmed"
+
+    def where(self, graph: str) -> str:
+        return (
+            f"GRAPH <{graph}> {{ ?s ?p ?o }} "
+            f"FILTER NOT EXISTS {{ GRAPH <{graph}> {{ ?s <{KN_REVIEW_STATE}> ?rs_ }} "
+            f'FILTER(STR(?rs_) != "verified") }}'
+        )
+
+
+def w2_query(graphs: Iterable[str]) -> str | None:
+    """外側に在る未確認の行（知っている違反 W2）を数える問い。版が無ければ ``None``。"""
+    gs = list(graphs)
+    if not gs:
+        return None
+    vals = " ".join(f"<{g}>" for g in gs)
+    return (
+        "SELECT (COUNT(DISTINCT ?s) AS ?c) WHERE { "
+        f"VALUES ?g {{ {vals} }} GRAPH ?g {{ ?s <{KN_REVIEW_STATE}> ?rs }} "
+        'FILTER(STR(?rs) != "verified") }'
+    )
+
+
+# ---------------------------------------------------------------------------
+# 在るべき姿
+
+
+@dataclass
+class SmallSpec:
+    """小さいグラフ 1 つ。``fetch`` が、在るべき行（内側から）を返す。"""
+
+    graph: str
+    kind: str
+    fetch: Callable[[], Awaitable[list[Row]]]
+    #: 在るべき行が、ほかのグラフの姿（公開中の一覧・非公開の語）にも依るときの署名
+    #: （線・引っ越しの案内）。控えた署名と違えば遅れ。
+    scope: str = ""
+
+
+@dataclass
+class Plan:
+    #: 版のグラフ → それを指す鍵
+    versions: dict[str, str] = field(default_factory=dict)
+    #: 旗の行（ハブ以外の公開中の鍵 → ``liveGraph`` か ``None``）
+    control: dict[str, str | None] = field(default_factory=dict)
+    #: 公開中のハブの鍵（外側で作る）
+    hubs: list[str] = field(default_factory=list)
+    smalls: dict[str, SmallSpec] = field(default_factory=dict)
+    published_ids: list[str] = field(default_factory=list)
+
+    def expected_graphs(self) -> set[str]:
+        out = set(self.versions) | set(self.smalls) | set(self.hubs)
+        out |= {
+            substrate.CONTROL_GRAPH_IRI,
+            STORE_ROLE_GRAPH,
+            OUTER_SYNCED_GRAPH,
+            OUTER_BUILT_GRAPH,
+        }
+        return out
+
+
+def _excluded_term(var: str, tag: str, published_ontologies: list[str]) -> str:
+    """``var`` が、読み範囲に無いデータセットだけの語か（取り下げ・未公開・削除）。
+
+    非公開の ``ontology/*`` か削除の控えに居て、共通の語彙にも公開中の ``ontology`` にも居ない語。
+    どのデータセットの語でもない語（標準の語）は含まない。"""
+    ont = substrate.ONTOLOGY_GRAPH_BASE
+    pubs = ", ".join(f"<{g}>" for g in published_ontologies)
+    not_in = f" && ?og{tag} NOT IN ({pubs})" if pubs else ""
+    pub_exists = (
+        f"FILTER NOT EXISTS {{ GRAPH ?pg{tag} {{ {var} ?pp{tag} ?po{tag} }} "
+        f"FILTER(?pg{tag} IN ({pubs})) }} "
+        if pubs
+        else ""
+    )
+    return (
+        f"{{ {{ GRAPH ?og{tag} {{ {var} ?px{tag} ?ox{tag} }} "
+        f'FILTER(STRSTARTS(STR(?og{tag}), "{ont}"){not_in}) }} '
+        f"UNION {{ GRAPH ?rg{tag} {{ {var} ?py{tag} ?oy{tag} }} "
+        f'FILTER(STRSTARTS(STR(?rg{tag}), "{RETIRED_TERMS_BASE}")) }} }} '
+        f"FILTER NOT EXISTS {{ GRAPH <{substrate.SHARED_VOCAB_GRAPH}> {{ {var} ?ps{tag} ?os{tag} }} }} "
+        f"{pub_exists}"
+    )
+
+
+def alignment_where(published_ontologies: list[str]) -> str:
+    """線のグラフのうち、外側へ載せる行（端点の全部が読み範囲に在るか標準の語）を選ぶ本体。
+    IRI の形ではなく、内側を読んで 1 回の問いで決める（契約 §8.4）。"""
+    g = substrate.ALIGNMENT_GRAPH
+    ends = f"?ap IN (<{XW}alignSource>, <{XW}alignTarget>)"
+    return (
+        f"GRAPH <{g}> {{ ?s ?p ?o }} "
+        f"FILTER NOT EXISTS {{ GRAPH <{g}> {{ ?s ?ap ?e }} FILTER({ends}) "
+        f"{_excluded_term('?e', 'a', published_ontologies)} }} "
+        f"FILTER NOT EXISTS {{ {_excluded_term('?s', 'b', published_ontologies)} }} "
+        f"FILTER(!isIRI(?o) || NOT EXISTS {{ {_excluded_term('?o', 'c', published_ontologies)} }})"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 写す役
+
+
+@dataclass
+class SyncResult:
+    copied: list[str] = field(default_factory=list)
+    dropped: list[str] = field(default_factory=list)
+    flag_changed: bool = False
+    hubs_rebuilt: list[str] = field(default_factory=list)
+    deferred_hub: bool = False
+    seconds: float = 0.0
+    skipped: list[str] = field(default_factory=list)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "copied": list(self.copied),
+            "dropped": list(self.dropped),
+            "flag_changed": self.flag_changed,
+            "hubs_rebuilt": list(self.hubs_rebuilt),
+            "deferred_hub": self.deferred_hub,
+            "skipped": list(self.skipped),
+            "seconds": round(self.seconds, 3),
+        }
+
+
+#: ハブを外側で作る口。``(外側の口, 視点の ID, 札) -> None``。呼び手（api）が登録簿の設定を読んで作る。
+HubBuilder = Callable[[OuterIO, str, _rt.RecordTicket], Awaitable[None]]
+
+
+class OuterMirror:
+    def __init__(
+        self,
+        inner: _Reader,
+        outer: OuterIO,
+        *,
+        hub_builder: HubBuilder | None = None,
+        selector: RowSelector | None = None,
+        chunk: int = DEFAULT_CHUNK,
+    ) -> None:
+        self.inner = inner
+        self.outer = outer
+        self.hub_builder = hub_builder
+        self.selector = selector or RowSelector()
+        self.chunk = max(1, int(chunk))
+        self._lock = asyncio.Lock()
+        #: 試験の注入口。名前つきの地点（``"before-flip"``・``"in-graph"`` など）で呼ぶ。
+        self.checkpoint: Callable[[str], None] | None = None
+        #: 外側の直近の同期の結果（``/health`` 用）
+        self.last_error: str | None = None
+        self.last_sync: dict[str, Any] | None = None
+
+    def _cp(self, name: str) -> None:
+        if self.checkpoint is not None:
+            self.checkpoint(name)
+
+    # -- 内側を読んで在るべき姿を作る ---------------------------------------------------
+
+    async def plan(self) -> Plan:
+        inner = self.inner
+        p = Plan()
+        data = await inner.sparql_select(
+            "SELECT ?c ?lg WHERE { GRAPH <" + substrate.CONTROL_GRAPH_IRI + "> { "
+            f'?c <{substrate.STATUS_PREDICATE}> "{substrate.STATUS_PROMOTED}" . '
+            f"OPTIONAL {{ ?c <{substrate.LIVE_GRAPH_PREDICATE}> ?lg }} }} }} ORDER BY ?c"
+        )
+        ids: list[str] = []
+        for b in _bindings(data):
+            c = b["c"]["value"]
+            lg = b["lg"]["value"] if "lg" in b else None
+            if substrate.is_hub_graph(c):
+                p.hubs.append(c)
+                continue
+            did = substrate.dataset_id_of_key(c)
+            if did is None and not substrate.is_alignment_graph(c):
+                continue  # 知らない形の鍵は写さない
+            vg = lg or c
+            if did is not None:
+                # 版のグラフは、中身が在る物だけ（鍵が公開でも空の鍵のグラフは置かない）
+                if await _has_triples(inner, vg):
+                    p.versions[vg] = c
+                    p.control[c] = lg
+                    ids.append(did)
+            else:
+                p.control[c] = lg
+        p.published_ids = sorted(set(ids))
+        pub_ont = [substrate.ontology_graph_iri(i) for i in p.published_ids]
+        marks = await outer_marks.read_marks(inner)
+        have_ont = set(await substrate.ontology_graphs(inner))
+        retired = await _graph_names_with_prefix(inner, RETIRED_TERMS_BASE)
+        align_scope = _sha(
+            ["pub:" + ",".join(p.published_ids)]
+            + [f"ont:{g}:{marks.get(g, '')}" for g in sorted(have_ont)]
+            + [f"ret:{g}:{marks.get(g, '')}" for g in retired]
+            + [f"sv:{marks.get(substrate.SHARED_VOCAB_GRAPH, '')}"]
+        )
+        moved_scope = _sha([f"v:{g}:{marks.get(g, '')}" for g in sorted(p.versions)])
+        # 線のグラフ（端点が読み範囲に無い線は載せない）
+        if substrate.ALIGNMENT_GRAPH in p.control and await _has_triples(
+            inner, substrate.ALIGNMENT_GRAPH
+        ):
+            where = alignment_where(pub_ont)
+
+            async def _align(where: str = where) -> list[Row]:
+                return await _select_rows(inner, f"SELECT ?s ?p ?o WHERE {{ {where} }}")
+
+            p.smalls[substrate.ALIGNMENT_GRAPH] = SmallSpec(
+                substrate.ALIGNMENT_GRAPH, "alignment", _align, align_scope
+            )
+        elif substrate.ALIGNMENT_GRAPH in p.control:
+            # 鍵は公開だが線が 0 本: 旗の行は外側にも置かない（中身の無い鍵を持ち込まない）
+            p.control.pop(substrate.ALIGNMENT_GRAPH)
+        # 固定の小さいグラフ（全部）
+        for g, kind in (
+            (substrate.SHARED_VOCAB_GRAPH, "vocab"),
+            (substrate.RELATION_CATALOG_GRAPH, "catalog"),
+            (substrate.OPERATION_CATALOG_GRAPH, "catalog"),
+            (substrate.SOURCE_CATALOG_GRAPH, "catalog"),
+        ):
+            if await _has_triples(inner, g):
+                p.smalls[g] = self._whole(g, kind)
+        # データセットごとの ontology / meta
+        have_meta = set(await substrate.meta_graphs(inner))
+        for did in p.published_ids:
+            og = substrate.ontology_graph_iri(did)
+            if og in have_ont and await _has_triples(inner, og):
+                p.smalls[og] = self._whole(og, "ontology")
+            mg = substrate.meta_graph_iri(did)
+            if mg in have_meta and await _has_triples(inner, mg):
+                p.smalls[mg] = self._whole(mg, "meta")
+        # 引っ越しの案内（外側に在る ID へ辿り着く連鎖の行）
+        have_moved = set(await substrate.moved_graphs(inner))
+        for did in p.published_ids:
+            mv = substrate.moved_graph_iri(did)
+            if mv in have_moved and await _has_triples(inner, mv):
+                p.smalls[mv] = SmallSpec(
+                    mv, "moved", self._moved_fetch(mv, set(p.versions)), moved_scope
+                )
+        return p
+
+    def _whole(self, graph: str, kind: str) -> SmallSpec:
+        inner = self.inner
+
+        async def _fetch() -> list[Row]:
+            return await _select_rows(
+                inner, f"SELECT ?s ?p ?o WHERE {{ GRAPH <{graph}> {{ ?s ?p ?o }} }}"
+            )
+
+        return SmallSpec(graph, kind, _fetch)
+
+    def _moved_fetch(
+        self, graph: str, version_graphs: set[str]
+    ) -> Callable[[], Awaitable[list[Row]]]:
+        inner, outer = self.inner, self.outer
+
+        async def _fetch() -> list[Row]:
+            rows = await _select_rows(
+                inner, f"SELECT ?s ?p ?o WHERE {{ GRAPH <{graph}> {{ ?s ?p ?o }} }}"
+            )
+            return await _moved_rows_reaching(outer, rows, sorted(version_graphs))
+
+        return _fetch
+
+    # -- 今の外側 --------------------------------------------------------------------------
+
+    async def _outer_graph_names(self) -> set[str]:
+        data = await self.outer.sparql_select("SELECT DISTINCT ?g WHERE { GRAPH ?g {} }")
+        return {b["g"]["value"] for b in _bindings(data) if b["g"]["type"] == "uri"}
+
+    async def _synced(self) -> dict[str, dict[str, str]]:
+        data = await self.outer.sparql_select(
+            f"SELECT ?g ?p ?o WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ ?g ?p ?o }} }}"
+        )
+        out: dict[str, dict[str, str]] = {}
+        for b in _bindings(data):
+            out.setdefault(b["g"]["value"], {})[b["p"]["value"]] = b["o"]["value"]
+        return out
+
+    async def _outer_control(self) -> dict[str, str | None]:
+        data = await self.outer.sparql_select(
+            "SELECT ?c ?lg WHERE { GRAPH <" + substrate.CONTROL_GRAPH_IRI + "> { "
+            f'?c <{substrate.STATUS_PREDICATE}> "{substrate.STATUS_PROMOTED}" . '
+            f"OPTIONAL {{ ?c <{substrate.LIVE_GRAPH_PREDICATE}> ?lg }} }} }}"
+        )
+        return {b["c"]["value"]: (b["lg"]["value"] if "lg" in b else None) for b in _bindings(data)}
+
+    async def _outer_control_rows(self) -> list[Row]:
+        return await _select_rows(
+            self.outer,
+            f"SELECT ?s ?p ?o WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ ?s ?p ?o }} }}",
+        )
+
+    def _expected_control_rows(self, plan: Plan) -> list[Row]:
+        rows: list[Row] = []
+        st = _nt_iri(substrate.STATUS_PREDICATE)
+        lgp = _nt_iri(substrate.LIVE_GRAPH_PREDICATE)
+        for key, lg in sorted(plan.control.items()):
+            rows.append((_nt_iri(key), st, f'"{substrate.STATUS_PROMOTED}"'))
+            if lg:
+                rows.append((_nt_iri(key), lgp, _nt_iri(lg)))
+        return rows
+
+    # -- 食い違いと遅れ -------------------------------------------------------------------
+
+    async def check(self, *, deep: bool = True, plan: Plan | None = None) -> dict[str, Any]:
+        """グラフごとに、在るべきか・在るか・文の数（内側と外側）・印の差を返す。
+
+        * 食い違い（0 でなければならない）: 在るべきでないグラフが外側に在る／在るべきグラフが
+          （控えが在るのに）無い／印が同じなのに文の数が違う
+        * 遅れ（数えて見せる）: 印が違う・指紋が違う・まだ写していない
+        """
+        plan = plan or await self.plan()
+        names = await self._outer_graph_names()
+        synced = await self._synced()
+        marks = await outer_marks.read_marks(self.inner)
+        rows: list[dict[str, Any]] = []
+        mismatch = 0
+        lag = 0
+
+        def add(
+            graph: str,
+            kind: str,
+            state: str,
+            **kw: Any,
+        ) -> None:
+            nonlocal mismatch, lag
+            if state == "mismatch":
+                mismatch += 1
+            elif state == "lag":
+                lag += 1
+            rows.append({"graph": graph, "kind": kind, "state": state, **kw})
+
+        for g in sorted(plan.versions):
+            rec_ = synced.get(g, {})
+            present = g in names
+            im, sm = marks.get(g), rec_.get(SYNCED_MARK)
+            if not present:
+                add(g, "version", "mismatch" if rec_ else "lag", present=False)
+            elif not rec_:
+                add(g, "version", "lag", present=True, reason="not synced")
+            elif (sm or "") != (im or ""):
+                add(g, "version", "lag", present=True, inner_mark=im, synced_mark=sm)
+            elif deep:
+                inner_n = await _count(self.inner, self.selector.where(g))
+                outer_n = await _count(self.outer, f"GRAPH <{g}> {{ ?s ?p ?o }}")
+                st = "ok" if inner_n == outer_n else "mismatch"
+                add(g, "version", st, present=True, inner_count=inner_n, outer_count=outer_n)
+            else:
+                add(g, "version", "ok", present=True)
+        for g, spec in sorted(plan.smalls.items()):
+            rec_ = synced.get(g, {})
+            present = g in names
+            im, sm = marks.get(g), rec_.get(SYNCED_MARK)
+            if not present:
+                add(g, spec.kind, "mismatch" if rec_ else "lag", present=False)
+                continue
+            if not rec_:
+                add(g, spec.kind, "lag", present=True, reason="not synced")
+            elif (sm or "") != (im or "") or rec_.get(SYNCED_SCOPE, "") != spec.scope:
+                add(g, spec.kind, "lag", present=True, inner_mark=im, synced_mark=sm)
+            elif deep:
+                want = fingerprint(await spec.fetch())
+                have = fingerprint(
+                    await _select_rows(
+                        self.outer, f"SELECT ?s ?p ?o WHERE {{ GRAPH <{g}> {{ ?s ?p ?o }} }}"
+                    )
+                )
+                add(g, spec.kind, "ok" if want == have else "lag", present=True)
+            else:
+                add(g, spec.kind, "ok", present=True)
+        # 旗
+        want_c = fingerprint(self._expected_control_rows(plan))
+        out_ctl = await self._outer_control()
+        hub_keys = {k for k in out_ctl if substrate.is_hub_graph(k)}
+        have_c = fingerprint(
+            [
+                r
+                for r in await self._outer_control_rows()
+                if not substrate.is_hub_graph(r[0].strip("<>"))
+            ]
+        )
+        add(
+            substrate.CONTROL_GRAPH_IRI,
+            "control",
+            "ok" if want_c == have_c else "lag",
+            present=substrate.CONTROL_GRAPH_IRI in names,
+        )
+        # ハブ
+        for hk in sorted(plan.hubs):
+            if hk in hub_keys and hk in names:
+                st = "ok"
+                if (
+                    synced.get(HUB_SIGNATURE_KEY, {}).get(SYNCED_PRINT)
+                ) != await self._hub_signature(plan, synced):
+                    st = "lag"
+                add(hk, "hub", st, present=True)
+            else:
+                add(hk, "hub", "lag", present=hk in names)
+        # 在るべきでない物
+        expected = plan.expected_graphs()
+        leaks = sorted(n for n in names if n not in expected)
+        for g in leaks:
+            add(g, "unexpected", "mismatch", present=True)
+        for hk in sorted(hub_keys - set(plan.hubs)):
+            add(hk, "unexpected-hub", "mismatch", present=True)
+        probes = await self._probe_forbidden(plan)
+        w2 = await self.count_unconfirmed(plan)
+        built = await self.built_info()
+        return {
+            "graphs": rows,
+            "mismatch": mismatch,
+            "lag": lag,
+            "leaks": leaks,
+            "probe_hits": probes,
+            "w2_unconfirmed_subjects": w2,
+            "built": built,
+            "selector": self.selector.name,
+        }
+
+    async def count_unconfirmed(self, plan: Plan | None = None) -> int:
+        """知っている違反 W2: 外側に在る版の中の、未確認の印つきの主語の数。"""
+        plan = plan or await self.plan()
+        q = w2_query(g for g in plan.versions)
+        if q is None:
+            return 0
+        bs = _bindings(await self.outer.sparql_select(q))
+        return int(bs[0]["c"]["value"]) if bs else 0
+
+    async def _probe_forbidden(self, plan: Plan) -> list[str]:
+        """名前を指定して引いても 0 件のはずの物（記録・内側の版で公開でない物）。"""
+        cands = {records.RECORDS_GRAPH}
+        try:
+            for g in await substrate.all_version_graphs(self.inner):
+                if g not in plan.versions:
+                    cands.add(g)
+        except Exception:  # 探す道具が落ちても検査は続ける
+            logger.debug("probe: version listing failed", exc_info=True)
+        hits: list[str] = []
+        for g in sorted(cands):
+            if await _has_triples(self.outer, g):
+                hits.append(g)
+        return hits
+
+    async def built_info(self) -> dict[str, str] | None:
+        data = await self.outer.sparql_select(
+            f"SELECT ?p ?o WHERE {{ GRAPH <{OUTER_BUILT_GRAPH}> {{ <{_BUILT_SUBJECT}> ?p ?o }} }}"
+        )
+        bs = _bindings(data)
+        if not bs:
+            return None
+        return {b["p"]["value"]: b["o"]["value"] for b in bs}
+
+    async def _hub_signature(
+        self, plan: Plan, synced: dict[str, dict[str, str]] | None = None
+    ) -> str:
+        """ハブの元（外側の版と線と語彙）が変わったかを見る署名。"""
+        synced = synced if synced is not None else await self._synced()
+        parts: list[str] = []
+        for g in sorted(plan.versions):
+            r = synced.get(g, {})
+            parts.append(f"{g}|{r.get(SYNCED_MARK, '')}|{r.get(SYNCED_COUNT, '')}")
+        for g in (substrate.ALIGNMENT_GRAPH, substrate.SHARED_VOCAB_GRAPH):
+            parts.append(f"{g}|{synced.get(g, {}).get(SYNCED_PRINT, '')}")
+        parts.append("hubs:" + ",".join(sorted(plan.hubs)))
+        return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+    # -- 同期 ----------------------------------------------------------------------------------
+
+    async def sync(
+        self, *, deep: bool = False, full: bool = False, defer_hub: bool = False
+    ) -> SyncResult:
+        """遅れている分だけ合わせる。``full`` は全部（在るべき姿へ合わせる＝``rebuild``）。"""
+        async with self._lock:
+            return await self._sync_locked(deep=deep, full=full, defer_hub=defer_hub)
+
+    async def rebuild(self, *, defer_hub: bool = False) -> SyncResult:
+        """全部を作り直す。外側を空にしてから、ではなく、在るべき姿へ合わせる。"""
+        res = await self.sync(deep=True, full=True, defer_hub=defer_hub)
+        await self._set_built("rebuild")
+        return res
+
+    async def ensure_built(self) -> SyncResult:
+        """起動時: 出来た印が無ければ全部を作る。在れば、食い違いと遅れを直す。"""
+        info = await self.built_info()
+        if info is None:
+            return await self.rebuild()
+        res = await self.sync(deep=True)
+        return res
+
+    async def sync_after(self, graphs: Iterable[str] = ()) -> SyncResult | None:
+        """足す向きの書き込みのあと（札を閉じるとき・直に書く関数の最後）。
+
+        ハブのグラフが入っていれば、その視点を作り直す対象に数える。"""
+        force_hub = any(substrate.is_hub_graph(g) for g in graphs)
+        try:
+            res = await self.sync(deep=False, defer_hub=False)
+            if force_hub:
+                async with self._lock:
+                    plan = await self.plan()
+                    r2 = SyncResult()
+                    await self._rebuild_hubs(plan, r2, only=None)
+                    res.hubs_rebuilt += r2.hubs_rebuilt
+            self.last_error = None
+            return res
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            raise
+
+    async def _set_built(self, by: str) -> None:
+        async with self._lock:
+            await self.outer.sparql_update(
+                f"DELETE WHERE {{ GRAPH <{OUTER_BUILT_GRAPH}> {{ <{_BUILT_SUBJECT}> ?p ?o }} }} ; "
+                f"INSERT DATA {{ GRAPH <{OUTER_BUILT_GRAPH}> {{ <{_BUILT_SUBJECT}> "
+                f'<{BUILT_AT}> "{time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}" ; '
+                f'<{BUILT_BY}> "{by}" }} }}'
+            )
+
+    async def _record_synced(
+        self, graph: str, mark: str | None, count: int, prt: str, scope: str = ""
+    ) -> None:
+        await self.outer.sparql_update(
+            f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{graph}> ?p ?o }} }} ; "
+            f"INSERT DATA {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{graph}> "
+            f'<{SYNCED_MARK}> "{mark or ""}" ; <{SYNCED_COUNT}> "{count}" ; <{SYNCED_PRINT}> "{prt}" ; '
+            f'<{SYNCED_SCOPE}> "{scope}" }} }}'
+        )
+
+    async def _sync_locked(self, *, deep: bool, full: bool, defer_hub: bool) -> SyncResult:
+        t0 = time.monotonic()
+        res = SyncResult()
+        plan = await self.plan()
+        report = await self.check(deep=deep, plan=plan)
+        todo = {r["graph"] for r in report["graphs"] if r["state"] in ("lag", "mismatch")}
+        names = await self._outer_graph_names()
+        # 1. 版（直に入れる）
+        for g, key in sorted(plan.versions.items()):
+            if not (full or g in todo):
+                continue
+            if not await self._still_wanted(key, g):
+                res.skipped.append(g)
+                continue
+            await self._copy_version(g, g in names)
+            res.copied.append(g)
+        # 2. 小さいグラフ（仮経由で差し替え）
+        for g, spec in sorted(plan.smalls.items()):
+            if spec.kind == "moved":
+                continue  # 外側の版が揃ってから
+            if not (full or g in todo):
+                continue
+            await self._copy_small(spec)
+            res.copied.append(g)
+        # 3. 旗を 1 回の更新で切り替える
+        self._cp("before-flip")
+        plan = await self._refresh_control(plan)
+        if await self._flip_control(plan):
+            res.flag_changed = True
+        # 4. 引っ越しの案内（外側に在る版が決まってから）
+        names = await self._outer_graph_names()
+        for g, spec in sorted(plan.smalls.items()):
+            if spec.kind != "moved":
+                continue
+            if full or g in todo or any(c in res.copied for c in plan.versions):
+                await self._copy_small(spec)
+                res.copied.append(g)
+        # 5. ハブ（外側に在る物だけから作る）
+        synced = await self._synced()
+        sig = await self._hub_signature(plan, synced)
+        hub_stale = full or sig != synced.get(HUB_SIGNATURE_KEY, {}).get(SYNCED_PRINT)
+        if hub_stale:
+            if defer_hub:
+                res.deferred_hub = True
+            else:
+                await self._rebuild_hubs(plan, res, only=None)
+        else:
+            out_ctl = await self._outer_control()
+            missing = [h for h in plan.hubs if h not in out_ctl]
+            if missing and not defer_hub:
+                await self._rebuild_hubs(plan, res, only=missing)
+        # 6. 在るべきでない物を消す（旗を切り替えたあと・消すのは最後）
+        names = await self._outer_graph_names()
+        expected = plan.expected_graphs()
+        for g in sorted(names - expected):
+            await substrate.chunked_drop_graph(self.outer, g)
+            res.dropped.append(g)
+        await self._drop_unwanted_hubs(plan, res)
+        await self._prune_synced(plan)
+        res.seconds = time.monotonic() - t0
+        self.last_sync = res.as_dict()
+        return res
+
+    async def _still_wanted(self, key: str, version_graph: str) -> bool:
+        """写す直前に、内側の旗を読み直す（途中で取り下げられた版を写さない）。"""
+        data = await self.inner.sparql_select(
+            "SELECT ?lg WHERE { GRAPH <" + substrate.CONTROL_GRAPH_IRI + "> { "
+            f'<{key}> <{substrate.STATUS_PREDICATE}> "{substrate.STATUS_PROMOTED}" . '
+            f"OPTIONAL {{ <{key}> <{substrate.LIVE_GRAPH_PREDICATE}> ?lg }} }} }}"
+        )
+        bs = _bindings(data)
+        if not bs:
+            return False
+        lg = bs[0]["lg"]["value"] if "lg" in bs[0] else key
+        return lg == version_graph
+
+    async def _refresh_control(self, plan: Plan) -> Plan:
+        """旗を切り替える直前に、在るべき旗の行を内側から読み直す。"""
+        fresh = await self.plan_control_only(plan)
+        return fresh
+
+    async def plan_control_only(self, plan: Plan) -> Plan:
+        """版の中身は plan のまま、旗の行だけを今の内側に合わせる（途中の取り下げに追いつく）。"""
+        data = await self.inner.sparql_select(
+            "SELECT ?c ?lg WHERE { GRAPH <" + substrate.CONTROL_GRAPH_IRI + "> { "
+            f'?c <{substrate.STATUS_PREDICATE}> "{substrate.STATUS_PROMOTED}" . '
+            f"OPTIONAL {{ ?c <{substrate.LIVE_GRAPH_PREDICATE}> ?lg }} }} }}"
+        )
+        now: dict[str, str | None] = {}
+        for b in _bindings(data):
+            c = b["c"]["value"]
+            if substrate.is_hub_graph(c):
+                continue
+            now[c] = b["lg"]["value"] if "lg" in b else None
+        wanted: dict[str, str | None] = {}
+        for key, lg in plan.control.items():
+            if key in now and now[key] == lg:
+                wanted[key] = lg
+        plan.control = wanted
+        return plan
+
+    async def _flip_control(self, plan: Plan) -> bool:
+        """外側の旗を、在るべき姿に合わせる（ハブの行は触らない）。1 回の更新。"""
+        want = plan.control
+        have = await self._outer_control()
+        have_nohub = {k: v for k, v in have.items() if not substrate.is_hub_graph(k)}
+        if have_nohub == want and await self._control_clean(want):
+            return False
+        st, lgp = substrate.STATUS_PREDICATE, substrate.LIVE_GRAPH_PREDICATE
+        hub_filter = _NOT_HUB_FILTER
+        stmts = [
+            f"DELETE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ ?c ?p ?o }} }} "
+            f"WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ ?c ?p ?o }} {hub_filter} }}"
+        ]
+        triples: list[str] = []
+        for key, lg in sorted(want.items()):
+            triples.append(f'<{key}> <{st}> "{substrate.STATUS_PROMOTED}"')
+            if lg:
+                triples.append(f"<{key}> <{lgp}> <{lg}>")
+        if triples:
+            stmts.append(
+                f"INSERT DATA {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ {' . '.join(triples)} }} }}"
+            )
+        await self.outer.sparql_update(" ; ".join(stmts))
+        return True
+
+    async def _control_clean(self, want: dict[str, str | None]) -> bool:
+        """旗の行に、``promoted``・``liveGraph`` 以外の行が無いか。"""
+        n = await _count(
+            self.outer,
+            f"GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ ?c ?p ?o }} "
+            f"FILTER(?p NOT IN (<{substrate.STATUS_PREDICATE}>, <{substrate.LIVE_GRAPH_PREDICATE}>)) "
+            f"{_NOT_HUB_FILTER}",
+        )
+        return n == 0
+
+    # -- 1 つのグラフを写す ----------------------------------------------------------------
+
+    async def _stable_mark(
+        self, graph: str, op: Callable[[], Awaitable[Any]]
+    ) -> tuple[Any, str | None, bool]:
+        """読む前と後の印が同じ落ち着いた値のときだけ「正」とする。違えば読み直す（最大 3 回）。"""
+        for _ in range(3):
+            before = (await outer_marks.read_marks(self.inner)).get(graph)
+            value = await op()
+            after = (await outer_marks.read_marks(self.inner)).get(graph)
+            if before == after:
+                return value, after, True
+        return value, after, False
+
+    async def _copy_small(self, spec: SmallSpec) -> None:
+        g = spec.graph
+
+        async def _read() -> list[Row]:
+            return await spec.fetch()
+
+        rows, mark, stable = await self._stable_mark(g, _read)
+        tmp = OUTER_TMP_BASE + hashlib.sha1(g.encode()).hexdigest()[:20]
+        await self.outer.sparql_update(f"DROP SILENT GRAPH <{tmp}>")
+        if rows:
+            await self.outer.post_turtle_bytes(rows_to_ntriples(rows), graph_iri=tmp)
+            self._cp("in-graph")
+            await self.outer.sparql_update(f"MOVE SILENT GRAPH <{tmp}> TO GRAPH <{g}>")
+        else:
+            await self.outer.sparql_update(f"DROP SILENT GRAPH <{g}>")
+        if stable:
+            await self._record_synced(g, mark, len(rows), fingerprint(rows), spec.scope)
+
+    async def _page(self, graph: str, offset: int, limit: int) -> list[Row]:
+        sel = self.selector.where(graph)
+        return await _select_rows(
+            self.inner,
+            f"SELECT ?s ?p ?o WHERE {{ SELECT ?s ?p ?o WHERE {{ {sel} }} LIMIT {limit} OFFSET {offset} }}",
+        )
+
+    async def _copy_version(self, graph: str, exists: bool) -> None:
+        """版のグラフを、同じ名前へ直に入れる。blank node を含む版は 1 回で（含まない版は小分け）。"""
+
+        async def _go() -> int:
+            sel = self.selector.where(graph)
+            total = await _count(self.inner, sel)
+            has_b = await _ask(
+                self.inner,
+                f"ASK {{ {sel} FILTER(isBlank(?s) || isBlank(?o)) }}",
+            )
+            out_count = await _count(self.outer, f"GRAPH <{graph}> {{ ?s ?p ?o }}") if exists else 0
+            if has_b:
+                rows = await self._page(graph, 0, total + 1)
+                payload = rows_to_ntriples(rows)
+                if exists and out_count:
+                    # 二重にならないよう、仮へ入れて差し替える
+                    tmp = OUTER_TMP_BASE + hashlib.sha1(graph.encode()).hexdigest()[:20]
+                    await self.outer.sparql_update(f"DROP SILENT GRAPH <{tmp}>")
+                    await self.outer.post_turtle_bytes(payload, graph_iri=tmp)
+                    await self.outer.sparql_update(f"MOVE SILENT GRAPH <{tmp}> TO GRAPH <{graph}>")
+                else:
+                    await self.outer.post_turtle_bytes(payload, graph_iri=graph)
+            else:
+                if exists and out_count > total:
+                    # 内側より多い（消えた行が在る）: 一度空にしてから入れ直す
+                    await substrate.chunked_drop_graph(self.outer, graph)
+                off = 0
+                while off < total:
+                    rows = await self._page(graph, off, self.chunk)
+                    if not rows:
+                        break
+                    await self.outer.post_turtle_bytes(rows_to_ntriples(rows), graph_iri=graph)
+                    self._cp("in-graph")
+                    off += self.chunk
+            return total
+
+        total, mark, stable = await self._stable_mark(graph, _go)
+        got = await _count(self.outer, f"GRAPH <{graph}> {{ ?s ?p ?o }}")
+        if got != total:
+            raise OuterMirrorError(f"copy of {graph} is short: inner {total} / outer {got}")
+        if stable:
+            await self._record_synced(graph, mark, total, "")
+
+    # -- ハブ（外側に在る物だけから作る） ----------------------------------------------
+
+    def _perspective_of(self, hub_key: str) -> str:
+        name = substrate.hub_perspective_name(hub_key)
+        return name if name else "composition"
+
+    async def _rebuild_hubs(self, plan: Plan, res: SyncResult, *, only: list[str] | None) -> None:
+        if self.hub_builder is None:
+            return
+        targets = list(only) if only is not None else list(plan.hubs)
+        for hk in targets:
+            t = _rt.RecordTicket(kind=_rt.TICKET_MACHINE, entry=_rt.ENTRY_HUB_REBUILD)
+            await self.hub_builder(self.outer, self._perspective_of(hk), t)
+            res.hubs_rebuilt.append(hk)
+        if only is None:
+            sig = await self._hub_signature(plan)
+            await self._record_synced(HUB_SIGNATURE_KEY, None, 0, sig)
+
+    async def _drop_unwanted_hubs(self, plan: Plan, res: SyncResult) -> None:
+        out_ctl = await self._outer_control()
+        for hk in sorted(k for k in out_ctl if substrate.is_hub_graph(k) and k not in plan.hubs):
+            await self.outer.sparql_update(
+                f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{hk}> ?p ?o }} }}"
+            )
+            await substrate.chunked_drop_graph(self.outer, hk)
+            res.dropped.append(hk)
+
+    async def _prune_synced(self, plan: Plan) -> None:
+        """在るべきでなくなったグラフの控えを消す。"""
+        keep = set(plan.versions) | set(plan.smalls) | {HUB_SIGNATURE_KEY}
+        synced = await self._synced()
+        stale = [g for g in synced if g not in keep]
+        if stale:
+            stmts = [
+                f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{g}> ?p ?o }} }}" for g in stale
+            ]
+            await self.outer.sparql_update(" ; ".join(stmts))
+
+    # -- 外す向き（外側が先） ----------------------------------------------------------------
+
+    async def withdraw_dataset(self, dataset_id: str) -> None:
+        """取り下げ・削除の先に呼ぶ: 外側の旗を外し（1 回の更新）、ハブからその版の寄与を抜く。
+        版の本体・``ontology``・``meta`` は、そのあとの合わせが消す（旗が無いので読み範囲に入らない）。
+        外側へ届かなければ :class:`OuterWithdrawError`（呼び手は操作を失敗にする）。"""
+        key = substrate.canonical_graph_iri(dataset_id)
+        try:
+            async with self._lock:
+                await self.outer.sparql_update(
+                    f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{key}> ?p ?o }} }}"
+                )
+                self._cp("after-withdraw-flag")
+                plan = Plan()
+                out_ctl = await self._outer_control()
+                plan.hubs = sorted(k for k in out_ctl if substrate.is_hub_graph(k))
+                res = SyncResult()
+                await self._rebuild_hubs(plan, res, only=plan.hubs)
+        except Exception as exc:
+            raise OuterWithdrawError(
+                f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}: {exc}"
+            ) from exc
+
+    async def apply_removal(self, update: str) -> None:
+        """内側で行う削除と同じ更新を、外側で先に行う（線を外す・用語を消す・目録から消す）。"""
+        try:
+            async with self._lock:
+                await self.outer.sparql_update(update)
+        except Exception as exc:
+            raise OuterWithdrawError(
+                f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}: {exc}"
+            ) from exc
+
+
+async def _moved_rows_reaching(
+    outer: _Reader, rows: list[Row], version_graphs: list[str]
+) -> list[Row]:
+    """引っ越しの案内の行のうち、外側に在る ID へ辿り着く連鎖の行の全部。
+
+    ``<旧> dcterms:isReplacedBy <新>``。新が外側の版に在る主語なら、その行は載る。新が別の行の
+    旧なら、その先へ辿って、どこかが外側に在れば載る（途中の ID はどのグラフにも無い）。"""
+    pred = _nt_iri(substrate.ID_MOVED_PREDICATE)
+    edges: dict[str, list[str]] = {}
+    row_of: list[tuple[str, str, Row]] = []
+    for r in rows:
+        if r[1] != pred or not r[0].startswith("<") or not r[2].startswith("<"):
+            continue
+        old, new = r[0][1:-1], r[2][1:-1]
+        edges.setdefault(old, []).append(new)
+        row_of.append((old, new, r))
+    news = sorted({n for _, n, _ in row_of})
+    present: set[str] = set()
+    if version_graphs:
+        for i in range(0, len(news), 500):
+            batch = news[i : i + 500]
+            vals = " ".join(f"<{n}>" for n in batch)
+            from_ = " ".join(f"FROM <{g}>" for g in version_graphs)
+            q = f"SELECT DISTINCT ?s {from_} WHERE {{ VALUES ?s {{ {vals} }} ?s ?p ?o }}"
+            for b in _bindings(await outer.sparql_select(q)):
+                present.add(b["s"]["value"])
+
+    memo: dict[str, bool] = {}
+
+    def reaches(node: str, seen: frozenset[str]) -> bool:
+        if node in memo:
+            return memo[node]
+        if node in present:
+            memo[node] = True
+            return True
+        if node in seen:
+            return False
+        ok = any(reaches(n, seen | {node}) for n in edges.get(node, []))
+        memo[node] = ok
+        return ok
+
+    keep: list[Row] = []
+    for _old, new, r in row_of:
+        if reaches(new, frozenset({_old})):
+            keep.append(r)
+    return keep

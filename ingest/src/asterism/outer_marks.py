@@ -1,0 +1,137 @@
+"""外側へ写すグラフの「変わった印」（ADR ``proposal-confirmation-model.md`` 外側のストア）。
+
+外側へ写すグラフに内側で書く操作は、**書く前と書いた後に**、内側の決まったグラフ
+:data:`MARKS_GRAPH` の、そのグラフの印を新しい乱数の値で置き換える。
+
+* 書く前: ``w-<乱数>``（書いている途中）
+* 書いた後: ``s-<乱数>``（落ち着いた）
+
+写す役（:mod:`asterism.outer_mirror`）は、読む前と読んだ後の印が同じなら、読んだ物を正とし、
+その印を外側に控える。通し番号は使わない（同時の書き手が上げ損ねるため。乱数なら、どの順で
+書いても「最後に書いた物の値」が残り、控えと違えば遅れとして見つかる）。
+
+このモジュールは :mod:`asterism.substrate` を import しない（substrate が使う側）。グラフの名前は
+同じ値を持ち、テストで一致を固定する。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import secrets
+from collections.abc import AsyncIterator, Iterable
+from typing import Any, Final
+
+logger = logging.getLogger(__name__)
+
+_BASE: Final[str] = "https://kumagallium.github.io/asterism/"
+#: 内側に置く。写すグラフの印（``<グラフ> ast:outerMark "s-…"``）。外側へは写さない。
+MARKS_GRAPH: Final[str] = _BASE + "graph/outer-marks"
+MARK_PREDICATE: Final[str] = _BASE + "vocab#outerMark"
+
+#: 札が覚える「外側へ写す物」の種類（記録の置かれているかの写しの 4 種類とは別。
+#: :data:`asterism.record_ticket.STORE_KINDS` には入れない）。
+MIRROR_ONTOLOGY: Final[str] = "ontology"
+MIRROR_META: Final[str] = "meta"
+MIRROR_MOVED: Final[str] = "moved"
+MIRROR_HUB: Final[str] = "hub"
+MIRROR_OPERATIONS: Final[str] = "operations"
+MIRROR_SOURCES: Final[str] = "sources"
+MIRROR_KINDS: Final[tuple[str, ...]] = (
+    MIRROR_ONTOLOGY,
+    MIRROR_META,
+    MIRROR_MOVED,
+    MIRROR_HUB,
+    MIRROR_OPERATIONS,
+    MIRROR_SOURCES,
+)
+
+
+def new_mark(phase: str) -> str:
+    """``phase`` は ``"w"``（書く前）か ``"s"``（書いた後）。"""
+    if phase not in ("w", "s"):
+        raise ValueError(phase)
+    return f"{phase}-{secrets.token_hex(8)}"
+
+
+def is_settled(mark: str | None) -> bool:
+    return bool(mark) and str(mark).startswith("s-")
+
+
+def mark_statement(graphs: Iterable[str], phase: str) -> str:
+    """印を置き換える SPARQL（1 回の更新）。グラフが無ければ空の文字列。"""
+    parts: list[str] = []
+    for g in sorted(set(graphs)):
+        if ">" in g or " " in g:
+            raise ValueError(f"unsafe graph iri: {g!r}")
+        m = new_mark(phase)
+        parts.append(
+            f"DELETE WHERE {{ GRAPH <{MARKS_GRAPH}> {{ <{g}> <{MARK_PREDICATE}> ?o }} }} ; "
+            f'INSERT DATA {{ GRAPH <{MARKS_GRAPH}> {{ <{g}> <{MARK_PREDICATE}> "{m}" }} }}'
+        )
+    return " ; ".join(parts)
+
+
+async def mark_writing(client: Any, graphs: Iterable[str]) -> None:
+    stmt = mark_statement(graphs, "w")
+    if stmt:
+        await client.sparql_update(stmt)
+
+
+async def mark_settled(client: Any, graphs: Iterable[str]) -> None:
+    stmt = mark_statement(graphs, "s")
+    if stmt:
+        await client.sparql_update(stmt)
+
+
+@contextlib.asynccontextmanager
+async def marking(client: Any, *graphs: str) -> AsyncIterator[None]:
+    """書く前と後に印を置く。書く前の印を置けなければ書かない（失敗にする）。
+
+    書いている途中で失敗したら「書いている途中」の印が残る（写す役が遅れとして拾う）。
+    書いた後の印を置けない場合は、書いた物は残り、印は「途中」のまま（同じく拾われる）。
+    """
+    await mark_writing(client, graphs)
+    yield
+    await mark_settled(client, graphs)
+
+
+async def read_marks(client: Any) -> dict[str, str]:
+    data = await client.sparql_select(
+        f"SELECT ?g ?m WHERE {{ GRAPH <{MARKS_GRAPH}> {{ ?g <{MARK_PREDICATE}> ?m }} }}"
+    )
+    results: Any = data.get("results", {})
+    out: dict[str, str] = {}
+    for b in results.get("bindings", []) if isinstance(results, dict) else []:
+        out[str(b["g"]["value"])] = str(b["m"]["value"])
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 写す役へのつなぎ（クライアントに付けた写す役を、書き手が呼ぶ）
+
+
+def mirror_of(client: Any) -> Any | None:
+    """このクライアントに付いた写す役（無ければ ``None``＝外側が未設定の形）。"""
+    return getattr(client, "outer_mirror", None)
+
+
+def attach_mirror(client: Any, mirror: Any | None) -> bool:
+    """クライアントへ写す役を付ける（付けられない型なら ``False``）。"""
+    try:
+        client.outer_mirror = mirror
+    except Exception:
+        return False
+    return True
+
+
+async def after_write(client: Any, graphs: Iterable[str] = ()) -> None:
+    """足す向きの書き込みのあと、外側を合わせる。失敗しても書き込みは成功のまま
+    （遅れとして残り、次の合わせ・起動時・手の同期が追いつく）。"""
+    mirror = mirror_of(client)
+    if mirror is None:
+        return
+    try:
+        await mirror.sync_after(list(graphs))
+    except Exception:
+        logger.warning("outer mirror: sync after write failed (will be caught up)", exc_info=True)
