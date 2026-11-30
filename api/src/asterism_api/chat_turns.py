@@ -482,6 +482,14 @@ ROW_OTHER_TURN = "other-turn"  # ほかの手番が出した行
 ROW_UNKNOWN = "unknown"  # この手番の文に対応が取れない（出どころの印が無い）
 
 
+#: 見分けの結果 → 「人が決めた」の内訳（``ROW_SENTENCE_SHOWN`` は見て確かめた物で内訳なし）
+_BASIS_OF_CLASS: dict[str, str] = {
+    ROW_SENTENCE_COLLAPSED: rec.BASIS_COLLAPSED,
+    ROW_OTHER_TURN: rec.BASIS_SWEPT_BY_OTHER_TURN,
+    ROW_UNKNOWN: rec.BASIS_NO_FINGERPRINT,
+}
+
+
 def classify_rows(turn: dict, draft: dict | None) -> dict[tuple[str, str, str], str]:
     """下書きの関係の行ごとに、この手番の ✓ で確定するとき「画面に出ていた行か」を見分ける。
 
@@ -2115,6 +2123,9 @@ async def _declare_only(
     wanted: list[dict],
     session: dict,
     at: str,
+    *,
+    classes: dict[tuple[str, str, str], str] | None = None,
+    skip: set[tuple[str, str, str]] | None = None,
 ) -> None:
     """1 行の ✓ の確かめを書く（①）。押した行ごとに、その行の線への確かめ。
 
@@ -2128,7 +2139,17 @@ async def _declare_only(
 
     by_key = {r.key: r for r in plan.rows}
     confirmer = ticket.confirmer or (rec.AGENT_PERSON, "local-user")
+    pending: list[tuple[dict, Any, Any, Any, str, str]] = []
     for w in wanted:
+        rk = themes.draft_rel_key(
+            str(w.get("from")), _rel_short(str(w.get("rel"))), str(w.get("to"))
+        )
+        if skip and rk in skip:
+            continue
+        # 押した行の見分け: 1 行の ✓ は画面に出した行。返事全体の ✓ は classify_rows で決める
+        cls = (classes or {}).get(rk, ROW_SENTENCE_SHOWN)
+        if cls == ROW_GROUNDING:
+            continue  # 機械が足す物（接地の線など）には確かめを作らない
         f, t = by_key.get(str(w.get("from"))), by_key.get(str(w.get("to")))
         if f is None or t is None:
             continue
@@ -2147,6 +2168,13 @@ async def _declare_only(
         )
         if ln is None:
             continue
+        pending.append((w, f, t, ln, cls, rk))
+    already = await record_store.facts_with_confirmation(
+        client, [rt.line_fact(x[3].source, x[3].relation, x[3].target).id for x in pending]
+    )
+    for w, f, t, ln, cls, _rk in pending:
+        if rt.line_fact(ln.source, ln.relation, ln.target).id in already and classes is not None:
+            continue  # 前に 1 行ずつ ✓ 済み（確かめが既にある）。重ねて書かない
         exists = await themes._line_exists(client, ln)
         if not exists:
             intent, says, evidence = rt.INTENT_WRITE, "relation", tuple(ln.evidence)
@@ -2175,7 +2203,12 @@ async def _declare_only(
                 evidence_text=ln.reason or "",
                 presupposes=pre,
                 proposer=proposer,
-                kind=rec.KIND_SEEN_BY_PERSON,
+                kind=(
+                    rec.KIND_SEEN_BY_PERSON
+                    if cls == ROW_SENTENCE_SHOWN
+                    else rec.KIND_DECIDED_BY_PERSON
+                ),
+                basis="" if cls == ROW_SENTENCE_SHOWN else _BASIS_OF_CLASS.get(cls, ""),
                 intent=intent,
             )
         )
@@ -2374,8 +2407,32 @@ async def confirm(
     body["batch"] = turn["batch"]
     prior = _theme_by_id(root, draft.get("extend"))
     notes = [n for n in turn["reply"].get("notes") or [] if n.get("kind") != "commit_error"]
+    async def first_write(plan: Any) -> None:  # 確かめの①（確定する物が決まったあと・書く前）
+        # 返事全体の ✓: 先頭 6 件の文の行＝見て確かめた／折りたたみの中＝決めた（collapsed）／
+        # ほかの手番の行＝決めた（swept-by-other-turn）／接地の線など機械が足す物・テーマの種の行・
+        # 前に 1 行ずつ ✓ 済みの行には書かない（論文の ✓ の論文の手番の行は、この印を持たず
+        # 「出どころの印なし」で決めた扱いになる）
+        seed0 = session.get("seed") if isinstance(session.get("seed"), dict) else {}
+        seed_rels = (seed0 or {}).get("relations") or []
+        seed_keys = {themes.draft_rel_key(*map(str, t)) for t in seed_rels}
+        slug = {str(c.get("key")): _concept_slug(c) for c in draft.get("concepts") or []}
+        all_rels = [r for r in draft.get("relations") or [] if isinstance(r, dict)]
+        skip = set()
+        for r in all_rels:
+            f_, t_ = str(r.get("from")), str(r.get("to"))
+            k_ = themes.draft_rel_key(slug.get(f_, ""), str(r.get("rel")), slug.get(t_) or t_)
+            if k_ in seed_keys:
+                skip.add(themes.draft_rel_key(f_, _rel_short(str(r.get("rel"))), t_))
+        rows = [r for r in all_rels if r.get("problem") is None]
+        await _declare_only(
+            client, ticket, plan, rows, session, at,
+            classes=classify_rows(turn, draft), skip=skip,
+        )  # fmt: skip
+
     try:
-        out = await themes.commit_theme(client, root, body, at=at, ticket=ticket)
+        out = await themes.commit_theme(
+            client, root, body, at=at, ticket=ticket, before_write=first_write
+        )
     except themes.ThemeError as exc:
         turn["reply"]["notes"] = [*notes, note("commit_error", str(exc))]
         return turn, None

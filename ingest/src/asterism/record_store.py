@@ -1257,6 +1257,23 @@ async def confirmed_proposals_in_batch_key(client: Any, batch_key: str) -> list[
     return sorted(_v(b, "p").rsplit("/", 1)[-1] for b in rows)
 
 
+async def facts_with_confirmation(client: Any, fact_ids: list[str]) -> set[str]:
+    """確かめ（``confirm``・書きかけを含む）が既にある事実の ID。返事全体の ✓ が、前に 1 行ずつ
+    ✓ 済みの行に確かめを重ねて書かないために引く。"""
+    if not fact_ids:
+        return set()
+    R = rec.rec
+    values = " ".join(f"<{_iri(rec.RESOURCE_FACT, f)}>" for f in sorted(set(fact_ids)))
+    rows = await _rows(
+        client,
+        f"SELECT DISTINCT ?f WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?p a <{R('Proposal')}> ; <{R('fact')}> ?f . "
+        f"?c <{R('of')}> ?p ; <{R('verb')}> {_lit(rec.VERB_CONFIRM)} . "
+        f"VALUES ?f {{ {values} }} }} }}",
+    )
+    return {_v(b, "f").rsplit("/", 1)[-1] for b in rows}
+
+
 async def pending_details(client: Any) -> list[PendingItem]:
     R = rec.rec
     rows = await _rows(

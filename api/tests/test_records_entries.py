@@ -318,8 +318,13 @@ def test_one_row_confirm_writes_a_seen_by_person_record_for_the_line(tmp_path: P
     with client:
         r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only})
         assert r.status_code == 200 and r.json()["commit"] is not None, r.text
-        rows = [x for x in _records(client, entry="chat") if x["fact"]["kind"] == "line"]
-        assert len(rows) == 1
+        at_only = r.json()["commit"]["at"]
+        rows = [
+            x
+            for x in _records(client, entry="chat")
+            if x["fact"]["kind"] == "line" and x["when"] == records.normalize_time(at_only)
+        ]
+        assert len(rows) == 1  # 押した 1 行の線だけ（承認済みの話の前の手番の行は別の時刻）
         got = rows[0]
         assert got["verb"] == "confirm" and got["kind"] == records.KIND_SEEN_BY_PERSON
         assert got["state"] == "settled" and got["placed"] is True
@@ -378,7 +383,10 @@ def test_revert_of_a_confirmed_turn_writes_unconfirm_only_where_a_proposal_exist
         assert rv.status_code == 200, rv.text
         rows = _records(client, entry="chat")
         verbs = sorted(x["verb"] for x in rows)
-        assert verbs.count("unconfirm") == 1 and verbs.count("confirm") == 1
+        mine = [x for x in rows if x["batch"]["key"] == turn["batch"]]
+        confirms = [x for x in mine if x["verb"] == "confirm"]
+        assert confirms and len([x for x in mine if x["verb"] == "unconfirm"]) == len(confirms)
+        assert verbs.count("unconfirm") == len(confirms)
         un = next(x for x in rows if x["verb"] == "unconfirm")
         assert un["kind"] == records.KIND_DECIDED_BY_PERSON
         assert un["basis"] == records.BASIS_NO_FINGERPRINT
@@ -435,12 +443,14 @@ def test_one_row_confirm_failing_in_the_middle_removes_the_first_write(
         async def boom(*a: Any, **k: Any) -> None:
             raise RuntimeError("write failed")
 
+        baseline = [x for x in _records(client, entry="chat") if x["verb"] == "confirm"]
         monkeypatch.setattr(themes, "assert_alignment", boom)
         r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only})
         assert r.status_code == 502, r.text
         monkeypatch.undo()
         assert [x for x in _records(client) if x["state"] == "pending"] == []
-        assert [x for x in _records(client, entry="chat") if x["verb"] == "confirm"] == []
+        now = [x for x in _records(client, entry="chat") if x["verb"] == "confirm"]
+        assert len(now) == len(baseline)
         rep = _check(client)
         assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
 
@@ -461,12 +471,12 @@ def test_one_row_confirm_failing_to_close_succeeds_and_the_sweep_settles_it(
         r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only})
         assert r.status_code == 200 and r.json()["commit"] is not None, r.text
         monkeypatch.setattr(record_store, "settle", real)
-        assert [x["state"] for x in _records(client, entry="chat")] == ["pending"]
+        assert [x["state"] for x in _records(client, entry="chat")].count("pending") == 1
         app = client.app
         out = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
         assert out["settled"] == 1
         asyncio.run(record_store.sync_placements(app.state.client))
-        assert [x["state"] for x in _records(client, entry="chat")] == ["settled"]
+        assert {x["state"] for x in _records(client, entry="chat")} == {"settled"}
         assert _check(client)["mismatches"]["X1"]["count"] == 0
 
 
@@ -713,3 +723,36 @@ def test_store_state_sweep_settles_what_matches_and_aborts_what_does_not(
         asyncio.run(go())
         out = asyncio.run(record_store.sweep_pending(c, app.state.record_sweepers))
         assert out["aborted"] == 1
+
+
+def test_whole_reply_confirm_writes_seen_for_the_top_six_and_skips_one_by_one_rows(
+    tmp_path: Path,
+) -> None:
+    """返事全体の ✓: 1 行ずつ ✓ 済みの行には確かめを重ねず、残りの行（先頭 6 件）は見て確かめた。"""
+    client, sid, turn, only = _one_row_confirm(tmp_path)
+    with client:
+        r1 = client.post(
+            f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only}
+        )
+        assert r1.status_code == 200
+        before = [x for x in _records(client, entry="chat") if x["verb"] == "confirm"]
+        r2 = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={})
+        assert r2.status_code == 200, r2.text
+        after = [x for x in _records(client, entry="chat") if x["verb"] == "confirm"]
+        # 1 行ずつ ✓ 済みの行は、確かめを重ねない
+        assert len(after) == len(before)
+        rep = _check(client)
+        assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+
+
+def test_server_and_ui_sentence_limit_are_both_six() -> None:
+    """UI とサーバの ``SENTENCE_LIMIT`` は同じ定数から来ない。両方を固定する。"""
+    import re
+
+    from asterism_api import chat_turns
+
+    ui = (Path(__file__).resolve().parents[2] / "ui" / "src" / "chat" / "ReplyCard.tsx").read_text(
+        encoding="utf-8"
+    )
+    m = re.search(r"export const SENTENCE_LIMIT = (\d+)", ui)
+    assert m and int(m.group(1)) == chat_turns.SENTENCE_LIMIT == 6
