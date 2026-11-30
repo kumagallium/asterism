@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.77.1](https://github.com/kumagallium/asterism/compare/v0.77.0...v0.77.1) - 2026-11-30
+
+- docs(manual): v0.76.0・v0.77.0 の節目（一覧で探して選べる・装置のテキストを添えられる） by @kumagallium in https://github.com/kumagallium/asterism/pull/877
+
 ## [v0.77.0](https://github.com/kumagallium/asterism/compare/v0.76.0...v0.77.0) - 2026-11-30
 
 - docs: LP を濃紺と金・3 つの場所・未確認と確認に合わせる by @kumagallium in https://github.com/kumagallium/asterism/pull/872
