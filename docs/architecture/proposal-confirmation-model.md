@@ -188,7 +188,7 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | `passed-by-rule` | 決まりで通った（P2 から） |
 | `from-home` | 家から来た（P3 から） |
 
-**時期の印** `rec:era "pre-model"`: 型の前（当時の記録から写した）。種類とは別の欄。後の移行の段が付ける（生きた記録には付けない）。**機械が足した物・人の確認なしで入った物には確かめの記録を作らない**。内訳は、置いた記録の `rec:origin`（`declared`＝人が確かめを宣言していた／`machine-added`＝機械が足した／`built-in`＝種まき／`unreviewed-source`＝人の確認なしで入る取り込み／`pre-model`＝この仕組みを入れた最初の写しで見つかった前から在る物／`observed`＝どの札が置いたか分からない差）。
+**時期の印** `rec:era "pre-model"`: 型の前（当時の記録から写した）。種類とは別の欄。後の移行の段が付ける（生きた記録には付けない）。**機械が足した物・人の確認なしで入った物には確かめの記録を作らない**。内訳は、置いた記録の `rec:origin`（`declared`＝人が確かめを宣言していた／`machine-added`＝機械が足した／`built-in`＝種まき／`unreviewed-source`＝人の確認なしで入る取り込み／`pre-model`＝この仕組みを入れた最初の写しで見つかった前から在る物／`undeclared`＝人の操作の札が置いたが、その札は確かめを宣言していない／`observed`＝どの札が置いたか分からない差）。
 
 **状態の畳み方**（`asterism.records.fold`・純粋な関数）。**2 つの軸を別々に**返す。片方からもう片方を決めない（今の仕組みは、置くかどうかの規則を自分で持つ。記録はそれに口を出さず、起きた結果を写す）。
 

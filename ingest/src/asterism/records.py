@@ -230,7 +230,9 @@ ORIGIN_MACHINE_ADDED: Final[str] = "machine-added"
 ORIGIN_BUILT_IN: Final[str] = "built-in"
 ORIGIN_UNREVIEWED_SOURCE: Final[str] = "unreviewed-source"
 ORIGIN_PRE_MODEL: Final[str] = "pre-model"
-ORIGIN_OBSERVED: Final[str] = "observed"
+ORIGIN_OBSERVED: Final[str] = "observed"  # どの札が置いたか分からない差
+#: 人の操作の札が置いたが、その札は確かめを宣言していない
+ORIGIN_UNDECLARED: Final[str] = "undeclared"
 ORIGINS: Final[frozenset[str]] = frozenset(
     {
         ORIGIN_DECLARED,
@@ -239,6 +241,7 @@ ORIGINS: Final[frozenset[str]] = frozenset(
         ORIGIN_UNREVIEWED_SOURCE,
         ORIGIN_PRE_MODEL,
         ORIGIN_OBSERVED,
+        ORIGIN_UNDECLARED,
     }
 )
 
@@ -264,6 +267,8 @@ FACT_CATALOG_ITEM: Final[str] = "catalog-item"  # 関係の目録の項目
 FACT_KINDS: Final[frozenset[str]] = frozenset(
     {FACT_LINE, FACT_TERM, FACT_DESIGN, FACT_QUESTION, FACT_LEDGER_PAIR, FACT_CATALOG_ITEM}
 )
+#: 置かれているかの軸に載らない種類（ストアに「置く」物でない）
+UNPLACEABLE_FACT_KINDS: Final[frozenset[str]] = frozenset({FACT_QUESTION})
 FACT_KINDS_RESERVED: Final[frozenset[str]] = frozenset({"row", "no-relation", "operation"})
 
 # ``rec:says`` の値（提案が言う種類）
@@ -542,6 +547,8 @@ class Folded:
     #: 確かめはあるのに置かれていない（戻す候補）。台帳の組とその結び先の線を両方含む
     #: （数えるときは ``bridges`` で組を分ける）。
     checked_not_placed: frozenset[str]
+    #: 確認済みだが、置かれているかの軸に載らない種類（問い）の事実。戻す候補ではない。
+    checked_unplaceable: frozenset[str]
     #: 置かれているが確かめが無い（origin つき）。台帳の組は含めない（結び先の線が数える）。
     placed_not_checked: Mapping[str, str]
     bridges: frozenset[str]  # 台帳の組の事実（橋）
@@ -730,7 +737,13 @@ def fold(
     placed = frozenset(placed_set)
 
     both = checked & placed
-    checked_not_placed = checked - placed
+    # 置かれているかの軸に載らない種類（問い）は、置かれていなくても「戻す候補」にしない。
+    # 種類は提案の fact_kind から取る（提案が無く種類が分からない物は今までどおり入れる）。
+    unplaceable = frozenset(
+        p.fact for p in proposal_list if p.fact_kind in UNPLACEABLE_FACT_KINDS
+    )
+    checked_unplaceable = (checked - placed) & unplaceable
+    checked_not_placed = (checked - placed) - unplaceable
     placed_not_checked = {
         f: placed_origin[f] for f in placed if f not in checked and f not in bridges
     }
@@ -748,6 +761,7 @@ def fold(
         placed_origin=placed_origin,
         checked_and_placed=both,
         checked_not_placed=checked_not_placed,
+        checked_unplaceable=checked_unplaceable,
         placed_not_checked=placed_not_checked,
         bridges=bridges,
     )
