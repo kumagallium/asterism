@@ -492,7 +492,7 @@ def test_the_sweep_tells_a_retract_the_rebuild_put_back_from_one_that_never_happ
     fact = rt.design_fact("ds", "https://example.org/g/ds/v1")
 
     async def go() -> dict[str, str]:
-        # 取り下げが meta.json だけ落ちた形: 確かめは書きかけ・旗は外れ（removed）→ 立て直しが戻した（placed）
+        # 取り下げが meta.json だけ落ちた形: 書きかけ・旗は外れ（removed）→ 立て直しが戻した
         async with rs.person_ticket(c, rec.ENTRY_TABLE, batch_key="r") as t:
             t.declare(
                 rt.Declaration(
