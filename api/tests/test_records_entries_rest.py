@@ -702,7 +702,7 @@ def test_x3_covers_whole_reply_turns_and_the_check_says_ok_when_everything_is_im
 ) -> None:
     from asterism import records as rc
 
-    client, _sid, _turn_ = _confirm_whole(tmp_path)
+    client, _sid, _turn = _confirm_whole(tmp_path)
     with client:
         rep = _check(client)
         x3 = rep["mismatches"]["X3"]
