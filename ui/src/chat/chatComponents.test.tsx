@@ -135,7 +135,7 @@ describe('表を添える（クリップ）', () => {
     const html = renderToStaticMarkup(<Composer onSend={async () => true} onAttach={noop} busy={false} noKey={false} onOpenSettings={noop} />)
     expect(html).toContain('data-testid="chat-attach"')
     expect(html).toMatch(/type="file"[^>]*multiple|multiple[^>]*type="file"/)
-    expect(html).toContain('accept=".csv,.tsv,.xlsx,.xls,.json,.pdf,.docx,.xml"')
+    expect(html).toContain('accept=".csv,.tsv,.xlsx,.xls,.json,.txt,.dat,.asc,.pdf,.docx,.xml"')
     expect(text(html)).not.toContain('📎')
     expect(html).toContain('<svg')
     expect(html).toContain('data-testid="chat-send"')
@@ -699,6 +699,8 @@ describe('取り込み元の切り替え', () => {
     expect(filterItems(items, '', 'table').map((i) => i.id)).toEqual(['a', 'c'])
     expect(kindOf('a.XLS')).toBe('table')
     expect(kindOf('a.xml')).toBe('document')
+    // 装置が出力したテキストは表
+    expect(['xrd.TXT', 'zem.dat', 'scan.asc'].map(kindOf)).toEqual(['table', 'table', 'table'])
     expect(extLabel('a.tar.Csv')).toBe('CSV')
     expect(extLabel('名前だけ')).toBe('')
     // 範囲は向きを問わず両端を含む。起点が無い・見えていないときはその行だけ

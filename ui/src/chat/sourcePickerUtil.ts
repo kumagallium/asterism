@@ -1,6 +1,6 @@
 // 取り込み元のファイルの一覧で使う定数と整形・絞り込み・選択の計算。
-/** `chat_attach.TABLE_EXTS` と同じ（ドット付き小文字）。 */
-export const TABLE_EXTS = ['.csv', '.tsv', '.xlsx', '.xls', '.json']
+/** `chat_attach.TABLE_EXTS` と同じ（ドット付き小文字）。後ろの 3 つは装置が出力したテキスト。 */
+export const TABLE_EXTS = ['.csv', '.tsv', '.xlsx', '.xls', '.json', '.txt', '.dat', '.asc']
 /** `chat_attach.DOCUMENT_EXTS` と同じ（論文: PDF・Word・JATS XML）。 */
 export const DOCUMENT_EXTS = ['.pdf', '.docx', '.xml']
 /** 📎 で添えられるもの（表と論文）。 */
