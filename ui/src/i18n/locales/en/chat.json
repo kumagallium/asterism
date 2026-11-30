@@ -31,7 +31,21 @@
     "attach": "Attach",
     "cancel": "Cancel",
     "failed": "Could not get the files from the import source",
-    "from": "Choose from {{server}}"
+    "from": "Choose from {{server}}",
+    "searchLabel": "Search by file name",
+    "searchPlaceholder": "Search by file name",
+    "kindLabel": "Filter by kind",
+    "kind": {
+      "all": "All",
+      "table": "Tables",
+      "document": "Papers"
+    },
+    "selectVisible": "Select all {{n}} shown",
+    "shiftHint": "Hold Shift to select everything in between",
+    "noMatch": "No files match",
+    "selected": "{{n}} selected",
+    "clear": "Clear selection",
+    "truncated": "Showing the newest {{n}} files. Older files are not listed"
   },
   "reply": {
     "byMachine": "automatic (name match)",

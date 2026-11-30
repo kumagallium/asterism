@@ -3,33 +3,36 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>Asterism — 研究データを、つながりに</title>
-<meta name="description" content="知りたいことをチャットに書くと、AI が答えに要る用語と関係を知識グラフに提案し、あなたが承認して確定する。表や論文を添えれば、データも同じ流れで公開。AI は、あなたの研究室の見方でデータを引き、出どころを添えて答えます。" />
-<meta property="og:title" content="Asterism — 研究データを、つながりに" />
+<title>Asterism — データに、意味の線を引く</title>
+<meta name="description" content="知りたいことをチャットに書くと、AI が答えに要る用語と関係を知識グラフに提案し、あなたが読んで、承認・確認して確定する。表や論文を添えれば、データも同じ流れで公開。AI は、あなたの研究室の見方でデータを引き、出どころを添えて答えます。" />
+<meta property="og:title" content="Asterism — データに、意味の線を引く" />
 <meta property="og:description" content="頭の中にある「データの見方」を、AI も読める知識に。オープンソースの意味論エンジン。" />
-<meta property="og:image" content="https://kumagallium.github.io/asterism/manual/screenshots/confirm.png" />
+<meta property="og:image" content="https://kumagallium.github.io/asterism/manual/screenshots/place-graph.png" />
 <meta property="og:type" content="website" />
 <link rel="icon" type="image/svg+xml" href="manual/brand/favicon.svg" />
 <style>
-  /* Asterism のトップページ（LP）。トークンはマニュアル（manual/style.css）と同じ forest テーマ。
+  /* Asterism のトップページ（LP）。トークンはマニュアル（manual/style.css）・アプリ（ui/src/index.css・appearance.css）と同じ濃紺と金。
+     既定はダーク（マニュアルと同じ決め方: OS の明暗設定には従わず、マニュアルで選んだ外観があればそれを使う）。
      画像は scripts/build_manual_site.py が docs/manual/screenshots/ へ写したものを参照する。 */
   :root{
-    --ground:#f6f9f4; --band:#eef3ec; --surface:#ffffff; --surface-alt:#f5f9f3;
-    --ink:#16241a; --body:#33453a; --muted:#54695b;
-    --line:#d5e0d2; --line-strong:#bccdb9;
-    --entity:#2f6b41; --entity-strong:#3f6f49; --entity-soft:#e3eee2;
-    --accent:#a3661f; --on-entity:#ffffff;
-    --shadow:0 1px 2px rgba(22,36,26,.05), 0 18px 40px -24px rgba(22,36,26,.35);
+    color-scheme:dark;
+    --ground:#0b1220; --band:#15243a; --surface:#111d30; --surface-alt:#15243a;
+    --ink:#e2eaf7; --body:#c4cfe0; --muted:#96a8c2;
+    --line:#2a3b54; --line-strong:#425675;
+    --entity:#b7ccff; --entity-strong:#ebc86e; --entity-hover:#f5d991; --entity-soft:#2c4669;
+    --accent:#ebc86e; --on-entity:#222014;
+    --btn-shadow:rgba(235,200,110,.35);
+    --shadow:0 1px 2px rgba(0,0,0,.4), 0 18px 40px -24px rgba(0,0,0,.8);
   }
-  @media (prefers-color-scheme: dark){
-    :root{
-      --ground:#0f1610; --band:#131c15; --surface:#18211a; --surface-alt:#1d2820;
-      --ink:#e9f1e8; --body:#c3d3c5; --muted:#98ab9a;
-      --line:#2b382c; --line-strong:#3f4f40;
-      --entity:#7cc491; --entity-strong:#3f7a50; --entity-soft:#1f2d22;
-      --accent:#e0a862; --on-entity:#ffffff;
-      --shadow:0 1px 2px rgba(0,0,0,.4), 0 18px 40px -24px rgba(0,0,0,.8);
-    }
+  :root[data-theme="light"]{
+    color-scheme:light;
+    --ground:#f5f7fa; --band:#edf1f6; --surface:#ffffff; --surface-alt:#f7f9fc;
+    --ink:#16243b; --body:#34445e; --muted:#566781;
+    --line:#dce4ef; --line-strong:#c1cdde;
+    --entity:#002869; --entity-strong:#002869; --entity-hover:#001e52; --entity-soft:#e5ecfa;
+    --accent:#8a5620; --on-entity:#ffffff;
+    --btn-shadow:rgba(0,40,105,.5);
+    --shadow:0 1px 2px rgba(15,35,66,.05), 0 18px 40px -24px rgba(15,35,66,.35);
   }
   *{box-sizing:border-box}
   html{scroll-behavior:smooth; scroll-padding-top:72px}
@@ -53,8 +56,11 @@
   }
   header.top .wrap{display:flex; align-items:center; gap:24px; height:60px}
   .brand{display:flex; align-items:center; gap:10px; color:var(--ink); text-decoration:none; font-weight:700; font-size:1.12rem; letter-spacing:.01em}
-  .brand picture{display:block; width:138px; flex-shrink:0}
+  .brand .logo{display:block; width:138px; flex-shrink:0}
   .brand img{display:block; width:100%; height:auto}
+  .brand .logo-light{display:none}
+  :root[data-theme="light"] .brand .logo-dark{display:none}
+  :root[data-theme="light"] .brand .logo-light{display:block}
   nav.links{margin-left:auto; display:flex; gap:22px; font-size:.88rem}
   nav.links a{color:var(--muted); text-decoration:none; white-space:nowrap}
   nav.links a:hover{color:var(--ink)}
@@ -84,8 +90,8 @@
     transition:transform .15s ease, box-shadow .15s ease, background .15s ease;
   }
   .btn:hover{transform:translateY(-1px)}
-  .btn.primary{background:var(--entity-strong); color:var(--on-entity); box-shadow:0 8px 20px -10px rgba(47,107,65,.7)}
-  .btn.primary:hover{background:#2f5f39}
+  .btn.primary{background:var(--entity-strong); color:var(--on-entity); box-shadow:0 8px 20px -10px var(--btn-shadow)}
+  .btn.primary:hover{background:var(--entity-hover)}
   .btn.ghost{background:var(--surface); color:var(--ink); border-color:var(--line-strong)}
   .btn.text{color:var(--muted); padding-left:8px; padding-right:8px}
   .btn.text:hover{color:var(--ink)}
@@ -175,6 +181,9 @@
 
   /* 画面の説明に添える注記 */
   .feature .note{font-size:.84rem; color:var(--muted)}
+  .more-cards{margin-top:8px}
+  .more-cards .card .tag{display:block}
+  .more-cards .card p{margin-bottom:12px}
 
   /* はじめるの下の一言（サーバ版） */
   .server-note{margin:28px 0 0; font-size:.93rem; color:var(--muted)}
@@ -191,6 +200,9 @@
   html[lang="en"] body{line-height:1.7}
   html[lang="en"] .hero h1{letter-spacing:-.02em; max-width:none; word-break:normal}
   @media (min-width:700px){ html[lang="en"] .hero h1 em{white-space:nowrap} }
+  /* 英語の h1: 狭い幅では <br> を効かせず、均等に折って 1 語だけの行を作らない */
+  html[lang="en"] .hero h1{text-wrap:balance}
+  @media (max-width:699px){ html[lang="en"] .hero h1 br{display:none} }
 </style>
 <script>
   // 言語の初期値: ?lang= → 前回の選択 → ブラウザの言語。本文が描かれる前に決めて、ちらつきを抑える。
@@ -200,6 +212,10 @@
     var lang = (q === 'en' || q === 'ja') ? q : (saved === 'en' || saved === 'ja') ? saved
       : ((navigator.language || 'ja').toLowerCase().indexOf('ja') === 0 ? 'ja' : 'en');
     d.classList.add('js'); d.setAttribute('data-want', lang);
+    // 外観: 既定はダーク。マニュアルで選んだ外観（asterism.manual.theme）があれば合わせる。
+    var th = 'dark';
+    try { if (localStorage.getItem('asterism.manual.theme') === 'light') th = 'light'; } catch (e) {}
+    d.setAttribute('data-theme', th);
   })();
 </script>
 </head>
@@ -208,10 +224,7 @@
 <header class="top">
   <div class="wrap">
     <a class="brand" href="./" data-i18n-aria="aria_home" aria-label="Asterism トップ">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="manual/brand/logo-on-dark.svg" />
-        <img src="manual/brand/logo.svg" alt="Asterism" width="4603" height="1000" />
-      </picture>
+      <span class="logo"><img class="logo-dark" src="manual/brand/logo-on-dark.svg" alt="Asterism" width="4603" height="1000" /><img class="logo-light" src="manual/brand/logo.svg" alt="Asterism" width="4603" height="1000" /></span>
     </a>
     <nav class="links" data-i18n-aria="aria_nav" aria-label="ページ内">
       <a class="opt" href="#what" data-i18n="nav_what">Asterism とは</a>
@@ -245,8 +258,8 @@
   </svg>
   <div class="wrap">
     <p class="eyebrow" data-i18n="hero_eyebrow">Asterism · オープンソースの意味論エンジン</p>
-    <h1 data-i18n="hero_h1">頭の中にある<wbr><em>「データの見方」</em>を、<wbr><span class="nb">AI も読める知識に。</span></h1>
-    <p class="lead" data-i18n="hero_lead">この列は何の値で、単位は何で、どの試料の測定か。データを読み解く文脈は、たいてい人の頭の中にしかありません。Asterism では、知りたいことをチャットに書くと、AI が答えに要る用語と関係を知識グラフに提案し、あなたが読んで承認します。表や論文を添えれば、データも同じ流れで公開できます。AI は、あなたの研究室の見方でデータを引き、出どころを添えて答えます。</p>
+    <h1 data-i18n="hero_h1">データに、<wbr><span class="nb"><em>意味の線</em>を引く。</span></h1>
+    <p class="lead" data-i18n="hero_lead">この列は何の値で、単位は何で、どの試料の測定か。データを読み解く文脈は、たいてい人の頭の中にしかありません。Asterism は、その「データの見方」を、AI も読める知識にします。知りたいことをチャットに書くと、AI が答えに要る用語と関係を知識グラフに提案し、あなたが読んで承認します。表や論文を添えれば、データも同じ流れで公開できます。AI は、あなたの研究室の見方でデータを引き、出どころを添えて答えます。</p>
     <div class="ctas">
       <a class="btn primary" href="manual/ja/getting-started.html" data-i18n="hero_cta1">はじめかたを見る →</a>
       <a class="btn ghost" href="https://github.com/kumagallium/asterism/releases/latest" data-i18n="hero_cta2">デスクトップ版を入手（macOS）</a>
@@ -254,8 +267,8 @@
     </div>
     <div class="shot">
       <div class="chrome" aria-hidden="true"><i></i><i></i><i></i></div>
-      <img src="manual/screenshots/confirm.png" width="1440" height="900" data-i18n-alt="alt_home"
-           alt="Asterism の画面。左にチャットの一覧、中央のチャットで「どの食材をどの店で買うのが安い？」と話して承認した用語と関係が、右の知識グラフに濃く出ている" />
+      <img src="manual/screenshots/place-graph.png" width="1440" height="900" data-i18n-alt="alt_home"
+           alt="Asterism の画面。左のナビに「取り込み」「知識グラフ」「チャット」の 3 つが並び、中央の知識グラフの線に関係の名前が付き、右の「関係」の一覧に「未確認」の札の付いた関係が並ぶ" />
     </div>
   </div>
 </div>
@@ -291,33 +304,33 @@
   <div class="wrap">
     <p class="eyebrow">How it works</p>
     <h2 class="reveal" data-i18n="how_h2">話す、確かめる、問う。</h2>
-    <p class="sub reveal" data-i18n="how_sub">データベースや専門の規格（RDF・SPARQL など）を知らなくても大丈夫です。画面はチャットと知識グラフだけ。知りたいことから、AI が引ける知識までを 3 段で。</p>
+    <p class="sub reveal" data-i18n="how_sub">データベースや専門の規格（RDF・SPARQL など）を知らなくても大丈夫です。画面は「取り込み」「知識グラフ」「チャット」の 3 つの場所だけ。知りたいことから、AI が引ける知識までを 3 段で。</p>
     <div class="grid g3">
       <div class="card reveal">
         <span class="num">01</span>
-        <h3 data-i18n="how1_h">話す・添える</h3>
-        <p data-i18n="how1_p">知りたいことを、チャットにふつうの言葉で書きます（たとえば「どの食材をどの店で買うのが安い？」）。AI は、答えに要る用語・関係・問いを知識グラフに提案します。表（Excel・CSV・JSON）や論文（PDF・Word・JATS XML）は、クリップで添えます。</p>
+        <h3 data-i18n="how1_h">話す・取り込む</h3>
+        <p data-i18n="how1_p">知りたいことを、チャットにふつうの言葉で書きます（たとえば「どの食材をどの店で買うのが安い？」）。AI は、答えに要る用語・関係・問いを知識グラフに提案します。表（Excel・CSV・JSON）や論文（PDF・Word・JATS XML）は、クリップか「取り込み」の場所から添えます。デスクトップ版では、「取り込み」の場所から MCP サーバにつないで、ほかのアプリの知識も取り込めます。</p>
       </div>
       <div class="card reveal">
         <span class="num">02</span>
-        <h3 data-i18n="how2_h">読んで、承認する</h3>
-        <p data-i18n="how2_p">提案は、知識グラフに薄く入ります。返事の文を読んで、合っていれば「承認」を押すと濃くなり、誰が・いつ・なぜ決めたかが残ります。表は、列の意味と結び先を確かめて公開します。公開するまでは誰にも見えず、質問の答えにも、ほかの AI からの問い合わせにも使われません。</p>
+        <h3 data-i18n="how2_h">読んで、承認・確認する</h3>
+        <p data-i18n="how2_p">チャットの提案は、承認するまで知識グラフに薄い下書きのままです。返事の文を読んで、合っていれば「承認」を押すと濃くなり、どのやり取りで・いつ決めたかが残ります。取り込んだ知識の用語と関係は「未確認」で入り、「知識グラフ」の場所で、関係 1 本ずつ・語ごとに「確認」か「違う」を付けます。表は、列の意味と結び先を確かめて公開します。公開するまでは、質問の答えにも、ほかの AI がデータを引く問い合わせにも使われません。</p>
       </div>
       <div class="card reveal">
         <span class="num">03</span>
         <h3 data-i18n="how3_h">出どころつきで問う</h3>
-        <p data-i18n="how3_p">同じチャットで「…教えて」と聞くと、承認した知識と公開したデータから答えます。データに基づく答えにはデータセットの出典が、論文から足した関係には根拠の文が付きます。</p>
+        <p data-i18n="how3_p">同じチャットで「…教えて」と聞くと、承認した知識と公開したデータから答えます。取り込んだ知識の未確認の関係を使った答えには「未確認」の印が付き、根拠を見られます。データに基づく答えにはデータセットの出典が、論文から足した関係には根拠の文が付きます。</p>
       </div>
     </div>
 
     <div class="prov reveal">
-      <svg class="wide" viewBox="0 0 1004 150" role="img" data-i18n-aria="aria_prov" aria-label="問い・表・論文から、人が承認したデータの見方、知識グラフとオントロジー、答えへと進み、答えからは出どころをたどれることを示す図">
+      <svg class="wide" viewBox="0 0 1004 150" role="img" data-i18n-aria="aria_prov" aria-label="問い・表・論文・知識から、人が確かめたデータの見方、知識グラフとオントロジー、答えへと進み、答えからは出どころをたどれることを示す図">
         <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--entity)"/></marker><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
-        <g font-size="15" text-anchor="middle" font-weight="700">
+        <g font-size="13" text-anchor="middle" font-weight="700">
           <rect x="2" y="22" width="205" height="56" rx="12" fill="var(--surface-alt)" stroke="var(--line-strong)"/>
-          <text x="104.5" y="56" fill="var(--ink)" data-i18n="prov1">問い・表・論文</text>
+          <text x="104.5" y="56" fill="var(--ink)" data-i18n="prov1">問い・表・論文・知識</text>
           <rect x="267" y="22" width="205" height="56" rx="12" fill="var(--surface-alt)" stroke="var(--line-strong)"/>
-          <text x="369.5" y="56" fill="var(--ink)" data-i18n="prov2">データの見方（人が承認）</text>
+          <text x="369.5" y="56" fill="var(--ink)" data-i18n="prov2">データの見方（人が確かめる）</text>
           <rect x="532" y="22" width="205" height="56" rx="12" fill="var(--entity-soft)" stroke="var(--entity)"/>
           <text x="634.5" y="56" fill="var(--ink)" data-i18n="prov3">知識グラフ＋オントロジー</text>
           <rect x="797" y="22" width="205" height="56" rx="12" fill="var(--surface-alt)" stroke="var(--line-strong)"/>
@@ -327,13 +340,13 @@
         <path d="M899 82 C 899 128, 104 128, 104 86" stroke="var(--accent)" stroke-width="2" stroke-dasharray="6 6" fill="none" marker-end="url(#ar2)"/>
         <text x="502" y="140" font-size="14" text-anchor="middle" fill="var(--accent)" font-weight="700" data-i18n="prov_back">答えから、出どころをたどれる</text>
       </svg>
-      <svg class="narrow" viewBox="0 0 320 330" role="img" data-i18n-aria="aria_prov" aria-label="問い・表・論文から、人が承認したデータの見方、知識グラフとオントロジー、答えへと進み、答えからは出どころをたどれることを示す図">
+      <svg class="narrow" viewBox="0 0 320 330" role="img" data-i18n-aria="aria_prov" aria-label="問い・表・論文・知識から、人が確かめたデータの見方、知識グラフとオントロジー、答えへと進み、答えからは出どころをたどれることを示す図">
         <defs><marker id="br" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--entity)"/></marker><marker id="br2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
-        <g font-size="15" text-anchor="middle" font-weight="700">
+        <g font-size="14" text-anchor="middle" font-weight="700">
           <rect x="14" y="6" width="222" height="48" rx="12" fill="var(--surface-alt)" stroke="var(--line-strong)"/>
-          <text x="125" y="36" fill="var(--ink)" data-i18n="prov1">問い・表・論文</text>
+          <text x="125" y="36" fill="var(--ink)" data-i18n="prov1">問い・表・論文・知識</text>
           <rect x="14" y="92" width="222" height="48" rx="12" fill="var(--surface-alt)" stroke="var(--line-strong)"/>
-          <text x="125" y="122" fill="var(--ink)" data-i18n="prov2">データの見方（人が承認）</text>
+          <text x="125" y="122" fill="var(--ink)" data-i18n="prov2">データの見方（人が確かめる）</text>
           <rect x="14" y="178" width="222" height="48" rx="12" fill="var(--entity-soft)" stroke="var(--entity)"/>
           <text x="125" y="208" fill="var(--ink)" data-i18n="prov3">知識グラフ＋オントロジー</text>
           <rect x="14" y="264" width="222" height="48" rx="12" fill="var(--surface-alt)" stroke="var(--line-strong)"/>
@@ -352,56 +365,48 @@
   <div class="wrap">
     <p class="eyebrow">Screens</p>
     <h2 class="reveal" data-i18n="scr_h2">実際の画面。</h2>
-    <p class="sub reveal" data-i18n="scr_sub">画面は、左にチャットの一覧、中央にチャット、右に知識グラフの 3 つだけ。言葉は、データの専門用語ではなく、ふだんの言葉です。</p>
+    <p class="sub reveal" data-i18n="scr_sub">画面は、左のナビの「取り込み」「知識グラフ」「チャット」の 3 つの場所。言葉は、データの専門用語ではなく、ふだんの言葉です。</p>
 
     <div class="feature reveal">
       <div class="text">
         <span class="tag" data-i18n="scr_talk_tag">話す</span>
         <h3 data-i18n="scr_talk_h">知りたいことを書くと、知識グラフが育つ</h3>
-        <p data-i18n="scr_talk_p">問いを書くと、AI が答えに要る用語と関係を 1 枚の返事にまとめ、知識グラフに薄く足します（提案）。答えに足りないデータも「欲しいデータ」として言葉になります。合っていれば「承認」を 1 回。</p>
+        <p data-i18n="scr_talk_p">「チャット」の場所では、中央の入力欄に知りたいことを書き、右の知識グラフを見ながら進めます。AI は答えに要る用語と関係を 1 枚の返事にまとめ、知識グラフに薄く足します（提案）。答えに足りないデータも「欲しいデータ」として言葉になります。合っていれば「承認」を 1 回。</p>
         <a class="more" href="manual/ja/getting-started.html" data-i18n="scr_talk_more">はじめるの章へ →</a>
       </div>
-      <div class="frame"><img src="manual/screenshots/reply.png" width="1440" height="900" loading="lazy" data-i18n-alt="alt_scr_talk" alt="「どの食材をどの店で買うのが安い？」と書くと、用語と関係の提案 10 件が返事にまとまり、右の知識グラフに薄く入る" /></div>
+      <div class="frame"><img src="manual/screenshots/place-chat.png" width="1440" height="900" loading="lazy" data-i18n-alt="alt_scr_talk" alt="「チャット」の場所。中央に「知りたいことから、はじめましょう」と入力欄、右に知識グラフと「関係」「データ」「問い」のタブが出る" /></div>
     </div>
 
     <div class="feature flip reveal">
       <div class="text">
-        <span class="tag" data-i18n="scr_check_tag">確かめる</span>
-        <h3 data-i18n="scr_check_h">点を押せば、その周りの関係が文で並ぶ</h3>
-        <p data-i18n="scr_check_p">知識グラフの点を押すと、その点について知識グラフが言っていること（「店 は 値段 を変える」など）が文で並びます。違えば「削除」か「修正」。承認したものだけが濃くなり、来歴が残ります。承認した用語と関係が、オントロジー（ことばの整理）になります。</p>
+        <span class="tag" data-i18n="scr_check_tag">確認する</span>
+        <h3 data-i18n="scr_check_h">関係を 1 本ずつ、根拠を見て確認する</h3>
+        <p data-i18n="scr_check_p">「知識グラフ」の場所では、取り込んだ知識の関係が、図の線と右の一覧に文で並びます。未確認の関係を開くと、根拠の知見と AI の理由が見えて、「確認」か「違う」を付けられます（語ごとにもできます）。確認した関係は知識グラフの正本に入り、外の AI（MCP）にも根拠つきで返ります。</p>
+        <p data-i18n="scr_check_p2">AI が関係を言えなかった組は「候補」のタブに残り、関係の種類を自分で足すこともできます。</p>
         <a class="more" href="manual/ja/graph.html" data-i18n="scr_check_more">知識グラフの章へ →</a>
       </div>
-      <div class="frame"><img src="manual/screenshots/sentences.png" width="1440" height="900" loading="lazy" data-i18n-alt="alt_scr_check" alt="知識グラフの「値段」を押すと、周りだけが濃くなり、下の「関係」のタブに「店 は 値段 を変える」などの文と「削除」「修正」が並ぶ" /></div>
+      <div class="frame"><img src="manual/screenshots/graph-confirm.png" width="1440" height="900" loading="lazy" data-i18n-alt="alt_scr_check" alt="「知識グラフ」の場所。図の線に「下げる」「変える」などの関係の名前が付き、右の一覧で未確認の関係を開くと、根拠の知見・AI の理由・「確認」「違う」が出る" /></div>
     </div>
 
-    <div class="feature reveal">
-      <div class="text">
-        <span class="tag" data-i18n="scr_attach_tag">添える</span>
-        <h3 data-i18n="scr_attach_h">表も論文も、クリップで</h3>
-        <p data-i18n="scr_attach_p">表を添えると、何の表か・ID になる列・列の意味を 1 枚の返事にまとめます。既存の用語と結ぶ列を選んで「公開」。AI に渡すのは列の見出しと型だけで、値は渡しません。論文は節・段落・文に分けて読み込み、AI が文から関係と根拠の文を選びます。論文の中の表も、データとして取り込めます。</p>
-        <a class="more" href="manual/ja/add-data.html" data-i18n="scr_attach_more">データの追加の章へ →</a>
+    <div class="grid g3 more-cards">
+      <div class="card reveal">
+        <span class="tag" data-i18n="scr_imp_tag">取り込む</span>
+        <h3 data-i18n="scr_imp_h">表も論文も、ほかのアプリの知識も</h3>
+        <p data-i18n="scr_imp_p">「取り込み」の場所では、表や論文を添えられます。デスクトップ版では、MCP サーバにつないで、ほかのアプリの知識の用語と関係を取り込めます。取り込んだものは「未確認」で入り、進みと結果が 1 枚に出ます。</p>
+        <a class="more" href="manual/ja/add-data.html" data-i18n="scr_imp_more">データの追加の章へ →</a>
       </div>
-      <div class="frame"><img src="manual/screenshots/attach-reply.png" width="1440" height="900" loading="lazy" data-i18n-alt="alt_scr_attach" alt="クリップで「価格表.csv」を添えると、何の表か・ID・列の意味が返事 1 枚にまとまり、列ごとに「結ぶ」「結ばない」と「公開」が出る" /></div>
-    </div>
-
-    <div class="feature flip reveal">
-      <div class="text">
+      <div class="card reveal">
         <span class="tag" data-i18n="scr_ask_tag">問う</span>
         <h3 data-i18n="scr_ask_h">答えに、出どころが付く</h3>
-        <p data-i18n="scr_ask_p">「じゃがいもが一番安い店は？ 教えて」のように同じチャットで聞くと、公開したデータから答え、出典を添えます。点を押せば、その種類のデータを表で見られます。</p>
+        <p data-i18n="scr_ask_p">同じチャットで聞くと、公開したデータと承認した知識から答え、出典を添えます。取り込んだ知識で答えられる問いは、押すと AI を使わずに答えます。未確認の関係を使った答えには「未確認」の印が付き、「根拠を見る」で根拠の知見を開けます。</p>
         <a class="more" href="manual/ja/ask.html" data-i18n="scr_ask_more">質問するの章へ →</a>
       </div>
-      <div class="frame"><img src="manual/screenshots/ask.png" width="1440" height="900" loading="lazy" data-i18n-alt="alt_scr_ask" alt="「じゃがいもが一番安い店は？ 教えて」に「公園通り店（79 円・2026-09-03）」と公開データから答え、右には「値段の記録」のデータの表が出る" /></div>
-    </div>
-
-    <div class="feature reveal">
-      <div class="text">
-        <span class="tag" data-i18n="scr_q_tag">問い</span>
-        <h3 data-i18n="scr_q_h">どの問いに、今のデータで答えられるか</h3>
-        <p data-i18n="scr_q_p">承認した問いは「問い」のタブに並びます。今のデータで答えられるか、足りないのは何か（「用語はある・データがまだ無い」など）が、ひと目でわかります。</p>
-        <a class="more" href="manual/ja/graph.html" data-i18n="scr_q_more">知識グラフの章へ →</a>
+      <div class="card reveal">
+        <span class="tag" data-i18n="scr_mcp_tag">外の AI から</span>
+        <h3 data-i18n="scr_mcp_h">確認した知識を、外の AI も引ける</h3>
+        <p data-i18n="scr_mcp_p">Asterism は MCP の接続先にもなります。外の AI（Claude Code・Claude Desktop・Cursor・VS Code など）には、確認済みの関係と根拠が返り、未確認の関係は渡りません。データセットの指標（名前・答えの形・値の単位など）の一覧も読めます。</p>
+        <a class="more" href="manual/ja/settings.html" data-i18n="scr_mcp_more">設定の章へ →</a>
       </div>
-      <div class="frame"><img src="manual/screenshots/questions.png" width="1440" height="900" loading="lazy" data-i18n-alt="alt_scr_q" alt="右の「問い」のタブに、承認した問い「どの食材をどの店で買うのが安い？」と「用語はある・データがまだ無い」が出る" /></div>
     </div>
   </div>
 </section>
@@ -447,7 +452,7 @@
       <div class="card reveal">
         <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6L12 3z"/><path d="m9 12 2 2 4-4"/></svg></div>
         <h3 data-i18n="tr1_h">AI が書いたコードは動かさない</h3>
-        <p data-i18n="tr1_p">AI が作るのは提案と下書きまでです。知識グラフに入るのは、人が承認したものだけ。取り込みを実行するのは、確かめた変換ルールと、あらかじめ人が点検した部品（関数）だけなので、同じファイルからは毎回同じデータができます。</p>
+        <p data-i18n="tr1_p">AI が作るのは提案と下書きまでです。チャットの提案は、承認するまで薄い下書きのままで、取り込んだ知識の関係は「未確認」として入り、確認するまで印が付きます。取り込みを実行するのは、確かめた変換ルールと、あらかじめ人が点検した部品（関数）だけなので、同じファイルからは毎回同じデータができます。</p>
       </div>
       <div class="card reveal">
         <div class="ico"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg></div>
@@ -506,15 +511,15 @@
       </details>
       <details>
         <summary data-i18n="faq2_q">知識グラフとオントロジーは、何が違いますか？</summary>
-        <p data-i18n="faq2_a">知識グラフは「この測定は、この試料のもの」のような事実のつながり、オントロジーは「試料」「測定」といったことばと、その関係の整理です。Asterism では、チャットで承認した用語と関係がオントロジーに、公開したデータが知識グラフの事実になります。</p>
+        <p data-i18n="faq2_a">知識グラフは「この測定は、この試料のもの」のような事実のつながり、オントロジーは「試料」「測定」といったことばと、その関係の整理です。Asterism では、チャットで承認した用語と関係、取り込んだ知識で確認した関係が、オントロジーに、公開したデータが知識グラフの事実になります。</p>
       </details>
       <details>
         <summary data-i18n="faq3_q">AI は必須ですか？</summary>
-        <p data-i18n="faq3_a">提案の下書き・表の設計・ふつうの言葉での質問には AI を使います。設定で、Anthropic（Claude）・OpenAI・Google Gemini・OpenAI 互換のサービス（さくらの AI Engine・Groq・Ollama など）から登録してください。デスクトップ版では GitHub Copilot のサブスクも使えます。知識グラフを作る AI と、質問に答える AI を別のモデルにもできます。AI が未設定でも、用語や関係を手で足したり、7 ステップの手順で表を公開したりできます。論文の読み取りと、つながりの候補さがしには AI を使いません。</p>
+        <p data-i18n="faq3_a">提案の下書き・表の設計・ふつうの言葉での質問には AI を使います。設定で、Anthropic（Claude）・OpenAI・Google Gemini・OpenAI 互換のサービス（さくらの AI Engine・Groq・Ollama など）から登録してください。デスクトップ版では GitHub Copilot のサブスクも使えます。知識グラフを作る AI と、質問に答える AI を別のモデルにもできます。AI が未設定でも、用語や関係を手で足したり、7 ステップの手順で表を公開したりできます。論文を節・段落・文に分けて読み込むことと、つながりの候補さがしには AI を使いません（AI を使うのは、論文の文から関係と根拠の文を選ぶことです）。</p>
       </details>
       <details>
         <summary data-i18n="faq4_q">データはどこに保存されますか？</summary>
-        <p data-i18n="faq4_a">デスクトップ版では、自分の PC の中に保存されます。サーバ版では、自分たちで立てたサーバの中です。公開するまでは下書きで、質問の答えや、ほかの AI からの問い合わせには使われません。なお、質問や論文の文は、登録した AI のサービスに送られます（チャットで表を添えたときに渡すのは列の見出しと型だけです）。</p>
+        <p data-i18n="faq4_a">デスクトップ版では、自分の PC の中に保存されます。サーバ版では、自分たちで立てたサーバの中です。公開するまでは下書きで、質問の答えにも、ほかの AI がデータを引く問い合わせにも使われません。なお、質問や論文の文は、登録した AI のサービスに送られます（チャットで表を添えたときに渡すのは列の見出しと型だけです）。</p>
       </details>
       <details>
         <summary data-i18n="faq5_q">どんなファイルを取り込めますか？</summary>
@@ -522,7 +527,7 @@
       </details>
       <details>
         <summary data-i18n="faq6_q">ほかの AI（Claude など）から使えますか？</summary>
-        <p data-i18n="faq6_a">はい。Asterism 自身が MCP の接続先になります。デスクトップ版では、設定の「ほかの AI から使う」タブに、Claude Code・Claude Desktop・Cursor・VS Code 向けの設定内容がそのまま出ます。</p>
+        <p data-i18n="faq6_a">はい。Asterism 自身が MCP の接続先になります。デスクトップ版では、設定の「ほかの AI から使う」タブに、Claude Code・Claude Desktop・Cursor・VS Code 向けの設定内容がそのまま出ます。確認済みの関係と根拠も、外の AI から引けます。</p>
       </details>
       <details>
         <summary data-i18n="faq7_q">無料ですか？</summary>
@@ -539,10 +544,7 @@
     <div class="cols">
       <div>
         <a class="brand" href="./">
-          <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="manual/brand/logo-on-dark.svg" />
-        <img src="manual/brand/logo.svg" alt="Asterism" width="4603" height="1000" />
-      </picture>
+          <span class="logo"><img class="logo-dark" src="manual/brand/logo-on-dark.svg" alt="Asterism" width="4603" height="1000" /><img class="logo-light" src="manual/brand/logo.svg" alt="Asterism" width="4603" height="1000" /></span>
         </a>
         <p style="margin:10px 0 0" data-i18n="ft_tag">研究データを、つながりに。</p>
       </div>
@@ -588,12 +590,12 @@
     "nav_start": "Get started",
     "nav_manual": "Manual",
     "hero_eyebrow": "Asterism · An open-source semantic engine",
-    "hero_h1": "Turn <em>the way you read your data</em><br>into knowledge AI can read, too.",
-    "hero_lead": "What a column holds, what unit it uses, which sample it belongs to — the context needed to read data usually lives only in people’s heads. In Asterism, you write what you want to know in a chat; AI proposes the terms and relations needed to answer it to the knowledge graph, and you read and approve them. Attach a table or a paper and the data is published the same way. AI then pulls your data the way your lab reads it, and answers with sources.",
+    "hero_h1": "Draw <em>lines of meaning</em> <br>through your data.",
+    "hero_lead": "What a column holds, what unit it uses, which sample it belongs to — the context needed to read data usually lives only in people’s heads. Asterism turns that “way of reading your data” into knowledge AI can read, too. Write what you want to know in a chat; AI proposes the terms and relations needed to answer it to the knowledge graph, and you read and approve them. Attach a table or a paper and the data is published the same way. AI then pulls your data the way your lab reads it, and answers with sources.",
     "hero_cta1": "See how to start →",
     "hero_cta2": "Get the desktop app (macOS)",
     "hero_cta3": "★ Star on GitHub",
-    "alt_home": "The Asterism screen: chats on the left; in the middle, the chat “Which store sells each ingredient cheapest?” with the approved terms and relations; on the right, the knowledge graph showing them solid",
+    "alt_home": "The Asterism screen: the left nav has three places — Import, Knowledge graph, and Chat; in the middle, a knowledge graph whose lines carry relation names; on the right, a Relations list with “Unconfirmed” tags",
     "what_h2": "Connect the stars into a figure.",
     "what_sub": "An asterism is a pattern of stars. Each piece of data is a star; the knowledge graph and the ontology are the lines between the stars; the figure that appears is knowledge.",
     "what1_h": "Stars = data",
@@ -603,47 +605,45 @@
     "what3_h": "Figure = knowledge",
     "what3_p": "Once connected, the data takes a shape both people and AI can read. AI reads the description and structure of your data first, then pulls from it — a user manual for your data, written for AI.",
     "how_h2": "Talk. Confirm. Ask.",
-    "how_sub": "No need to know databases or specialist standards such as RDF and SPARQL. The app is just a chat and a knowledge graph. From what you want to know to knowledge AI can pull from, in three steps.",
-    "how1_h": "Talk, and attach",
-    "how1_p": "Write what you want to know in plain language — say, “Which store sells each ingredient cheapest?”. AI proposes the terms, relations, and questions needed to answer it to the knowledge graph. Attach tables (Excel, CSV, JSON) or papers (PDF, Word, JATS XML) with the paperclip.",
-    "how2_h": "Read, and approve",
-    "how2_p": "Proposals enter the knowledge graph faintly. Read the reply; if it is right, press “Approve” and it turns solid, with a record of who decided, when, and why. For a table, you check what each column means and what it links to, then publish. Until you publish, nobody sees it, and it is never used to answer questions or queries from other AI tools.",
+    "how_sub": "No need to know databases or specialist standards such as RDF and SPARQL. The app is just three places: Import, Knowledge graph, and Chat. From what you want to know to knowledge AI can pull from, in three steps.",
+    "how1_h": "Talk, and bring in",
+    "how1_p": "Write what you want to know in plain language — say, “Which store sells each ingredient cheapest?”. AI proposes the terms, relations, and questions needed to answer it to the knowledge graph. Attach tables (Excel, CSV, JSON) or papers (PDF, Word, JATS XML) with the paperclip or from the Import place. In the desktop app, you can also connect to an MCP server from Import and bring in knowledge from other apps.",
+    "how2_h": "Read, approve, confirm",
+    "how2_p": "A proposal from the chat stays a faint draft in the knowledge graph until you approve it. Read the reply; if it is right, press “Approve” and it turns solid, with a record of which exchange it came from and when you decided. Terms and relations taken in from other apps enter as “Unconfirmed”; in the Knowledge graph place, you mark each relation, or each term’s relations, “Confirm” or “Wrong”. For a table, you check what each column means and what it links to, then publish. Until you publish, it is not used to answer questions, nor to answer queries from other AI tools that pull the data.",
     "how3_h": "Ask, with sources",
-    "how3_p": "Ask in the same chat, and the answer comes from the knowledge you approved and the data you published. Answers from data cite their dataset; relations taken from a paper carry the sentence that supports them.",
-    "aria_prov": "Diagram: questions, tables, and papers become a way of reading the data that you approve, then a knowledge graph and ontology, then answers — and each answer can be traced to its source",
-    "prov1": "Questions & files",
-    "prov2": "Meaning (you approve)",
+    "how3_p": "Ask in the same chat, and the answer comes from the knowledge you approved and the data you published. An answer that uses unconfirmed relations from taken-in knowledge is marked “Unconfirmed”, and you can see its grounds. Answers from data cite their dataset; relations taken from a paper carry the sentence that supports them.",
+    "aria_prov": "Diagram: questions, tables, papers, and knowledge become a way of reading the data that you check, then a knowledge graph and ontology, then answers — and each answer can be traced to its source",
+    "prov1": "Questions, files, notes",
+    "prov2": "Meaning (you check)",
     "prov3": "Graph + ontology",
     "prov4": "Answer + source",
     "prov_back": "Each answer can be traced to its source",
     "prov_back_short": "Source is traceable",
     "scr_h2": "The real screens.",
-    "scr_sub": "Just three areas: your chats on the left, the chat in the middle, the knowledge graph on the right — in everyday words, not data jargon. (Screenshots show the Japanese UI; the app is also available in English.)",
+    "scr_sub": "Just three places, from the nav on the left: Import, Knowledge graph, and Chat — in everyday words, not data jargon. (Screenshots show the Japanese UI; the app is also available in English.)",
     "scr_talk_tag": "Talk",
     "scr_talk_h": "Write what you want to know, and the knowledge graph grows",
-    "scr_talk_p": "Write a question, and AI gathers the terms and relations needed to answer it into one reply, adding them faintly to the knowledge graph as proposals. The data still missing is named too, as “data wanted”. If it is right, press “Approve” once.",
+    "scr_talk_p": "In the Chat place, you write what you want to know in the input box in the middle, and watch the knowledge graph on the right. AI gathers the terms and relations needed to answer it into one reply, adding them faintly to the knowledge graph as proposals. The data still missing is named too, as “data wanted”. If it is right, press “Approve” once.",
     "scr_talk_more": "Getting started (Japanese) →",
-    "alt_scr_talk": "Writing “Which store sells each ingredient cheapest?” returns one reply with 10 proposed terms and relations, shown faintly in the knowledge graph on the right",
+    "alt_scr_talk": "The Chat place: “Let’s start from what you want to know” and the input box in the middle; on the right, the knowledge graph with the Relations, Data, and Questions tabs",
     "scr_check_tag": "Confirm",
-    "scr_check_h": "Press a point, and the relations around it read as sentences",
-    "scr_check_p": "Press a point in the knowledge graph and what the graph says about it is listed as sentences — “store changes price”, for example. If one is wrong, delete or fix it. Only what you approve turns solid, with its history kept. The terms and relations you approve become the ontology.",
+    "scr_check_h": "Confirm relations one by one, with their grounds",
+    "scr_check_p": "In the Knowledge graph place, the relations of taken-in knowledge are listed as sentences, next to the lines in the graph. Open an unconfirmed relation to see its grounds and the AI’s reason, then mark it “Confirm” or “Wrong” (you can also do it term by term). A confirmed relation enters the knowledge graph proper, and comes back to outside AI (MCP) with its grounds.",
+    "scr_check_p2": "Pairs the AI could not relate stay in the Candidates tab, and you can add kinds of relation yourself.",
     "scr_check_more": "Knowledge graph chapter (Japanese) →",
-    "alt_scr_check": "Pressing “price” in the knowledge graph highlights its neighborhood, and the Relations tab below lists sentences such as “store changes price” with Delete and Fix",
-    "scr_attach_tag": "Attach",
-    "scr_attach_h": "Tables and papers, with the paperclip",
-    "scr_attach_p": "Attach a table, and one reply says what the table is, which column is the ID, and what each column means. Choose which columns link to existing terms, then publish. AI gets only the column headers and types, not the values. Papers are read into sections, paragraphs, and sentences, and AI picks relations along with the sentences that support them. Tables inside a paper can be taken in as data, too.",
-    "scr_attach_more": "Adding data (Japanese) →",
-    "alt_scr_attach": "Attaching “price list.csv” returns one reply with what the table is, its ID, and the meaning of each column, with Link / Don’t link per column and a Publish button",
+    "scr_imp_tag": "Import",
+    "scr_imp_h": "Tables, papers, and knowledge from other apps",
+    "scr_imp_p": "In the Import place, you can attach tables and papers. In the desktop app, you can also connect to an MCP server and bring in the terms and relations of knowledge from other apps. What comes in is “Unconfirmed”, and progress and the result appear on one card.",
+    "scr_imp_more": "Adding data (Japanese) →",
+    "alt_scr_check": "The Knowledge graph place: lines in the graph carry relation names such as “lowers” and “changes”; opening an unconfirmed relation in the list on the right shows its grounds, the AI’s reason, and Confirm / Wrong",
     "scr_ask_tag": "Ask",
     "scr_ask_h": "Answers come with their sources",
-    "scr_ask_p": "Ask in the same chat — “Which store has the cheapest potatoes?” — and the answer comes from your published data, with its source. Press a point to see that kind of data as a table.",
+    "scr_ask_p": "Ask in the same chat, and the answer comes from your published data and the knowledge you approved, with its source. A question that taken-in knowledge can answer is answered without AI when you press it. An answer that uses unconfirmed relations is marked “Unconfirmed”, and “See grounds” opens the notes behind it.",
     "scr_ask_more": "Asking questions (Japanese) →",
-    "alt_scr_ask": "Asked “Which store has the cheapest potatoes?”, the app answers “Koen-dori store (79 yen, 2026-09-03)” from published data, with the price-record table on the right",
-    "scr_q_tag": "Questions",
-    "scr_q_h": "Which questions today’s data can answer",
-    "scr_q_p": "Approved questions are listed in the Questions tab, showing at a glance whether today’s data can answer each one and what is missing — “terms exist, no data yet”, for example.",
-    "scr_q_more": "Knowledge graph chapter (Japanese) →",
-    "alt_scr_q": "The Questions tab on the right lists the approved question “Which store sells each ingredient cheapest?” with “terms exist, no data yet”",
+    "scr_mcp_tag": "From outside AI",
+    "scr_mcp_h": "Outside AI can pull what you confirmed, too",
+    "scr_mcp_p": "Asterism is also an endpoint for MCP. Outside AI (Claude Code, Claude Desktop, Cursor, VS Code, and more) gets confirmed relations with their grounds; unconfirmed relations are not handed over. It can also read the list of a dataset’s metrics (name, shape of the answer, unit of the value, and more).",
+    "scr_mcp_more": "Settings (Japanese) →",
     "who_h2": "For anyone who wants data ready for the next person — and for AI.",
     "who_sub": "In the lab, running a database, or building with AI.",
     "who1_h": "Experimental researchers",
@@ -657,7 +657,7 @@
     "tr_h2": "A foundation you can trust.",
     "tr_sub": "AI drafts and advises. The data itself is made by rules a person has checked.",
     "tr1_h": "AI-written code never runs",
-    "tr1_p": "AI only proposes and drafts. Only what a person approves enters the knowledge graph. Ingestion runs on nothing but the confirmed mapping rules and functions a person has reviewed in advance — so the same file always yields the same data.",
+    "tr1_p": "AI only proposes and drafts. A proposal from the chat stays a faint draft until you approve it; relations from taken-in knowledge enter as “Unconfirmed” and stay marked until you confirm them. Ingestion runs on nothing but the confirmed mapping rules and functions a person has reviewed in advance — so the same file always yields the same data.",
     "tr2_h": "Grow your own reading, in a closed environment",
     "tr2_p": "Your data, and the way you read it, are stored on your own computer or on a server you host. When you attach a table in the chat, AI gets only the column headers and types — not the values. Questions and the sentences of papers are sent to the AI service you register. When nothing should leave, choose an AI that runs locally, such as Ollama.",
     "tr3_h": "Open source, open standards",
@@ -678,15 +678,15 @@
     "faq1_q": "Do I need to know RDF or ontologies?",
     "faq1_a": "No. Write what you want to know in the chat, read the reply, and press “Approve” if it is right. If you want to know how it works, the manual’s “<a href=\"manual/ja/rdf-basics.html\">basics of linked data</a>” (Japanese) explains it with diagrams.",
     "faq2_q": "What is the difference between a knowledge graph and an ontology?",
-    "faq2_a": "A knowledge graph links facts — “this measurement belongs to this sample”. An ontology organizes the words, such as “sample” and “measurement”, and how they relate. In Asterism, the terms and relations you approve in the chat become the ontology, and the data you publish becomes the facts in the knowledge graph.",
+    "faq2_a": "A knowledge graph links facts — “this measurement belongs to this sample”. An ontology organizes the words, such as “sample” and “measurement”, and how they relate. In Asterism, the terms and relations you approve in the chat, and the relations you confirm in taken-in knowledge, become the ontology, and the data you publish becomes the facts in the knowledge graph.",
     "faq3_q": "Is AI required?",
-    "faq3_a": "AI drafts proposals, designs tables, and answers plain-language questions. Register a provider in Settings: Anthropic (Claude), OpenAI, Google Gemini, or an OpenAI-compatible service (Sakura AI Engine, Groq, Ollama, and others). The desktop app can also use a GitHub Copilot subscription. You can even use one model to build the knowledge graph and another to answer questions. Without AI, you can still add terms and relations by hand and publish tables through a 7-step guide. Reading papers and finding connection candidates use no AI.",
+    "faq3_a": "AI drafts proposals, designs tables, and answers plain-language questions. Register a provider in Settings: Anthropic (Claude), OpenAI, Google Gemini, or an OpenAI-compatible service (Sakura AI Engine, Groq, Ollama, and others). The desktop app can also use a GitHub Copilot subscription. You can even use one model to build the knowledge graph and another to answer questions. Without AI, you can still add terms and relations by hand and publish tables through a 7-step guide. Splitting a paper into sections, paragraphs, and sentences, and finding connection candidates, use no AI (AI is used to pick relations, and the sentences that support them, from a paper’s sentences).",
     "faq4_q": "Where is my data stored?",
-    "faq4_a": "With the desktop app, on your own computer. With the server version, on the server you host. Until you publish, data stays a draft that is never used to answer questions or queries from other AI tools. Note that questions and the sentences of papers are sent to the AI service you register (for a table attached in the chat, only the column headers and types are sent).",
+    "faq4_a": "With the desktop app, on your own computer. With the server version, on the server you host. Until you publish, data stays a draft that is not used to answer questions, nor to answer queries from other AI tools that pull the data. Note that questions and the sentences of papers are sent to the AI service you register (for a table attached in the chat, only the column headers and types are sent).",
     "faq5_q": "What files can I bring in?",
     "faq5_a": "With the paperclip in the chat you can attach tables (CSV, tab-separated, Excel (.xlsx), JSON) and papers (PDF, Word, JATS XML). To read PDFs in the desktop app, install the reader once from “PDF reading” in Settings. Word needs pandoc. Files written by instruments (.txt / .dat) go in through the 7-step guide that opens when no AI is set. Scanned PDFs, where the text is an image, cannot be read. See “<a href=\"manual/ja/add-data.html\">Adding data</a>” (Japanese) for details.",
     "faq6_q": "Can other AI tools (like Claude) use it?",
-    "faq6_a": "Yes. Asterism itself works as an MCP endpoint. In the desktop app, the “Use from other AI” tab in Settings shows exactly what to set in Claude Code, Claude Desktop, Cursor, and VS Code.",
+    "faq6_a": "Yes. Asterism itself works as an MCP endpoint. In the desktop app, the “Use from other AI” tab in Settings shows exactly what to set in Claude Code, Claude Desktop, Cursor, and VS Code. Confirmed relations and their grounds can be pulled by outside AI, too.",
     "ft_tag": "Research data, connected.",
     "ft_use": "USE",
     "ft_manual": "User manual (Japanese)",
@@ -704,8 +704,8 @@
   };
   var META = {
     ja: { title: document.title, desc: document.querySelector('meta[name=description]').content },
-    en: { title: 'Asterism — Research data, connected',
-          desc: 'Write what you want to know in a chat; AI proposes the terms and relations needed to answer it to a knowledge graph, and you approve them. Attach tables or papers and the data is published the same way. AI then answers the way your lab reads the data, with sources.' }
+    en: { title: 'Asterism — Draw lines of meaning through your data',
+          desc: 'Write what you want to know in a chat; AI proposes the terms and relations needed to answer it to a knowledge graph, and you read, approve, and confirm them. Attach tables or papers and the data is published the same way. AI then answers the way your lab reads the data, with sources.' }
   };
 
   (function () {

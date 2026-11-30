@@ -54,9 +54,9 @@ def test_arguments_the_code_sends_are_in_the_rows() -> None:
     assert '{"id": file_id, "inline": True}' in get_src
     inline = next(a for a in by_role["get"]["args"] if a["name"] == "inline")
     assert inline["fixed"] == "true"
-    # list: 内部の呼び出しは exts だけ
+    # list: 内部の呼び出しは exts と limit（既定の件数で切られないように上限を渡す）
     list_src = inspect.getsource(mcp_client_routes.McpServerRegistry.list_source_items)
-    assert '{"exts": [e.lower() for e in exts]}' in list_src
+    assert '{"exts": [e.lower() for e in exts], "limit": SOURCE_LIST_LIMIT}' in list_src
     # knowledge: 引数なし（写す口・入れる口の 2 か所とも）
     assert by_role["knowledge"]["args"] == []
     assert "reg.client, server, tool, {}" in inspect.getsource(knowledge_copy)
