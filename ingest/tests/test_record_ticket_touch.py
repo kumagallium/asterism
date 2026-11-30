@@ -116,9 +116,7 @@ async def _add_rel(c: Any, root: Path, t: rt.RecordTicket) -> None:
 
 CASES: dict[str, Case] = {
     "assert_alignment": Case(_nothing, _line),
-    "add_evidence": Case(
-        _line, lambda c, r, t: cw.add_evidence(c, A, B, REL, [C], ticket=t)
-    ),
+    "add_evidence": Case(_line, lambda c, r, t: cw.add_evidence(c, A, B, REL, [C], ticket=t)),
     "remove_alignment": Case(_line, lambda c, r, t: cw.remove_alignment(c, A, B, REL, ticket=t)),
     "move_provenance": Case(
         _line, lambda c, r, t: cw.move_provenance(c, A, B, REL, batch="b", ticket=t)
@@ -162,9 +160,7 @@ CASES: dict[str, Case] = {
     "delete_relation": Case(
         _add_rel, lambda c, r, t: relation_store.delete_relation(c, _RELATION["name"], ticket=t)
     ),
-    "seed_builtin": Case(
-        _nothing, lambda c, r, t: relation_store.seed_builtin(c, at=AT, ticket=t)
-    ),
+    "seed_builtin": Case(_nothing, lambda c, r, t: relation_store.seed_builtin(c, at=AT, ticket=t)),
 }
 
 LOW_FUNCTION_NAMES = [
