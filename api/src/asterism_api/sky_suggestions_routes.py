@@ -55,11 +55,26 @@ _MAX_APPLY = 1000
 _MAX_BATCH = 100
 
 
-def line_declaration(subject: str, term: str, relation: str, index: int, at: str) -> rt.Declaration:
-    """結べそうな線の確定の確かめ。先頭 ``SENTENCE_LIMIT`` 件＝見て確かめた／残り（折りたたみの中）
-    ＝決めた（``collapsed``）。提案した誰が＝機械（名前の一致）。話の ✓ の持ち主（札を開いた
-    ルート）も、直に叩く道（画面なし）の apply ルートも、同じ形で宣言する。"""
+def line_declaration(
+    subject: str, term: str, relation: str, index: int, at: str, *, screen: bool = True
+) -> rt.Declaration:
+    """結べそうな線の確定の確かめ。提案した誰が＝機械（名前の一致）。
+
+    ``screen=True``（話の機械の手番の ✓。札の持ち主＝✓ のルートが宣言する）: 先頭
+    ``SENTENCE_LIMIT`` 件＝見て確かめた／残り（折りたたみの中）＝決めた（``collapsed``）。
+    ``screen=False``（apply の口を直に叩く道。画面のコードはこの口を呼ばない）: どの線も
+    決めた（``no-screen``）。画面に出ていたと言える根拠が無いので、見て確かめたにしない。"""
     s_, t_ = crosswalk_runtime.canonical_ends(relation, subject, term)
+    if not screen:
+        return rt.Declaration(
+            verb=records.VERB_CONFIRM,
+            fact=rt.line_fact(s_, relation, t_),
+            at=at,
+            says="relation",
+            proposer=(records.AGENT_MACHINE, "suggested-lines"),
+            kind=records.KIND_DECIDED_BY_PERSON,
+            basis=records.BASIS_NO_SCREEN,
+        )
     shown = index < SENTENCE_LIMIT
     return rt.Declaration(
         verb=records.VERB_CONFIRM,
@@ -194,14 +209,18 @@ def register_sky_suggestions(
             at = datetime.now(UTC).isoformat()
             applied: list[dict] = []
             dropped: list[dict] = []
-            # 確かめの①: 先頭 6 件＝見て確かめた／残り（折りたたみの中）＝決めた（collapsed）。
+            # 確かめの①: この口を直に叩く道には画面が無い（画面のコードはこの口を呼ばない）ので、
+            # どの線も「決めた（no-screen）」。話の機械の手番の ✓ は札を運んで来るので、ここでは
+            # 書かれず（運ばれた札には宣言しない）、✓ のルートが先頭 6 件＝見て確かめた で宣言する。
             # 提案した誰が＝機械（名前の一致）。確かめた時刻は線に入れる時刻と同じ
             decls = []
             decl_index: list[int] = []
             for i, it in enumerate(body.items):
                 if (it.subject, it.term, it.relation) not in by_key:
                     continue
-                decls.append(line_declaration(it.subject, it.term, it.relation, i, at))
+                decls.append(
+                    line_declaration(it.subject, it.term, it.relation, i, at, screen=False)
+                )
                 decl_index.append(i)
             written = await record_tickets.decide(_client(), ticket, *decls)
             iri_of = dict(zip(decl_index, written, strict=False))

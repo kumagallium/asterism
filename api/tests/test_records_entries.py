@@ -781,7 +781,8 @@ def test_x3_covers_one_row_confirms_and_catches_a_missing_record(tmp_path: Path)
         assert _check(client)["mismatches"]["X3"]["count"] >= 1
 
 
-def test_suggested_lines_apply_writes_seen_for_the_top_six(tmp_path: Path) -> None:
+def test_suggested_lines_apply_hit_directly_is_decided_without_a_screen(tmp_path: Path) -> None:
+    """apply の口を直に叩く道には画面が無い（画面はこの口を呼ばない）。見て確かめたにしない。"""
     from tests.test_sky_suggestions_api import _mint as mint_labeled
     from tests.test_upper_questions import _app, _dataset, _stage
 
@@ -797,7 +798,8 @@ def test_suggested_lines_apply_writes_seen_for_the_top_six(tmp_path: Path) -> No
         assert r.status_code == 200 and r.json()["applied"] == 1
         rows = [x for x in _records(client, entry="suggested-lines") if x["fact"]["kind"] == "line"]
         assert len(rows) == 1
-        assert rows[0]["kind"] == records.KIND_SEEN_BY_PERSON
+        assert rows[0]["kind"] == records.KIND_DECIDED_BY_PERSON
+        assert rows[0]["basis"] == records.BASIS_NO_SCREEN
         assert rows[0]["proposal"]["by"] == {"kind": "machine", "name": "suggested-lines"}
         assert _check(client)["mismatches"]["X1"]["count"] == 0
 
