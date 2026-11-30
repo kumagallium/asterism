@@ -301,3 +301,48 @@ def test_a_nothing_only_theme_commit_is_removed_by_the_sweep_when_the_theme_is_g
     assert out["kept"] == 0 and out["aborted"] >= 1
     again = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
     assert again["pending"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 9・10. 向きの無い関係の ``shown`` は、両端を並べ替えてから比べる
+
+
+def test_shown_of_a_directionless_relation_is_compared_after_ordering_the_ends(
+    tmp_path: Path,
+) -> None:
+    from tests.test_records_entries import _ready, _review, _rows
+
+    _env, client = _ready(tmp_path)
+    with client:
+        eq = next(r for r in _rows(client).values() if r["state"] == "relation" and r["rel"] == "eq")
+        a, b = eq["from"]["id"], eq["to"]["id"]
+        # 画面が逆向きで出していても、向きの無い関係は同じ関係（確認が断られず、見て確かめた）
+        shown = {eq["key"]: {"rel": "eq", "from": b, "to": a}}
+        r = _review(client, "confirm", [eq["key"]], shown)
+        assert r.status_code == 200, r.text
+        assert r.json()["changed"] == [eq["key"]] and r.json()["stale"] == []
+        got = [x for x in _recs(client, entry="knowledge") if x["verb"] == "confirm"]
+        assert [x["kind"] for x in got] == [records.KIND_SEEN_BY_PERSON]
+
+
+def test_assign_with_the_subject_on_the_later_term_is_still_seen_by_person(tmp_path: Path) -> None:
+    from tests.test_records_entries import _ready, _rows
+
+    _env, client = _ready(tmp_path)
+    with client:
+        cand = next(r for r in _rows(client).values() if r["state"] == "none")
+        key = cand["key"]
+        t1, t2 = key.split("|")
+        a, b = sorted([t1, t2])
+        # 主語を b（後ろの語）にして付け、画面も b → a で出していた
+        r = client.post(
+            "/api/knowledge-copies/lab/relations/assign",
+            json={"key": key, "rel": "eq", "subject": "b", "shown": {"rel": "eq", "from": b, "to": a}},
+        )
+        assert r.status_code == 200, r.text
+        if not r.json().get("changed"):
+            import pytest
+
+            pytest.skip(f"この候補には eq を付けられない: {r.json()}")
+        got = [x for x in _recs(client, entry="knowledge") if x["verb"] == "confirm"]
+        assert got and got[-1]["kind"] == records.KIND_SEEN_BY_PERSON

@@ -186,6 +186,16 @@ class AssignBody(BaseModel):
     shown: ShownRelation | None = None
 
 
+def _same_relation(shown: ShownRelation, tri: tuple[str, str, str]) -> bool:
+    """画面に出していた関係が、台帳の今の関係と同じか。向きの無い関係は、両端を並べ替えてから
+    比べる（並べ替えは、台帳が組を置く関数 ``pair_relations._order`` と同じ関係の目録）。"""
+    rel, frm, to = tri
+    return (shown.rel, *pr._order(shown.rel, shown.from_, shown.to)) == (
+        rel,
+        *pr._order(rel, frm, to),
+    )
+
+
 def register_knowledge_review_routes(
     app: FastAPI, cfg: Any, *, write_auth: Sequence[Any] = ()
 ) -> None:
@@ -258,7 +268,7 @@ def register_knowledge_review_routes(
             seen = shown.get(key)
             if key in unnamed:
                 kind, basis = records.KIND_DECIDED_BY_PERSON, records.BASIS_UNNAMED
-            elif seen is not None and seen.triple() == tri:
+            elif seen is not None and _same_relation(seen, tri):
                 kind, basis = records.KIND_SEEN_BY_PERSON, ""
             else:
                 kind, basis = records.KIND_DECIDED_BY_PERSON, records.BASIS_NO_FINGERPRINT
@@ -435,7 +445,7 @@ def register_knowledge_review_routes(
                     s = body.shown.get(k)
                     # 画面に出した関係が、台帳の今の関係と違う確認は通さない（見ていない関係を
                     # 確認済みにしない）。今の関係が無い鍵は、今までの理由（unknown など）に任せる
-                    if s is not None and cur is not None and s.triple() != cur:
+                    if s is not None and cur is not None and not _same_relation(s, cur):
                         stale.append(k)
                     else:
                         use.append(k)
