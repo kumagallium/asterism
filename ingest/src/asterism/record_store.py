@@ -1263,6 +1263,23 @@ async def proposal_ids_of_fact(client: Any, fact_id: str) -> list[str]:
     return sorted(_v(b, "p").rsplit("/", 1)[-1] for b in rows)
 
 
+async def proposal_ids_of_facts(client: Any, fact_ids: list[str]) -> dict[str, list[str]]:
+    """:func:`proposal_ids_of_fact` を事実の集まりに対して**1 回の問い**で引く
+    （``{事実の ID: [提案の ID]}``。提案が無い事実は載らない）。"""
+    if not fact_ids:
+        return {}
+    values = " ".join(f"<{_iri(rec.RESOURCE_FACT, f)}>" for f in sorted(set(fact_ids)))
+    rows = await _rows(
+        client,
+        f"SELECT DISTINCT ?f ?p WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?p a <{rec.rec('Proposal')}> ; <{rec.rec('fact')}> ?f . VALUES ?f {{ {values} }} }} }}",
+    )
+    out: dict[str, list[str]] = defaultdict(list)
+    for b in rows:
+        out[_v(b, "f").rsplit("/", 1)[-1]].append(_v(b, "p").rsplit("/", 1)[-1])
+    return {f: sorted(p) for f, p in out.items()}
+
+
 async def confirmed_proposals_in_batch_key(client: Any, batch_key: str) -> list[str]:
     """そのまとまりの鍵（入口は問わない）の提案のうち、確かめ（``confirm``）がある物の ID。
     話の確認済みの手番の取り消しが相手にする（提案が無ければ空＝何も書かない）。"""

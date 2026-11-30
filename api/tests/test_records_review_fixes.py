@@ -346,3 +346,49 @@ def test_assign_with_the_subject_on_the_later_term_is_still_seen_by_person(tmp_p
             pytest.skip(f"この候補には eq を付けられない: {r.json()}")
         got = [x for x in _recs(client, entry="knowledge") if x["verb"] == "confirm"]
         assert got and got[-1]["kind"] == records.KIND_SEEN_BY_PERSON
+
+
+# ---------------------------------------------------------------------------
+# 11. 知識の取り消しで、記録への読みが鍵の数で増えない
+
+
+def _count_record_reads(app: Any):
+    """記録のグラフを読む問い（SELECT）の数を数える（``with`` で囲む）。"""
+    import contextlib
+
+    from asterism import records as rc
+
+    @contextlib.contextmanager
+    def cm():
+        c = app.state.client
+        real = c.sparql_select
+        n = {"reads": 0}
+
+        async def counting(query: str, *a: Any, **k: Any) -> Any:
+            if rc.RECORDS_GRAPH in query:
+                n["reads"] += 1
+            return await real(query, *a, **k)
+
+        c.sparql_select = counting
+        try:
+            yield n
+        finally:
+            c.sparql_select = real
+
+    return cm()
+
+
+def test_knowledge_unconfirm_reads_the_records_once_however_many_keys(tmp_path: Path) -> None:
+    from tests.test_records_entries import _ready, _review, _rows
+
+    env, client = _ready(tmp_path)
+    with client:
+        keys = [k for k, v in _rows(client).items() if v["state"] == "relation"]
+        assert len(keys) >= 3
+        assert _review(client, "confirm", keys).status_code == 200
+        with _count_record_reads(env.app) as one:
+            assert _review(client, "unconfirm", keys[:1]).status_code == 200
+        with _count_record_reads(env.app) as many:
+            assert _review(client, "unconfirm", keys[1:]).status_code == 200
+        assert one["reads"] > 0
+        assert many["reads"] == one["reads"], (one, many)

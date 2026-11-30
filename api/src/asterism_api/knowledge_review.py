@@ -251,6 +251,15 @@ def register_knowledge_review_routes(
         """台帳の組の事実への確かめ（①で書く）。返りは ``(宣言, 押した組の鍵)``。"""
         decls: list[rt.Declaration] = []
         pushed: list[str] = []
+        proposals: dict[str, list[str]] = {}
+        if action == "unconfirm":
+            # 取り消す相手の提案は、記録への 1 回の問いでまとめて引く（鍵の数で読みが増えない）
+            wanted: list[str] = []
+            for key in changed:
+                t = pr.confirmed_triple(before, key)
+                if t is not None:
+                    wanted.append(rt.ledger_pair_fact(source, pair_keys([key])[0], t[0]).id)
+            proposals = await record_store.proposal_ids_of_facts(client, wanted)
         for key in changed:
             pk = pair_keys([key])[0]
             if action in ("confirm", "assign"):
@@ -291,7 +300,7 @@ def register_knowledge_review_routes(
                     )
                 )
             elif action == "unconfirm":
-                pids = await record_store.proposal_ids_of_fact(client, fact.id)
+                pids = proposals.get(fact.id, [])
                 if not pids:
                     # この PR より前に確認された組（記録に提案が無い）: 前の確かめは作らず、
                     # その組の事実への言葉だけを書く（契約 §4.3）
