@@ -1103,6 +1103,22 @@ button.chat-question-title:hover {
   cursor: default;
 }
 
+/* 取り込んだ知識で答えられる問いの節（今の問いの下） */
+.chat-questions-ledger {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.chat-questions-head,
+.chat-questions-sub {
+  margin: 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+.chat-questions-sub {
+  margin-bottom: var(--space-2);
+}
+
 /* 375 でも 3 つのタブが溢れない */
 
 /* 「文」「データ」のタブ・文の一覧・範囲の札（PR 11o）。.chat-rtabs の規則を再利用 */

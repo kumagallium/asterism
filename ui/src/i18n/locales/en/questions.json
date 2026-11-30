@@ -16,5 +16,10 @@
     "answeredByData": "Answerable from data"
   },
   "empty": "No questions yet. Ask in the chat and \"Approve\" to add some",
-  "more": "{{n}} more"
+  "more": "{{n}} more",
+  "ledger": {
+    "title": "Questions answerable from imported knowledge",
+    "note": "{{n}} items · answered without AI",
+    "more": "Show more ({{n}} left)"
+  }
 }

@@ -45,7 +45,9 @@
     "relations": "関係 {{n}}",
     "unconfirmed": "未確認 {{n}}",
     "confirmAll": "この語の関係を確認",
-    "relationsOf": "この語の関係"
+    "relationsOf": "この語の関係",
+    "questions": "問い {{n}}",
+    "questionsOf": "答えられる問い"
   },
   "act": {
     "confirm": "確認",
