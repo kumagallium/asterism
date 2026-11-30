@@ -1705,14 +1705,21 @@ async def check(
         }
     if chat_reader is not None and t0 is not None:
         asked, unreadable_chats = await chat_reader(t0)
-        have = {
-            (r["batch"]["key"], r["when"])
-            for r in await list_confirmations(client, limit=1_000_000)
-            if r.get("batch") and r["verb"] == rec.VERB_CONFIRM
-        }
-        missing_chat = [
-            a for a in asked if (a["batch"], rec.normalize_time(a["at"])) not in have
-        ]
+        have: dict[tuple[str, str], int] = defaultdict(int)  # まとまり・時刻ごとの確かめの数
+        have_lines: dict[tuple[str, str], int] = defaultdict(int)  # うち線の事実
+        for r in await list_confirmations(client, limit=1_000_000):
+            if r.get("batch") and r["verb"] == rec.VERB_CONFIRM:
+                k = (r["batch"]["key"], r["when"])
+                have[k] += 1
+                if (r.get("fact") or {}).get("kind") == rec.FACT_LINE:
+                    have_lines[k] += 1
+        missing_chat = []
+        for a in asked:
+            k = (a["batch"], rec.normalize_time(a["at"]))
+            expected = a.get("expected")
+            # 控えが有る手番は、書いた数が控えの数に足りるか／控えが無い物は 1 件以上
+            if (have_lines[k] < int(expected)) if expected else (have[k] < 1):
+                missing_chat.append(a)
         base = x3 if x3["implemented"] else {"count": 0, "implemented": True, "covers": []}
         x3 = {
             **base,

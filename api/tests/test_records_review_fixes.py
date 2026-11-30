@@ -168,3 +168,33 @@ def test_whole_reply_confirm_still_skips_a_row_already_checked_in_the_same_turn(
         assert per_fact and max(per_fact.values()) == 1
         assert len(rows) >= before
         assert themes is not None
+
+
+# ---------------------------------------------------------------------------
+# 4. X3 は、複数行の手番で確かめを 1 件消しても数える
+
+
+def test_x3_counts_one_confirmation_missing_from_a_multi_row_turn(tmp_path: Path) -> None:
+    import asyncio
+
+    from asterism import records as rc
+    from tests.test_chat_scope import _approved_session
+    from tests.test_records_entries import _chat_env
+
+    client, _store = _chat_env(tmp_path)
+    with client:
+        _approved_session(client)
+        rows = _line_rows(client)
+        assert len(rows) >= 2, "複数行の手番が要る"
+        assert _check(client)["mismatches"]["X3"]["count"] == 0
+        victim = rows[0]
+        q = (
+            f"DELETE {{ GRAPH <{rc.RECORDS_GRAPH}> {{ ?c ?p ?o }} }} WHERE {{ GRAPH <{rc.RECORDS_GRAPH}> {{ "
+            f"?c a <{rc.rec('Confirmation')}> ; <{rc.rec('of')}> ?pr ; ?p ?o . "
+            f'?pr <{rc.rec("fact")}> ?f . FILTER(STRENDS(STR(?f), "{victim["fact"]["id"]}")) }} }}'
+        )
+        asyncio.run(client.app.state.client.sparql_update(q))
+        assert len(_line_rows(client)) == len(rows) - 1
+        rep = _check(client)
+        assert rep["mismatches"]["X3"]["count"] == 1
+        assert "chat-turn" in rep["mismatches"]["X3"]["covers"]

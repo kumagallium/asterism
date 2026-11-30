@@ -308,7 +308,10 @@ def register_chat(
                     key = (str(c.get("batch") or t.get("batch") or ""), str(c["at"]))
                     if key not in seen_whole:
                         seen_whole.add(key)
-                        asked.append({"batch": key[0], "at": key[1]})
+                        # ✓ の時に控えた「確かめを書いた線の数」と、書いた確かめの数を突き合わせる
+                        asked.append(
+                            {"batch": key[0], "at": key[1], "expected": int(c["recorded"])}
+                        )
         return asked, unreadable
 
     app.state.record_chat_reader = _chat_reader
