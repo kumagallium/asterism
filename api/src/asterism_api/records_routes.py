@@ -6,6 +6,8 @@ ADR ``docs/architecture/proposal-confirmation-model.md`` の「引く口」。�
   いつ・言葉と種類・ページ
 * ``GET /api/records/placements`` — 置いた記録の行（事実・種類・いつ）
 * ``GET /api/records/facts/{id}`` — 1 つの事実の提案・確かめ・置いた記録・結びと、2 つの軸の今の状態
+* ``POST /api/records/backfill`` — 型の前からある物に記録を付ける（Step 3・既定は下見）。
+  :mod:`asterism_api.records_backfill`
 * ``GET /api/records/check`` — 検査。X1（ストアと置いた記録）・X2（書きかけ）・
   X3（台帳で確認済みなのに確かめが無い）・R1（確かめはあるのに置かれていない）・R2（置かれているが確かめが無い）・R3（取り下げたのに公開へ戻った版）
 
@@ -33,6 +35,10 @@ logger = logging.getLogger(__name__)
 def register_records(
     app: FastAPI, cfg: Settings | None = None, *, write_auth: Sequence[Any] = ()
 ) -> None:
+    from asterism_api.records_backfill import register_backfill
+
+    register_backfill(app, cfg, write_auth=write_auth)
+
     def _client(request: Request) -> Any:
         client = getattr(request.app.state, "client", None)
         if client is None:
@@ -116,12 +122,20 @@ def register_records(
     async def records_check(request: Request) -> JSONResponse:
         try:
             reader = None
+            backfill_reader = None
+            confirmer = ("person", "local-user")
             if cfg is not None and getattr(cfg, "registry_root", None) is not None:
+                from asterism_api import record_tickets
                 from asterism_api.knowledge_review import make_ledger_reader
+                from asterism_api.records_backfill import make_backfill_reader
 
                 reader = make_ledger_reader(cfg.registry_root)
+                backfill_reader = make_backfill_reader(cfg.registry_root)
+                confirmer = record_tickets.confirmer(bool(getattr(cfg, "single_user", True)))
             out = await record_store.check(
                 _client(request),
+                backfill_reader=backfill_reader,
+                confirmer=confirmer,
                 ledger_reader=reader,
                 chat_reader=getattr(request.app.state, "record_chat_reader", None),
                 sweep_reasons=getattr(request.app.state, "record_sweep_reasons", None),

@@ -43,6 +43,7 @@ CLASS_FACT: Final[str] = "Fact"
 CLASS_AGENT: Final[str] = "Agent"
 CLASS_PLACEMENT: Final[str] = "Placement"  # 置いた記録（その事実が確定の置き場に今あるか）
 CLASS_RESOLUTION: Final[str] = "Resolution"  # 結び（台帳の組 → 線の事実）
+CLASS_ORIGIN_READING: Final[str] = "OriginReading"  # 出どころの見立て（型の前からある物・Step 3）
 CLASSES: Final[tuple[str, ...]] = (
     CLASS_BATCH,
     CLASS_PROPOSAL,
@@ -52,6 +53,7 @@ CLASSES: Final[tuple[str, ...]] = (
     CLASS_AGENT,
     CLASS_PLACEMENT,
     CLASS_RESOLUTION,
+    CLASS_ORIGIN_READING,
 )
 
 # 物の IRI の種類（``<RESOURCE_BASE><種類>/<ID>``）
@@ -63,6 +65,7 @@ RESOURCE_FACT: Final[str] = "fact"
 RESOURCE_AGENT: Final[str] = "agent"
 RESOURCE_PLACEMENT: Final[str] = "placement"
 RESOURCE_RESOLUTION: Final[str] = "resolution"
+RESOURCE_READING: Final[str] = "reading"
 RESOURCE_KINDS: Final[tuple[str, ...]] = (
     RESOURCE_BATCH,
     RESOURCE_PROPOSAL,
@@ -72,6 +75,7 @@ RESOURCE_KINDS: Final[tuple[str, ...]] = (
     RESOURCE_AGENT,
     RESOURCE_PLACEMENT,
     RESOURCE_RESOLUTION,
+    RESOURCE_READING,
 )
 
 # 欄（``rec:`` の名前）。型ごとに、今決まっている欄と、決めておく名前（書くのは後の段）。
@@ -132,6 +136,8 @@ PROPS_FACT: Final[tuple[str, ...]] = (
 PROPS_PLACEMENT: Final[tuple[str, ...]] = ("fact", "outcome", "by", "reason", "origin")
 #: 結び（``rec:Resolution``）の欄。時刻は ``prov:atTime``。
 PROPS_RESOLUTION: Final[tuple[str, ...]] = ("pair", "line")
+#: 出どころの見立て（``rec:OriginReading``）の欄。時刻は ``prov:atTime``（T0 に固定）。
+PROPS_READING: Final[tuple[str, ...]] = ("fact", "origin", "reason")
 PROPS_AGENT: Final[tuple[str, ...]] = ("agentKind", "agentName", "selfReported")
 #: 時刻の欄には W3C PROV の ``prov:startedAtTime``・``prov:generatedAtTime`` を使う。
 
@@ -289,6 +295,12 @@ ORIGINS: Final[frozenset[str]] = frozenset(
         ORIGIN_UNDECLARED,
         ORIGIN_ABORTED,
     }
+)
+
+ORIGIN_UNKNOWN: Final[str] = "unknown"
+#: 見立て（``rec:OriginReading``）の ``rec:origin`` の値。人の確かめが付かなかった理由の読み。
+READING_ORIGINS: Final[frozenset[str]] = frozenset(
+    {ORIGIN_MACHINE_ADDED, ORIGIN_BUILT_IN, ORIGIN_UNREVIEWED_SOURCE, ORIGIN_UNKNOWN}
 )
 
 # ``rec:roundKind`` の値（まとまりの回の種類）
@@ -494,6 +506,11 @@ def resolution_id(pair: str, line: str, at: str | datetime | None) -> str:
     return digest32([pair, line, normalize_time(at)])
 
 
+def reading_id(fact: str) -> str:
+    """出どころの見立ての ID。事実の ID と「pre-model の見立て」から決まる（1 つの事実に 1 件）。"""
+    return digest32(["origin-reading", fact, ERA_PRE_MODEL])
+
+
 def fingerprint(key: str, evidence_ids: Iterable[str], evidence_text: str) -> str:
     """指紋。事実の鍵＋根拠の ID（並べ替えて）＋根拠の文面の SHA-256（16 進 64 桁）。"""
     ids = sorted(evidence_ids)
@@ -562,6 +579,15 @@ class ResolutionRecord:
     line: str
     at: str
     id: str = ""
+
+
+@dataclass(frozen=True)
+class ReadingRecord:
+    """畳み方が読む見立て。その事実の確かめが効いていれば読まない（確かめが勝つ）。"""
+
+    fact: str
+    origin: str
+    reason: str = ""
 
 
 @dataclass(frozen=True)
@@ -658,6 +684,7 @@ def fold(
     confirmations: Iterable[ConfirmationRecord],
     placements: Iterable[PlacementRecord] = (),
     resolutions: Iterable[ResolutionRecord] = (),
+    readings: Iterable[ReadingRecord] = (),
 ) -> Folded:
     """記録の並びから、2 つの軸を別々に畳む（契約 §0・§6）。
 
@@ -679,6 +706,9 @@ def fold(
 
     **置かれている**（置いた記録だけから）: その事実の最新の置いた記録が ``placed``。台帳の組は、
     最新の結び先の線が置かれていれば置かれている（結びが無い組は置かれていない）。
+
+    **見立て**（``readings``）: 最新の置いた記録が ``pre-model`` の事実のうち、確かめが効いていない
+    物の出どころは、見立ての値で読む。確かめが効いていれば見立ては読まない（確かめが勝つ）。
 
     **掛け合わせ**: 片方からもう片方は決めない。4 つの組を返す。
     """
@@ -789,6 +819,15 @@ def fold(
             placed_set.add(pair)
             placed_origin[pair] = last_placement[line][1].origin
     placed = frozenset(placed_set)
+    reading_of = {r.fact: r.origin for r in readings}
+    if reading_of:
+        for f in list(placed_origin):
+            if (
+                placed_origin[f] == ORIGIN_PRE_MODEL
+                and f not in checked
+                and f in reading_of
+            ):
+                placed_origin[f] = reading_of[f]
 
     both = checked & placed
     # 置かれているかの軸に載らない種類（問い）は、置かれていなくても「戻す候補」にしない。

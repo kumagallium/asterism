@@ -40,6 +40,9 @@ _RDF_TYPE: Final[str] = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 #: 最初の写しが済んだ印（記録のグラフに 1 件）。
 FIRST_COPY_NODE: Final[str] = rec.RESOURCE_BASE + "state/first-copy"
 FIRST_COPY_PROP: Final[str] = rec.rec("firstCopyDoneAt")
+#: 型の前からある物への記録付け（Step 3）が済んだ印（記録のグラフに 1 件。値は T0）。
+BACKFILL_NODE: Final[str] = rec.RESOURCE_BASE + "state/backfill"
+BACKFILL_PROP: Final[str] = rec.rec("backfillDoneAt")
 
 #: 置かれているかの種類 → 事実の種類
 _FACT_KIND_OF: Final[dict[str, str]] = {
@@ -269,6 +272,16 @@ async def first_copy_done_at(client: Any) -> str | None:
         client,
         f"SELECT ?t WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
         f"<{FIRST_COPY_NODE}> <{FIRST_COPY_PROP}> ?t }} }}",
+    )
+    return _v(rows[0], "t") if rows else None
+
+
+async def backfill_done_at(client: Any) -> str | None:
+    """記録付け（Step 3）が済んだ印。無ければ ``None``。"""
+    rows = await _rows(
+        client,
+        f"SELECT ?t WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"<{BACKFILL_NODE}> <{BACKFILL_PROP}> ?t }} }}",
     )
     return _v(rows[0], "t") if rows else None
 
@@ -555,7 +568,7 @@ def _agent_iri(kind: str, name: str, self_reported: bool = False) -> tuple[str, 
 
 
 def _confirmation_triples(
-    ticket: rt.RecordTicket, now: str, start: int = 0
+    ticket: rt.RecordTicket, now: str, start: int = 0, *, state: str = rec.STATE_PENDING
 ) -> tuple[str, list[str], list[str]]:
     """確かめの宣言（``start`` 番目から）から、①で書く文（1 つの ``INSERT DATA`` の中身）と、
     確かめ・提案の IRI。"""
@@ -644,7 +657,7 @@ def _confirmation_triples(
             f"<{rec.rec('kind')}> {_lit(d.kind)} ; <{rec.rec('by')}> <{by_iri}> ; "
             f"<{rec.rec('confirmedAt')}> {_time_lit(rec.normalize_time(d.at))} ; "
             f"<{_PROV}generatedAtTime> {_time_lit(now)} ; "
-            f"<{rec.rec('state')}> {_lit(rec.STATE_PENDING)}"
+            f"<{rec.rec('state')}> {_lit(state)}"
         )
         if d.era:
             ctrip += f" ; <{rec.rec('era')}> {_lit(d.era)}"
@@ -968,6 +981,23 @@ async def load_for_fold(
     return proposals, confirmations, placements, resolutions
 
 
+async def load_readings(client: Any) -> list[rec.ReadingRecord]:
+    """出どころの見立て（Step 3）。畳み方（:func:`asterism.records.fold`）の入力。"""
+    R = rec.rec
+    rows = await _rows(
+        client,
+        f"SELECT ?f ?o ?re WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?r a <{R(rec.CLASS_ORIGIN_READING)}> ; <{R('fact')}> ?f ; <{R('origin')}> ?o . "
+        f"OPTIONAL {{ ?r <{R('reason')}> ?re }} }} }}",
+    )
+    return [
+        rec.ReadingRecord(
+            fact=_v(b, "f").rsplit("/", 1)[-1], origin=_v(b, "o"), reason=_v(b, "re")
+        )
+        for b in rows
+    ]
+
+
 async def _fact_index(client: Any) -> dict[str, dict[str, Any]]:
     """事実の ID → ``{kind, parts(dict), bridge}``。"""
     rows = await _rows(
@@ -1185,7 +1215,8 @@ async def fact_detail(client: Any, fact_id: str) -> dict[str, Any]:
     """1 つの事実の全部（提案・確かめ・置いた記録・結び）と、2 つの軸の今の状態。"""
     proposals, confirmations, placements, resolutions = await load_for_fold(client)
     index = await _fact_index(client)
-    folded = rec.fold(proposals, confirmations, placements, resolutions)
+    readings = await load_readings(client)
+    folded = rec.fold(proposals, confirmations, placements, resolutions, readings)
     mine_props = [p for p in proposals if p.fact == fact_id]
     pids = {p.id for p in mine_props}
     return {
@@ -1216,6 +1247,12 @@ async def fact_detail(client: Any, fact_id: str) -> dict[str, Any]:
             for r in resolutions
             if fact_id in (r.pair, r.line)
         ],
+        # 出どころの見立て（置いた記録の ``pre-model`` は書き換えず、見立てを別に持つ）。
+        # ``origin`` は今の出どころ（確かめが効いていれば見立ては読まず置いた記録の値）
+        "readings": [
+            {"origin": r.origin, "reason": r.reason} for r in readings if r.fact == fact_id
+        ],
+        "origin": folded.placed_origin.get(fact_id),
         "axes": {
             "checked": fact_id in folded.checked,
             "placed": fact_id in folded.placed,
@@ -1835,14 +1872,72 @@ async def _r1(
 ChatReader = Callable[[str], Awaitable[tuple[list[dict[str, Any]], int]]]
 
 
+async def _x5(
+    client: Any,
+    proposals: list[rec.ProposalRecord],
+    confirmations: list[rec.ConfirmationRecord],
+    placements: list[rec.PlacementRecord],
+    resolutions: list[rec.ResolutionRecord],
+    readings: list[rec.ReadingRecord],
+    backfill_reader: Any,
+    confirmer: tuple[str, str],
+) -> dict[str, Any]:
+    """X5（記録付け＝Step 3 が済んだあとだけ）。(a) ``pre-model`` で置かれた事実は、確かめの記録
+    （今も効いているかは問わない）か見立てを持つ (b) 1 つの事実に見立てが 2 件以上無い
+    (c) 下見が「足す」と言う記録が 0（人の操作の正が言う、型の前の確かめが全部記録に在る）。"""
+    done = await backfill_done_at(client)
+    if done is None:
+        return {"count": 0, "implemented": True, "applies": False}
+    last: dict[str, tuple[tuple[str, int, str], rec.PlacementRecord]] = {}
+    for p in placements:
+        key = (rec.normalize_time(p.at), 0 if p.outcome == rec.PLACED else 1, p.id)
+        cur = last.get(p.fact)
+        if cur is None or key > cur[0]:
+            last[p.fact] = (key, p)
+    pre = {
+        f
+        for f, (_, p) in last.items()
+        if p.outcome == rec.PLACED and p.origin == rec.ORIGIN_PRE_MODEL
+    }
+    confirmed_proposals = {c.target for c in confirmations if not c.on_fact}
+    have = {p.fact for p in proposals if p.id in confirmed_proposals}
+    have |= {c.target for c in confirmations if c.on_fact}
+    have |= {r.line for r in resolutions}  # 台帳の組の確かめが覆う線
+    seen: dict[str, int] = defaultdict(int)
+    for r in readings:
+        seen[r.fact] += 1
+    missing = sorted(f for f in pre if f not in have and f not in seen)
+    duplicate = sorted(f for f, n in seen.items() if n >= 2)
+    to_add: int | None = None
+    if backfill_reader is not None:
+        from asterism import record_backfill as bf
+
+        plan = await bf.make_plan(client, backfill_reader, confirmer=confirmer)
+        adds, new_readings = await bf.pending_adds(client, plan)
+        to_add = len(adds) + len(new_readings)
+    return {
+        "count": len(missing) + len(duplicate) + int(to_add or 0),
+        "implemented": True,
+        "applies": True,
+        "done_at": done,
+        "no_confirmation_or_reading": len(missing),
+        "duplicate_readings": len(duplicate),
+        "to_add": to_add,
+        "examples": (missing + duplicate)[:3],
+    }
+
+
 async def check(
     client: Any,
     *,
     ledger_reader: LedgerReader | None = None,
     chat_reader: ChatReader | None = None,
     sweep_reasons: Mapping[str, str] | None = None,
+    backfill_reader: Any = None,
+    confirmer: tuple[str, str] = (rec.AGENT_PERSON, "local-user"),
 ) -> dict[str, Any]:
-    """検査（読むだけ）。X1・X2・X3（``ledger_reader`` があるとき）・X4・R1・R2・R3。"""
+    """検査（読むだけ）。X1・X2・X3（``ledger_reader`` があるとき）・X4・X5（記録付けが済んだ
+    あと）・R1・R2・R3。``backfill_reader`` があれば X5 の (c)（下見が足す記録が 0）も見る。"""
     x1: dict[str, Any] = {}
     total_diff = 0
     for sk in rt.STORE_KINDS:
@@ -1862,7 +1957,8 @@ async def check(
     pending = await pending_confirmations(client)
     pending_items = await pending_details(client) if pending else []
     proposals, confirmations, placements, resolutions = await load_for_fold(client)
-    folded = rec.fold(proposals, confirmations, placements, resolutions)
+    readings = await load_readings(client)
+    folded = rec.fold(proposals, confirmations, placements, resolutions, readings)
     index = await _fact_index(client)
     r2: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     examples: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -1937,6 +2033,16 @@ async def check(
             "unreadable_chats": unreadable_chats,
             "chat_examples": missing_chat[:3],
         }
+    x5 = await _x5(
+        client,
+        proposals,
+        confirmations,
+        placements,
+        resolutions,
+        readings,
+        backfill_reader,
+        confirmer,
+    )
     r1 = await _r1(client, folded, placements, resolutions, index)
     r3_facts = sorted(folded.retracted & folded.placed)
     r3 = {
@@ -1945,7 +2051,9 @@ async def check(
         "examples": [_with_display(index.get(f)) for f in r3_facts[:3]],
     }
     x3_count = x3["count"] or 0
-    ok_so_far = total_diff == 0 and not pending and x3_count == 0 and x4["count"] == 0
+    ok_so_far = (
+        total_diff == 0 and not pending and x3_count == 0 and x4["count"] == 0 and x5["count"] == 0
+    )
     # X3（台帳・話の 1 行・話と論文の手番）と R1・R3 が全部入った（入口の読み手が揃っているとき）
     implemented_all = ledger_reader is not None and chat_reader is not None and t0 is not None
     return {
@@ -1972,6 +2080,7 @@ async def check(
             },
             "X3": x3,
             "X4": x4,
+            "X5": x5,
         },
         "reports": {
             "R1": r1,
