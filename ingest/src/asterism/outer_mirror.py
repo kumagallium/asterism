@@ -404,6 +404,7 @@ class OuterMirror:
         #: 試験の注入口。名前つきの地点（``"before-flip"``・``"in-graph"`` など）で呼ぶ。
         self.checkpoint: Callable[[str], None] | None = None
         #: 外側の直近の同期の結果（``/health`` 用）
+        self._pending = False
         self.last_error: str | None = None
         self.last_sync: dict[str, Any] | None = None
 
@@ -728,7 +729,11 @@ class OuterMirror:
     ) -> SyncResult:
         """遅れている分だけ合わせる。``full`` は全部（在るべき姿へ合わせる＝``rebuild``）。"""
         async with self._lock:
-            return await self._sync_locked(deep=deep, full=full, defer_hub=defer_hub)
+            res = await self._sync_locked(deep=deep, full=full, defer_hub=defer_hub)
+        if self._pending:  # 合わせている間に書き込みが在った（錠が塞がっていて飛ばした分）
+            self._pending = False
+            await self.sync(deep=False)
+        return res
 
     async def rebuild(self, *, defer_hub: bool = False) -> SyncResult:
         """全部を作り直す。外側を空にしてから、ではなく、在るべき姿へ合わせる。"""
@@ -751,6 +756,10 @@ class OuterMirror:
 
         ハブのグラフが入っていれば、その視点を作り直す対象に数える。"""
         force_hub = hub or any(substrate.is_hub_graph(g) for g in graphs)
+        if self._lock.locked() and not force_hub:
+            # 全部を作っている最中など。あとで 1 回追いつく（呼び手を長く待たせない）
+            self._pending = True
+            return None
         try:
             res = await self.sync(deep=False, defer_hub=False)
             if force_hub:

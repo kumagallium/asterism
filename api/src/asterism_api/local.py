@@ -46,7 +46,7 @@ import threading
 import time
 import uuid
 import webbrowser
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -427,8 +427,19 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+#: 外側の Oxigraph の問いの時間の上限（秒）。重い問いは、呼び手が諦めても外側で走り続けるため
+#: （契約 §8.1 E8）。**外側は ``--union-default-graph`` を付けて起こさない**（問いの ``FROM`` が
+#: 無視され、全部のグラフが見えてしまう・E5）。``tests/test_outer_launch.py`` で固定する。
+OUTER_QUERY_TIMEOUT_S: int = 60
+
+
 def spawn_oxigraph(
-    binary: str, store_dir: Path, log_path: Path, port: int
+    binary: str,
+    store_dir: Path,
+    log_path: Path,
+    port: int,
+    *,
+    extra_args: Sequence[str] = (),
 ) -> subprocess.Popen[bytes]:
     """Start ``oxigraph serve`` on loopback (fixed argv, no shell)."""
     store_dir.mkdir(parents=True, exist_ok=True)
@@ -440,6 +451,7 @@ def spawn_oxigraph(
         str(store_dir),
         "--bind",
         f"127.0.0.1:{port}",
+        *extra_args,
     ]
     with open(log_path, "ab") as log_file:
         return subprocess.Popen(
@@ -476,8 +488,13 @@ def wait_oxigraph_ready(
     return False
 
 
+def outer_store_args() -> list[str]:
+    """外側の Oxigraph へ付ける引数（時間の上限だけ。``--union-default-graph`` は付けない）。"""
+    return ["--timeout-s", str(OUTER_QUERY_TIMEOUT_S)]
+
+
 def spawn_outer_store(
-    binary: str, home: Path
+    binary: str, home: Path, *, port: int | None = None
 ) -> tuple[str | None, subprocess.Popen[bytes] | None]:
     """外側のストア（2 つ目の Oxigraph）を起こす。起きなければ警告して ``(None, None)``。
 
@@ -485,10 +502,12 @@ def spawn_outer_store(
     ``oxigraph_store``）には触れない。外側が起きなくても、外側なしで続ける（今の動きを変えない）。
     """
     try:
-        port = _free_port()
+        port = port or _free_port()
         url = f"http://127.0.0.1:{port}"
         log = home / "logs" / "oxigraph_outer.log"
-        child = spawn_oxigraph(binary, home / "oxigraph_outer", log, port)
+        child = spawn_oxigraph(
+            binary, home / "oxigraph_outer", log, port, extra_args=outer_store_args()
+        )
     except OSError as exc:
         logger.warning("outer store: could not start (%s) — continuing without it", exc)
         return None, None
@@ -500,6 +519,52 @@ def spawn_outer_store(
         "outer store: %s (pid %d, store %s)", url, child.pid, home / "oxigraph_outer"
     )
     return url, child
+
+
+class OuterSupervisor:
+    """外側の子が落ちたら、同じポートで起こし直す（落ちている間は、外す向きの操作が失敗する）。
+
+    デスクトップの子は 2 つ（内側・外側）。内側と違い、外側は作り直せる物（内側から決まる）なので、
+    落ちたら見張りが起こし直し、アプリの写す役が次の合わせで追いつく。"""
+
+    def __init__(
+        self,
+        binary: str,
+        home: Path,
+        url: str,
+        child: subprocess.Popen[bytes],
+        *,
+        interval_s: float = 2.0,
+    ) -> None:
+        self._binary = binary
+        self._home = home
+        self._url = url
+        self._port = int(url.rsplit(":", 1)[1])
+        self.child = child
+        self.restarts = 0
+        self._interval = interval_s
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="asterism-outer-watch", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            if self.child.poll() is None:
+                continue
+            logger.warning("outer store exited (code %s) — restarting", self.child.returncode)
+            url, child = spawn_outer_store(self._binary, self._home, port=self._port)
+            if child is None:
+                continue  # 次の周期でもう一度
+            self.child = child
+            self.restarts += 1
+            logger.info("outer store restarted at %s", url)
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=self._interval + 1.0)
+        _terminate(self.child)
 
 
 def _terminate(process: subprocess.Popen[bytes]) -> None:
@@ -1472,6 +1537,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     child: subprocess.Popen[bytes] | None = None
     outer_child: subprocess.Popen[bytes] | None = None
+    outer_supervisor: OuterSupervisor | None = None
     if not oxigraph_url:
         binary = find_oxigraph_binary()
         if binary is None:
@@ -1494,6 +1560,9 @@ def main(argv: list[str] | None = None) -> int:
         # 2 つ目の子（外側）。URL が明示されていなければ起こす。起きなければ外側なしで続ける。
         if not outer_url:
             outer_url, outer_child = spawn_outer_store(binary, home)
+            if outer_child is not None and outer_url:
+                outer_supervisor = OuterSupervisor(binary, home, outer_url, outer_child)
+                outer_supervisor.start()
 
     mcp_url = None if args.no_mcp else f"http://127.0.0.1:{args.port}{MCP_PATH}"
     for key, value in local_env(
@@ -1625,7 +1694,9 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if demo_child is not None:
             _terminate(demo_child)
-        if outer_child is not None:
+        if outer_supervisor is not None:
+            outer_supervisor.stop()
+        elif outer_child is not None:
             _terminate(outer_child)
         if child is not None:
             _terminate(child)

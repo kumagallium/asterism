@@ -150,7 +150,12 @@ def test_health_keeps_old_keys_and_adds_outer_store_unset(tmp_path: Path) -> Non
     with TestClient(app) as client:
         r = client.get("/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "oxigraph": True, "outer_store": "unset"}
+    assert r.json() == {
+        "status": "ok",
+        "oxigraph": True,
+        "outer_store": "unset",
+        "startup_fixes": 0,
+    }
 
 
 def test_health_status_code_follows_the_inner_store_only(tmp_path: Path) -> None:
@@ -158,7 +163,12 @@ def test_health_status_code_follows_the_inner_store_only(tmp_path: Path) -> None
     with TestClient(app) as client:
         r = client.get("/health")
     assert r.status_code == 503
-    assert r.json() == {"status": "degraded", "oxigraph": False, "outer_store": "unset"}
+    assert r.json() == {
+        "status": "degraded",
+        "oxigraph": False,
+        "outer_store": "unset",
+        "startup_fixes": 0,
+    }
 
 
 def test_health_outer_ok_and_down_do_not_change_the_status_code(tmp_path: Path) -> None:

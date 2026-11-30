@@ -34,6 +34,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -52,6 +53,7 @@ from asterism import (
     crosswalk_runtime,
     documents,
     grounding,
+    outer_marks,
     relation_catalog,
     reshape,
     shapes,
@@ -60,6 +62,7 @@ from asterism import (
 from asterism import (
     dataset_summary as dataset_summary_mod,
 )
+from asterism import flag_reconcile as flag_reconcile_mod
 from asterism import record_store as record_store_mod
 from asterism import record_ticket as record_ticket_mod
 from asterism import records as records_mod
@@ -79,6 +82,7 @@ from asterism.ontology_projection import (
     project_mapping_ir,
     project_model_yaml,
 )
+from asterism.outer_mirror import OuterIO, OuterMirror, OuterWithdrawError
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from asterism.prov_graph import prov_graph
 from asterism.query_tools import (
@@ -94,6 +98,7 @@ from asterism.rml_summary import summarize_rml
 from asterism.starrydata import IngestConfig
 from asterism.store_copy import OuterStoreWriter
 from asterism.store_inner import InnerStore
+from asterism.store_outer import OuterStore
 from asterism.store_role import verify_stores
 from asterism.watcher import (
     DEFAULT_GRAPH_PREFIX,
@@ -1853,6 +1858,39 @@ def _error_text(detail: object) -> str:
 # per batch. Both are idempotent (drop + replace) and best-effort (never block).
 
 
+async def _outer_startup_sync(mirror: OuterMirror) -> None:
+    """起動時に外側を合わせる（出来た印が無ければ全部を作る）。失敗は警告して続ける。"""
+    t0 = time.monotonic()
+    try:
+        res = await mirror.ensure_built()
+        logger.info(
+            "outer store: synced at startup in %.1fs (copied %d, dropped %d)",
+            time.monotonic() - t0,
+            len(res.copied),
+            len(res.dropped),
+        )
+        mirror.last_error = None
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        mirror.last_error = f"{type(exc).__name__}: {exc}"
+        logger.warning("outer store: could not be synced at startup (continuing)", exc_info=True)
+
+
+async def _withdraw_from_outer(client: Any, dataset_id: str) -> None:
+    """取り下げ・削除の先に、外側の旗を外し、外側のハブからその版の寄与を抜く（外側が先）。
+
+    外側へ届かない・外せなければ、操作を失敗にする（内側は変えない＝取り下げたはずの物を
+    外側が答え続けない）。外側が未設定の形では何もしない。"""
+    mirror = outer_marks.mirror_of(client)
+    if mirror is None:
+        return
+    try:
+        await mirror.withdraw_dataset(dataset_id)
+    except OuterWithdrawError as exc:
+        raise _coded_error(503, "outer_store.withdraw_failed", str(exc)) from exc
+
+
 async def _rebuild_crosswalk_now(
     client: OxigraphClient,
     registry_root: Path,
@@ -2725,8 +2763,10 @@ async def _project_ontology_graph(
     if isinstance(payload, str):
         payload = payload.encode("utf-8")
     ontology_iri = substrate.ontology_graph_iri(dataset_id)
-    await substrate.drop_graph(client, ontology_iri)  # replace, not merge
-    await client.post_turtle_bytes(payload, graph_iri=ontology_iri)
+    # 外側へ写す物: 印で挟み、書き終えたら外側を合わせる
+    async with outer_marks.writing(client, ontology_iri):
+        await substrate.drop_graph(client, ontology_iri)  # replace, not merge
+        await client.post_turtle_bytes(payload, graph_iri=ontology_iri)
     return len(graph)
 
 
@@ -2903,7 +2943,9 @@ async def _project_meta_graph(
             # went away (a redesign dropped §7, a document dataset never had
             # one): the store must not keep serving a description the registry
             # no longer carries. DROP SILENT is a no-op when nothing is there.
-            await substrate.drop_graph(client, substrate.meta_graph_iri(dataset_id))
+            meta_iri = substrate.meta_graph_iri(dataset_id)
+            async with outer_marks.writing(client, meta_iri):
+                await substrate.drop_graph(client, meta_iri)
             return 0
         graph = graph_from_turtle(turtle)
         return await write_metadata_graph(client, dataset_id, graph)
@@ -6116,6 +6158,22 @@ def build_app(
             raise HTTPException(400, "Gemini needs an API key — set one in Settings")
         return _resolve_llm_inner(provider, model, api_base, api_key, max_tokens=max_tokens)
 
+    async def _outer_hub_builder(
+        io: OuterIO, perspective_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> None:
+        """外側のハブを、外側に在る公開中の物だけから作る（取り下げた物の値が残らない）。"""
+        config = crosswalk_runtime.load_config(cfg.registry_root, perspective_id)
+        if config is None:
+            return
+        await crosswalk_runtime.build_hub(
+            io,
+            config,
+            built_at=datetime.now(UTC).isoformat(),
+            perspective_id=perspective_id,
+            concept_labels=_concept_labels_for_config(cfg.registry_root, config),
+            ticket=ticket,
+        )
+
     watcher_cfg = WatcherConfig(
         drop_root=cfg.drop_root,
         rdf_root=cfg.rdf_root,
@@ -6130,8 +6188,12 @@ def build_app(
         ),
     )
 
+    #: 起動時に直した物（ストアの旗に合わせて meta.json を直した物）。``/health`` に件数を出す。
+    startup_fixes: list[dict[str, Any]] = []
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        startup_fixes.clear()
         watcher_cfg.ensure_dirs()
         # つないだ先の印（内側／外側）は、URL からクライアントを作ったときだけ確かめる。
         # 差し込まれたクライアント（テスト）は内側として包むだけ。本番の起動は必ず URL から作る。
@@ -6142,9 +6204,18 @@ def build_app(
             )
         client = oxigraph_client or OxigraphClient(OxigraphConfig(base_url=cfg.oxigraph_url))
         outer_writer: OuterStoreWriter | None = None
+        outer_mirror: OuterMirror | None = None
+        outer_reader_client: OxigraphClient | None = None
         if cfg.outer_store_url:
             outer_writer = OuterStoreWriter.wrap(
                 OxigraphClient(OxigraphConfig(base_url=cfg.outer_store_url))
+            )
+            # 外側を内側から作る・保つ「写す役」（外側へ書くのはこの役だけ）。内側は ``client``。
+            outer_reader_client = OxigraphClient(OxigraphConfig(base_url=cfg.outer_store_url))
+            outer_mirror = OuterMirror(
+                client,
+                OuterIO(OuterStore.wrap(outer_reader_client), outer_writer),
+                hub_builder=_outer_hub_builder,
             )
         # 記録（置いた記録）: 最初の写し。**どの札よりも先**に、前から在る線・用語・版・目録の
         # 項目の全部に「置かれた・pre-model」を足す（印が無いときだけ・途中で止めても続きから）。
@@ -6179,15 +6250,51 @@ def build_app(
             # after the human gate), and it leaves retracted datasets retracted.
             if moved or await substrate.graph_has_triples(client, legacy_iri):
                 await substrate.mark_graph_promoted(client, legacy_iri, ticket=startup_ticket)
-            for meta in registry.list_datasets(cfg.registry_root):
-                if meta.get("is_shared_vocab"):
-                    continue  # 共有の言葉は canonical ではない（公開済みの印を付けない）
-                if meta.get("promoted") and meta.get("status") != "retracted":
-                    cg = meta.get("canonical_graph") or substrate.canonical_graph_iri(meta["id"])
-                    # part5: restore the live version pointer too (a dataset promoted
-                    # before part5 has no live_graph -> falls back to the key graph).
-                    await substrate.mark_graph_promoted(
-                        client, cg, live_graph=meta.get("live_graph"), ticket=startup_ticket
+            # 取り下げの正は、内側のストアの旗（契約 §8.6 D6）。meta.json は写し。
+            # ストアの旗に取り下げ・削除の印が在るデータセットは、meta.json が公開でも公開へ戻さず、
+            # meta.json を旗に合わせる。ストアに旗が無い（ストアを作り直した）ときだけ、
+            # 今までどおり meta.json から立て直す。直した物は黙って直さず、置いた記録
+            # （理由つき）と /health の件数に出す。
+            fixes = flag_reconcile_mod.plan(
+                registry.list_datasets(cfg.registry_root),
+                await flag_reconcile_mod.read_flags(client),
+            )
+            for fx in fixes:
+                try:
+                    now_iso = datetime.now(UTC).isoformat()
+                    if fx.action == flag_reconcile_mod.ACTION_RESTORE:
+                        # part5: restore the live version pointer too (a dataset promoted
+                        # before part5 has no live_graph -> falls back to the key graph).
+                        await substrate.mark_graph_promoted(
+                            client, fx.key, live_graph=fx.live_graph, ticket=startup_ticket
+                        )
+                    elif fx.action == flag_reconcile_mod.ACTION_META_RETRACTED:
+                        registry.mark_retracted(
+                            cfg.registry_root, fx.dataset_id, retracted_at=now_iso
+                        )
+                        startup_ticket.note_removed(
+                            record_ticket_mod.design_fact(fx.dataset_id, fx.key), fx.reason
+                        )
+                    elif fx.action == flag_reconcile_mod.ACTION_META_PROMOTED:
+                        registry.mark_reinstated(
+                            cfg.registry_root, fx.dataset_id, reinstated_at=now_iso
+                        )
+                        startup_ticket.note_placed(
+                            record_ticket_mod.design_fact(fx.dataset_id, fx.key), fx.reason
+                        )
+                    elif fx.action == flag_reconcile_mod.ACTION_META_DELETE:
+                        registry.delete_dataset(cfg.registry_root, fx.dataset_id)
+                        startup_ticket.note_removed(
+                            record_ticket_mod.design_fact(fx.dataset_id, fx.key), fx.reason
+                        )
+                    if fx.action != flag_reconcile_mod.ACTION_RESTORE:
+                        startup_fixes.append(fx.as_dict())
+                        logger.warning(
+                            "startup: %s %s — %s", fx.action, fx.dataset_id, fx.reason
+                        )
+                except Exception:
+                    logger.warning(
+                        "startup flag reconcile failed for %s", fx.dataset_id, exc_info=True
                     )
             # part5 storage reclaim: enqueue any orphaned version graph — a
             # `canonical/{id}/v{n}` that neither a liveGraph nor a stagedGraph pointer
@@ -6260,6 +6367,14 @@ def build_app(
             await record_store_mod.sync_placements(client)
         except Exception:
             logger.warning("record sync at startup failed (continuing)", exc_info=True)
+        # 外側を合わせる（出来た印が無ければ全部を作る）。4a では、外側に届かなくても警告して続ける
+        # （外側は、まだ誰も読まない）。時間が掛かりうるので裏で走らせる（内側の口は先に開く）。
+        outer_task: asyncio.Task[None] | None = None
+        if outer_mirror is not None:
+            outer_marks.attach_mirror(client, outer_mirror)
+            outer_task = asyncio.create_task(
+                _outer_startup_sync(outer_mirror), name="asterism-outer-startup"
+            )
         stop = asyncio.Event()
         task: asyncio.Task[None] | None = None
         if start_watcher:
@@ -6293,6 +6408,9 @@ def build_app(
         app.state.client = client
         app.state.inner = InnerStore.wrap(client)
         app.state.outer_writer = outer_writer
+        app.state.outer_mirror = outer_mirror
+        app.state.outer_task = outer_task
+        app.state.startup_fixes = startup_fixes
         app.state.watcher_cfg = watcher_cfg
         app.state.watcher_task = task
         app.state.sweeper_task = sweeper
@@ -6311,6 +6429,14 @@ def build_app(
                         await asyncio.wait_for(bg, timeout=2.0)
                     except (TimeoutError, asyncio.CancelledError):
                         bg.cancel()
+            if outer_task is not None:
+                outer_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await outer_task
+            if outer_mirror is not None:
+                outer_marks.attach_mirror(client, None)
+            if outer_reader_client is not None:
+                await outer_reader_client.aclose()
             if outer_writer is not None:
                 await outer_writer.aclose()
             if oxigraph_client is None:
@@ -6432,10 +6558,17 @@ def build_app(
         outer = "unset"
         if outer_writer is not None:
             outer = "ok" if await outer_writer.ping() else "down"
-        return JSONResponse(
-            {"status": "ok" if ok else "degraded", "oxigraph": ok, "outer_store": outer},
-            status_code=200 if ok else 503,
-        )
+        body: dict[str, Any] = {
+            "status": "ok" if ok else "degraded",
+            "oxigraph": ok,
+            "outer_store": outer,
+            # 起動時にストアの旗に合わせて直した物（取り下げが黙って戻らないように直した物）の件数
+            "startup_fixes": len(getattr(app.state, "startup_fixes", []) or []),
+        }
+        mirror: OuterMirror | None = getattr(app.state, "outer_mirror", None)
+        if mirror is not None:
+            body["outer_sync_error"] = mirror.last_error
+        return JSONResponse(body, status_code=200 if ok else 503)
 
     def _graph_display(graphs: list[str], lang: str) -> dict[str, dict[str, str]]:
         """Resolve source graph IRIs to something a reader recognises.
@@ -11674,7 +11807,13 @@ def build_app(
             # 項目ごとに分けて送らず、1 回の更新要求にまとめる（文法で断られた
             # 要求は 1 行も書かれない — 実物の Oxigraph で確認・2026-10-05）。
             try:
-                await client.sparql_update(" ;\n".join(operations))
+                # 名前だけの公開し直し: 外側へ写す ontology を書くので、印で挟んで外側を合わせる
+                await outer_marks.write_update(
+                    client,
+                    " ;\n".join(operations),
+                    [substrate.ontology_graph_iri(dataset_id)],
+                    sync=True,
+                )
             except Exception as exc:
                 logger.exception("publishing names failed for %s", dataset_id)
                 raise _coded_error(
@@ -11738,6 +11877,7 @@ def build_app(
         canonical_iri = substrate.canonical_graph_iri(dataset_id)
         client: OxigraphClient = app.state.client
         now = datetime.now(UTC).isoformat()
+        await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
         await _decide_design(ticket, records_mod.VERB_RETRACT, dataset_id, data["meta"], now)
         await substrate.retract_canonical(client, canonical_iri, invalidated_at=now, ticket=ticket)
         _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
@@ -11855,6 +11995,8 @@ def build_app(
         # graph-name index (cheap), so delete stays complete without waiting for a
         # restart's reconciliation pass.
         deleted_at = datetime.now(UTC).isoformat()
+        if promoted:
+            await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
         if promoted:  # 版の事実があるのは公開済みだけ
             await _decide_design(
                 ticket, records_mod.VERB_RETRACT, dataset_id, meta, deleted_at, outcome="deleted"
@@ -11883,8 +12025,14 @@ def build_app(
         # rather than riding the pendingDrop background sweep. The ontology
         # graph was NOT being dropped here before this change (a pre-existing
         # leak the ADR names and this closes alongside the new meta graph).
-        await substrate.drop_graph(client, substrate.meta_graph_iri(dataset_id))
-        await substrate.drop_graph(client, substrate.ontology_graph_iri(dataset_id))
+        # 削除したデータセットの語の一覧を、ontology を消す前に内側の墓標へ控える（外側へ載せる線を
+        # 決めるのに要る。あとから標準の語と見分けられなくなるため）
+        await substrate.retire_dataset_terms(client, dataset_id)
+        meta_iri = substrate.meta_graph_iri(dataset_id)
+        ontology_iri = substrate.ontology_graph_iri(dataset_id)
+        async with outer_marks.writing(client, meta_iri, ontology_iri):
+            await substrate.drop_graph(client, meta_iri)
+            await substrate.drop_graph(client, ontology_iri)
         registry.delete_dataset(cfg.registry_root, dataset_id)
         await _refresh_wired(client)
         # A deleted dataset must not linger in the togomcp catalog (best-effort).

@@ -53,7 +53,8 @@ services:
     # 今までのサービス名を引き継ぐ: 古い部品が今までの名前を指しても、届くのは外側（内側ではない）。
     image: ghcr.io/oxigraph/oxigraph:latest
     container_name: asterism_prod_oxigraph
-    command: ["serve", "--location", "/data", "--bind", "0.0.0.0:7878"]
+    # 重い問いは呼び手が諦めても走り続けるので時間の上限を付ける。`--union-default-graph` は付けない。
+    command: ["serve", "--location", "/data", "--bind", "0.0.0.0:7878", "--timeout-s", "60"]
     volumes:
       - oxigraph-outer-data:/data
     networks: [outer]

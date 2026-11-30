@@ -48,10 +48,13 @@ services:
   oxigraph:
     image: ghcr.io/oxigraph/oxigraph:latest
     container_name: asterism_oxigraph
+    # 外側: 重い問いは呼び手が諦めても走り続けるので、時間の上限を付ける。
+    # `--union-default-graph` は**付けない**（問いの FROM が無視され、全部のグラフが見える）。
     command: >
       serve
       --location /data
       --bind 0.0.0.0:7878
+      --timeout-s 60
     ports:
       # Loopback-only（上と同じ理由）。外側のストアは、upload-api の「写す役」だけが書く
       # 前提（読むだけの戸口は外側が作られる段で付く）。

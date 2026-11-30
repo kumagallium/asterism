@@ -1819,6 +1819,8 @@ def test_startup_migrates_default_into_canonical_legacy(tmp_path: Path) -> None:
     legacy = canonical_graph_iri("legacy")
     # 記録のグラフへの書き込み（最初の写しの印など）は、この移行の検査の対象外
     updates = [u for u in updates if "graph/records" not in u]
+    # 外側へ写すグラフの「変わった印」（書く前と後）の更新も、この移行の検査の対象外
+    updates = [u for u in updates if "graph/outer-marks" not in u]
     # Migrate default -> canonical/legacy, then flag legacy promoted (citability is
     # now flag-gated, so migrated legacy data must carry the promoted flag).
     assert updates[:2] == [f"ADD DEFAULT TO GRAPH <{legacy}>", "CLEAR DEFAULT"]
