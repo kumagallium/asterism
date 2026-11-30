@@ -397,7 +397,10 @@ def test_the_fact_route_returns_both_axes_and_404s_for_an_unknown_fact(tmp_path:
         }
         assert out["fact"]["kind"] == records.FACT_LINE
         assert client.get("/api/records/facts/nope").status_code == 404
-        assert client.get("/api/records").json()["rows"] == []  # 確かめはまだ書かれない
+        rows = client.get("/api/records").json()["rows"]
+        assert [(r["verb"], r["kind"], r["basis"]) for r in rows] == [
+            ("confirm", "decided-by-person", "no-screen")
+        ]  # つながりを人が作る入口が書いた確かめだけ
 
 
 def test_confirmer_names_do_not_carry_a_person() -> None:
