@@ -252,6 +252,15 @@
   margin: 3px 0;
   overflow-wrap: anywhere;
 }
+.gp-q {
+  padding: 0;
+  font-size: inherit;
+  text-align: left;
+}
+.gp-q:disabled {
+  color: var(--muted);
+  cursor: default;
+}
 .gp-acts {
   display: flex;
   gap: 8px;

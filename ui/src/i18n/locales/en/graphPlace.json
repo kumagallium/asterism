@@ -45,7 +45,9 @@
     "relations": "{{n}} relations",
     "unconfirmed": "{{n}} unconfirmed",
     "confirmAll": "Confirm this term's relations",
-    "relationsOf": "Relations of this term"
+    "relationsOf": "Relations of this term",
+    "questions": "{{n}} questions",
+    "questionsOf": "Answerable questions"
   },
   "act": {
     "confirm": "Confirm",

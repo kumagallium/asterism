@@ -4,6 +4,8 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { reloadRelationCatalog, useCatalog } from '../../relations/catalog'
+import type { AskLedger, LedgerQuestionSource } from '../ledgerAnswer/ledgerQuestionsApi'
+import { indexQuestionsByTerm } from '../questionsState'
 import { draftRelationLabel } from '../map/mapModel'
 import { KnowledgeApiError, type ReviewAction, type ReviewResult, type StoreReport } from './knowledgeRelationsApi'
 import { useStoreText } from './storeText'
@@ -121,10 +123,18 @@ export interface GraphPlaceSideProps {
   onClosePoint: () => void
   /** 今の AI の座標（判定し直しで使う）。無ければ AI 未設定として扱う。 */
   getCreds?: () => LlmCredentials | null
+  /** 取り込み元の答えられる問い。用語の行に「問い n」と、開いた中の「答えられる問い」を出す。無ければ出さない。 */
+  questions?: LedgerQuestionSource[]
+  /** 問いを押した: チャットに移って、AI を使わない答えが返る。 */
+  onAskLedger?: AskLedger
+  /** チャットが手番を処理している間は問いを押せない。 */
+  busy?: boolean
 }
 
+const NO_QUESTIONS: LedgerQuestionSource[] = []
+
 /** 右の一覧（知識グラフの場所だけ）。「関係」「用語」「候補」の 3 タブ。 */
-export function GraphPlaceSide({ api, lang, focus, onOpenImport, point, onClosePoint, getCreds }: GraphPlaceSideProps) {
+export function GraphPlaceSide({ api, lang, focus, onOpenImport, point, onClosePoint, getCreds, questions = NO_QUESTIONS, onAskLedger, busy = false }: GraphPlaceSideProps) {
   const { t } = useTranslation('graphPlace')
   useCatalog() // API の目録が重なったら、関係の表示名・選択肢を引き直す
   const storeText = useStoreText()
@@ -147,6 +157,8 @@ export function GraphPlaceSide({ api, lang, focus, onOpenImport, point, onCloseP
     setOpen(`${focus.source}|${focus.termId}`)
   }
 
+  // 用語の行ごとに全部を走査しない（`<取り込み元>|<語 id>` で引く）
+  const questionsByTerm = useMemo(() => indexQuestionsByTerm(questions), [questions])
   const f = api.filter
   const relations = filterRelations(api.ledgers, f)
   // 図で押した語は先頭に（上の 1 枚のすぐ下で開いて見える。並びはそのほかは変えない）
@@ -299,6 +311,9 @@ export function GraphPlaceSide({ api, lang, focus, onOpenImport, point, onCloseP
                 onConfirmAll={() => void confirmTerm(term)}
                 pending={pending}
                 error={msg?.id === term.id ? msg.text : null}
+                questions={questionsByTerm.get(term.id)}
+                onAskLedger={onAskLedger}
+                busy={busy}
               />
             ))}
           </ul>

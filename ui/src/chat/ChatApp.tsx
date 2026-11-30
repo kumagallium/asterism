@@ -49,9 +49,9 @@ import { ContentsPanel } from './ContentsPanel'
 import { SentencesPanel } from './SentencesPanel'
 import { ScopeBar } from './ScopeBar'
 import { pointGroupOf, readSubTab, rowsOfDraft, rowsOfPoint, shrinkScope, subTabOf, writeSubTab, type SentenceRow, type SubTab, type SubTabChoice } from './sentenceRows'
-import { isAnswerable, type SkyQuestion } from '../sky/skyApi'
+import type { SkyQuestion } from '../sky/skyApi'
 import { QuestionsPanel } from './QuestionsPanel'
-import { normalizeQuestion } from './questionsState'
+import { normalizeQuestion, questionsForTab } from './questionsState'
 import { contentsKeyOf } from './contentsKey'
 import { useContents } from './useContents'
 import { MapView as MapHost } from './map/MapView'
@@ -70,6 +70,7 @@ import { useStoreRoles } from './graphPlace/useStoreRoles'
 import { filterStoreSky } from './graphPlace/storeFilter'
 import { datasetsShown, hasWords, isDatasetNode, withoutDatasetSide } from './graphPlace/datasetVisibility'
 import { useLedgers } from './graphPlace/useLedgers'
+import { useLedgerQuestions } from './ledgerAnswer/ledgerQuestionsApi'
 import { LEDGER_CHANGED_EVENT, LEDGER_REVIEWED_EVENT } from './ledgerAnswer/review'
 import { ReaderSlot } from './ReaderSlot'
 import { PaperReaderContext, type PaperReaderApi } from './paperReaderContext'
@@ -225,6 +226,8 @@ export function ChatApp() {
   const [chartTick, setChartTick] = useState(0)
   // 取り込んだ知識の台帳（取り込み元ごとの関係・絞り込み・確認）。図には合成の下書きとして足す（useSky の proposed には混ぜない）
   const ledger = useLedgers(chartTick, lang, useCallback(() => setChartTick((n) => n + 1), []))
+  // 取り込み元の答えられる問い（台帳を読み直すたびに取り直す）。右の「問い」のタブと「用語」のタブが使う
+  const ledgerQs = useLedgerQuestions(ledger.ledgers, lang)
   /** 図で押した台帳の語（本物の点ではないので getPoint を呼ばない。「用語」のタブで開く）。 */
   const ledgerNonce = useRef(0)
   const [ledgerFocus, setLedgerFocus] = useState<{ source: string; termId: string; nonce: number } | null>(null)
@@ -887,8 +890,8 @@ export function ChatApp() {
   }, [layout.tabs, addOpen, place])
 
   // ── 問いのタブ（PR 11l） ──
-  const qAnswerable = okSky ? okSky.sky.questions.filter(isAnswerable).length : 0
-  const qTotal = okSky?.sky.questions.length ?? 0
+  // 取り込み元がストアに置いた問いは、台帳の行が答える（同じ問いを 2 行にしない）。数は取り込みの結果の 1 枚と同じ
+  const { questions: skyQuestions, n: qAnswerable, m: qTotal } = useMemo(() => questionsForTab(okSky?.sky.questions ?? [], ledgerQs), [okSky, ledgerQs])
   const proposedQuestions = useMemo(
     () => {
       if (!sessionDraft) return []
@@ -1088,7 +1091,7 @@ export function ChatApp() {
   )
   const contentsPanel = <ContentsPanel target={contentsTarget} state={contents.state} onRetry={contents.retry} name={pickedName} onHighlight={setHighlight} />
   const questionsPanel = okSky && (
-    <QuestionsPanel questions={okSky.sky.questions} sky={okSky.sky} proposed={proposedQuestions} onPick={onPickQuestion} onAsk={onAskQuestion} busy={busy !== null} />
+    <QuestionsPanel questions={skyQuestions} sky={okSky.sky} proposed={proposedQuestions} onPick={onPickQuestion} onAsk={onAskQuestion} busy={busy !== null} ledgerQuestions={ledgerQs.sources} onAskLedger={onAskLedger} />
   )
   /** 知識グラフに添える列（「知識グラフ」の右・「チャット」の右の知識グラフの下・375 では図の下）: 選んだ点の 1 枚＋「関係」「データ」「問い」。 */
   const graphSide = okSky && (
@@ -1133,6 +1136,9 @@ export function ChatApp() {
       lang={lang}
       focus={ledgerFocus}
       onOpenImport={() => navigate({ kind: 'import' })}
+      questions={ledgerQs.sources}
+      onAskLedger={onAskLedger}
+      busy={busy !== null}
       point={okSky && (!!pickedId || !!sel) ? graphSide : null}
       onClosePoint={() => onMapSelect(null, null)}
       getCreds={getActiveCredentials}
