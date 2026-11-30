@@ -1,11 +1,11 @@
 {
-  "version": "0.74.0",
-  "notes": "<!-- Release notes generated using configuration in .github/release.yml at 107a2e82e605830f269250fbcbbfc89b5f9a0930 -->\n\n## What's Changed\n* feat: チャットの右の「問い」と用語のタブに、取り込み元の答えられる問いを出す（問いの入口） by @kumagallium in https://github.com/kumagallium/asterism/pull/859\n* feat: 写し直しの結果に、前回から増えた分と新しい用語がつながった割合を出す（14f 育つ） by @kumagallium in https://github.com/kumagallium/asterism/pull/860\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.73.0...v0.74.0",
-  "pub_date": "2026-11-30T03:40:36Z",
+  "version": "0.75.0",
+  "notes": "<!-- Release notes generated using configuration in .github/release.yml at 3c18af488acd2ec73938da6022709890f7b2cdeb -->\n\n## What's Changed\n* docs(manual): v0.74.0 の節目とバッジ（問いの入口・写し直しで増えた分） by @kumagallium in https://github.com/kumagallium/asterism/pull/864\n* feat(mcp): 指標の一覧 list_metrics を足し、動いている間に足した道具を /mcp に出す（M1） by @kumagallium in https://github.com/kumagallium/asterism/pull/862\n* feat: 操作の目録を足す — 外の MCP を呼ぶ 4 つの道を行として読めるようにする（O0・説明だけ） by @kumagallium in https://github.com/kumagallium/asterism/pull/863\n* feat: 取り込み元の目録を足す — 設定の説明の部分だけを行にし、道具の役をサーバごとに持てるようにする（S0） by @kumagallium in https://github.com/kumagallium/asterism/pull/866\n* refactor(validate): 設計の検査を今の道で働く物だけにする（T1・T3・T6・T8 を外し、T2 を生かす） by @kumagallium in https://github.com/kumagallium/asterism/pull/865\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.74.0...v0.75.0",
+  "pub_date": "2026-11-30T06:08:36Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcWRXMkxBK2lGYUdIcmw0NkxEZGp1dS9aYm1QYVh5MmE5dUgwYnlGRXJDaW9uZ0paUU5Nd2tHbWVWNGhjSENiY1YxcEo3MlZMYlBNRWtIVW53MlVlR3dnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDEwMDM2CWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6CnIxeVFMeFdkeFoxa0Y1aHcwWUNVY3JPa3p4akdLV0xCRFNNYXJRRTdORjFBVXZmWExlZmdyckZWSllaUzJLWkRVZmw5NWYrN2xrNzMySnArUUIzMEJBPT0K",
-      "url": "https://github.com/kumagallium/asterism/releases/download/v0.74.0/Asterism_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcWRJc1d0MG8yd0E1b1VnSk1udHJHMnBzTlRJN1VldXFnUjM4Q3BtNEduL3Nxakd1QUVMNGo3eTI2TThWcnNuME9WV2VGdjEyOVFhRUJFZTk1TUFrTkFnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDE4OTE2CWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6CkNEUEFvSnBWUWZlVjZFcUlHQWl3NVh4MFhiWitoSmFadWpXTFVaa256SlEyRTdHbEhRR3RYc0RiMHczWUFmOUFvSjYzbjh1VWRUd3lGMi95M3lBVENBPT0K",
+      "url": "https://github.com/kumagallium/asterism/releases/download/v0.75.0/Asterism_aarch64.app.tar.gz"
     }
   }
 }
