@@ -779,3 +779,35 @@ def test_x3_covers_one_row_confirms_and_catches_a_missing_record(tmp_path: Path)
             )
         )
         assert _check(client)["mismatches"]["X3"]["count"] >= 1
+
+
+def test_suggested_lines_apply_writes_seen_for_the_top_six(tmp_path: Path) -> None:
+    from tests.test_sky_suggestions_api import _mint as mint_labeled
+    from tests.test_upper_questions import _app, _dataset, _stage
+
+    dsid = _dataset(tmp_path)
+    app, store = _app(tmp_path)
+    _stage(tmp_path, store, dsid)
+    with TestClient(app, headers=_AUTH) as client:
+        mint_labeled(client, "specimen", "試料", "class")
+        assert client.post(f"/api/datasets/{dsid}/promote").status_code == 200
+        got = client.get("/api/sky/suggestions").json()["suggestions"]
+        item = {k: got[0][k] for k in ("subject", "term", "relation")}
+        r = client.post("/api/sky/suggestions/apply", json={"items": [item]})
+        assert r.status_code == 200 and r.json()["applied"] == 1
+        rows = [x for x in _records(client, entry="suggested-lines") if x["fact"]["kind"] == "line"]
+        assert len(rows) == 1
+        assert rows[0]["kind"] == records.KIND_SEEN_BY_PERSON
+        assert rows[0]["proposal"]["by"] == {"kind": "machine", "name": "suggested-lines"}
+        assert _check(client)["mismatches"]["X1"]["count"] == 0
+
+
+def test_suggested_lines_sentence_limit_matches_the_ui() -> None:
+    import re
+
+    from asterism_api import sky_suggestions_routes as s
+
+    ui = (Path(__file__).resolve().parents[2] / "ui" / "src" / "chat" / "ReplyCard.tsx").read_text(
+        encoding="utf-8"
+    )
+    assert int(re.search(r"SENTENCE_LIMIT = (\d+)", ui).group(1)) == s.SENTENCE_LIMIT

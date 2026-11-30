@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from asterism import crosswalk_runtime, records, shared_vocab, suggested_lines
+from asterism import record_ticket as rt
 from asterism.class_schema import class_labels
 from asterism.sky_view import _published_datasets
 from fastapi import FastAPI, HTTPException, Request
@@ -41,6 +42,10 @@ if TYPE_CHECKING:  # pragma: no cover - type-checking only
     from asterism_api.main import Settings
 
 __all__ = ["register_sky_suggestions"]
+
+#: 画面（``ui/src/sky``）が最初に見せる件数。残りは折りたたみ。UI と同じ値だが、同じ定数からは来ない
+#: （``tests/test_records_entries.py`` が両方を固定する）
+SENTENCE_LIMIT = 6
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +97,7 @@ def register_sky_suggestions(
             request,
             records.ENTRY_SUGGESTED_LINES,
             single_user=bool(getattr(cfg, "single_user", True)),
+            auto_decide=True,
         )
 
     def _client() -> OxigraphClient:
@@ -171,6 +177,28 @@ def register_sky_suggestions(
             at = datetime.now(UTC).isoformat()
             applied: list[dict] = []
             dropped: list[dict] = []
+            # 確かめの①: 先頭 6 件＝見て確かめた／残り（折りたたみの中）＝決めた（collapsed）。
+            # 提案した誰が＝機械（名前の一致）。確かめた時刻は線に入れる時刻と同じ
+            decls = []
+            for i, it in enumerate(body.items):
+                if (it.subject, it.term, it.relation) not in by_key:
+                    continue
+                s_, t_ = crosswalk_runtime.canonical_ends(it.relation, it.subject, it.term)
+                shown = i < SENTENCE_LIMIT
+                decls.append(
+                    rt.Declaration(
+                        verb=records.VERB_CONFIRM,
+                        fact=rt.line_fact(s_, it.relation, t_),
+                        at=at,
+                        says="relation",
+                        proposer=(records.AGENT_MACHINE, "suggested-lines"),
+                        kind=records.KIND_SEEN_BY_PERSON
+                        if shown
+                        else records.KIND_DECIDED_BY_PERSON,
+                        basis="" if shown else records.BASIS_COLLAPSED,
+                    )
+                )
+            await record_tickets.decide(_client(), ticket, *decls)
             for i, it in enumerate(body.items):
                 key = (it.subject, it.term, it.relation)
                 row = by_key.get(key)
