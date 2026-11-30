@@ -252,11 +252,12 @@ def parse_servers(settings: dict[str, Any]) -> tuple[dict[str, McpServerConfig],
     return ok, bad
 
 
-def parse_source_provider(settings: dict[str, Any]) -> SourceProvider:
-    raw = settings.get(SETTINGS_KEY_SOURCE_PROVIDER)
-    if not isinstance(raw, dict):
-        return SourceProvider()
+#: サーバごとの道具の役を書く欄（``mcpServers.<名前>.roles``・S0）。
+SERVER_KEY_ROLES = "roles"
+_ROLE_NAMES = ("list", "get", "add", "knowledge")
 
+
+def _provider_from(raw: dict[str, Any]) -> SourceProvider:
     def _s(key: str) -> str:
         v = raw.get(key)
         return v.strip() if isinstance(v, str) else ""
@@ -264,6 +265,27 @@ def parse_source_provider(settings: dict[str, Any]) -> SourceProvider:
     return SourceProvider(
         list=_s("list"), get=_s("get"), add=_s("add"), knowledge=_s("knowledge")
     )
+
+
+def parse_source_provider(settings: dict[str, Any], server: str | None = None) -> SourceProvider:
+    """道具の役 → 道具名。
+
+    ``server`` を渡すと、そのサーバの役（``mcpServers.<server>.roles``）を先に見る（S0・ADR
+    ``source-catalog.md``）。``roles`` が JSON オブジェクトなら**それがそのサーバの全部**で、
+    書いていない役は「そのサーバには無い」（共通の 1 組から借りない — 2 つ目のサーバが
+    1 つ目の道具名を引き継がないように）。``roles`` が無い（またはオブジェクトでない）サーバと、
+    ``server`` を渡さない呼び出しは、これまでどおり全サーバ共通の ``sourceProvider``。
+    """
+    if server is not None:
+        servers = settings.get(SETTINGS_KEY_SERVERS)
+        entry = servers.get(server) if isinstance(servers, dict) else None
+        roles = entry.get(SERVER_KEY_ROLES) if isinstance(entry, dict) else None
+        if isinstance(roles, dict):
+            return _provider_from(roles)
+    raw = settings.get(SETTINGS_KEY_SOURCE_PROVIDER)
+    if not isinstance(raw, dict):
+        return SourceProvider()
+    return _provider_from(raw)
 
 
 def parse_source_home(settings: dict[str, Any]) -> str | None:

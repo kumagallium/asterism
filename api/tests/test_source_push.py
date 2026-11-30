@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -258,7 +259,8 @@ def test_add_is_called_from_the_confirm_hook_only() -> None:
     callers = [
         p.name
         for p in root.glob("*.py")
-        if "provider().add" in p.read_text("utf-8") or ".add_tool" in p.read_text("utf-8")
+        if re.search(r"provider\([^)]*\)\.add\b", p.read_text("utf-8"))
+        or ".add_tool" in p.read_text("utf-8")
     ]
     assert callers == ["source_push.py"], callers
 
