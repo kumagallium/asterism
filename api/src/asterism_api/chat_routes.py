@@ -289,11 +289,26 @@ def register_chat(
             if sess is None:
                 unreadable += 1
                 continue
+            seen_whole: set[tuple[str, str]] = set()
             for t in sess.get("turns") or []:
                 for c in t.get("confirmed") or []:
                     at_ = c.get("at") if isinstance(c, dict) else None
                     if at_ and records.normalize_time(at_) > cut:
                         asked.append({"batch": str(t.get("batch") or ""), "at": at_})
+                # 返事全体・論文の ✓: 取り消されていない手番のうち、確かめを書いた線がある物
+                # （種の行だけの手番は ``recorded`` が 0・古い手番は欄が無い）
+                c = t.get("commit")
+                if (
+                    t.get("state") == "confirmed"
+                    and isinstance(c, dict)
+                    and int(c.get("recorded") or 0) > 0
+                    and c.get("at")
+                    and records.normalize_time(c["at"]) > cut
+                ):
+                    key = (str(c.get("batch") or t.get("batch") or ""), str(c["at"]))
+                    if key not in seen_whole:
+                        seen_whole.add(key)
+                        asked.append({"batch": key[0], "at": key[1]})
         return asked, unreadable
 
     app.state.record_chat_reader = _chat_reader

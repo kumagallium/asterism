@@ -1705,7 +1705,7 @@ async def check(
         x3 = {
             **base,
             "count": int(base["count"] or 0) + len(missing_chat),
-            "covers": [*base.get("covers", []), "chat-one-row"],
+            "covers": [*base.get("covers", []), "chat-one-row", "chat-turn"],
             "checked_chat_rows": len(asked),
             "unreadable_chats": unreadable_chats,
             "chat_examples": missing_chat[:3],
@@ -1719,8 +1719,8 @@ async def check(
     }
     x3_count = x3["count"] or 0
     ok_so_far = total_diff == 0 and not pending and x3_count == 0
-    # X3 は台帳（知識）の分だけ。話の手番の突き合わせが入るまで、全体の合否は言わない
-    implemented_all = False
+    # X3（台帳・話の 1 行・話と論文の手番）と R1・R3 が全部入った（入口の読み手が揃っているとき）
+    implemented_all = ledger_reader is not None and chat_reader is not None and t0 is not None
     return {
         "mismatches": {
             "X1": {"count": total_diff, "by_kind": x1},

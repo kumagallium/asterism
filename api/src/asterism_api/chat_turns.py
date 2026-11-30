@@ -2502,6 +2502,12 @@ async def confirm(
         "removed": removed,
         "kept": kept,
         "at": at,
+        # 記録の足す欄: この ✓ が確かめを書いた線の数（検査 X3 が、種の行だけの手番を見分ける）
+        "recorded": sum(
+            1
+            for d in ticket.declarations
+            if d.verb == rec.VERB_CONFIRM and d.fact is not None and d.fact.kind == rec.FACT_LINE
+        ),
         # 戻す（11d）が取り消せるように、この ✓ で増えた問い（前のテーマに無かったもの）を控える
         "new_questions": [
             n for n in out["questions"] if n not in ((prior or {}).get("questions") or [])

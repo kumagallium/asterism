@@ -710,8 +710,14 @@ def register_themes(
                         _client(), ticket, plan, at, ai_drafted=bool(payload.get("ai_drafted"))
                     )
 
+            # 確かめのまとまり＝確定が線に付けるまとまり（テーマを取り除くが同じ鍵で探す）
+            batch_key = " ".join(str(payload.get("batch") or "").split()) or f"{theme_id}@{at}"
             async with lock, record_tickets.person(
-                request, records.ENTRY_CHAT, single_user=cfg.single_user, auto_decide=True
+                request,
+                records.ENTRY_CHAT,
+                single_user=cfg.single_user,
+                auto_decide=True,
+                batch_key=batch_key[:100],
             ) as ticket:
                 out = await themes.commit_theme(
                     _client(), cfg.registry_root, payload, at=at, ticket=ticket,
