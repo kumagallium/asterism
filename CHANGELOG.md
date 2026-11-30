@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.77.0](https://github.com/kumagallium/asterism/compare/v0.76.0...v0.77.0) - 2026-11-30
+
+- docs: LP を濃紺と金・3 つの場所・未確認と確認に合わせる by @kumagallium in https://github.com/kumagallium/asterism/pull/872
+- docs: LP のヒーローをコンセプトの題「データに、意味の線を引く。」に替える by @kumagallium in https://github.com/kumagallium/asterism/pull/875
+- feat: 装置が出力したテキスト（.txt・.dat・.asc）を「取り込み」と 📎 で添えられるようにする by @kumagallium in https://github.com/kumagallium/asterism/pull/874
+
 ## [v0.76.0](https://github.com/kumagallium/asterism/compare/v0.75.0...v0.76.0) - 2026-11-30
 
 - docs(manual): v0.75.0 の節目と、指標・操作・取り込み元の一覧の道具の説明 by @kumagallium in https://github.com/kumagallium/asterism/pull/868
