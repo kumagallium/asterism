@@ -443,7 +443,14 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | 話の 1 行の ✓（`only` つき） | その行の線 | 行の出どころ（`ai`＝行を出した手番の `model`／`human`＝人） | `seen-by-person` | 両端が下書きの概念の行。線が今は無い＝新しい提案・既にある＝根拠の追加（足す根拠が無ければ根拠 0 個） | 接地の線・一緒に入る両端の用語・`kt_` の語（用語は線の提案の `presupposes`）。両端が概念でない行 |
 | 話の確認済みの手番の取り消し | その手番のまとまりの提案 | — | `decided-by-person`＋`no-fingerprint` | 提案に確かめがある行だけ `unconfirm` | 提案が無い行（前から在る物） |
 | 関係の目録: 足す・直す・やめる・消す | 目録の項目 | 人（`person`） | `seen-by-person`（足す・直す）／`retire`／`retract`（消す・`outcome deleted`） | 常に（足すは、機械が名前を決めたあと・書く前に①） | — |
-| 返事全体の ✓・論文の ✓・添えた表の ✓・表の公開・取り下げ・つながり・用語・テーマを取り除く・設計の相談の図 | — | — | **この段では書かない**（置いた記録だけ・`undeclared`。次の段） | — | 確定する行の見分け `chat_turns.classify_rows`（文があった行の先頭 6 件／折りたたみ／接地の線／ほかの手番の行）だけ置いた |
+| 話の返事全体の ✓ | 確定する行の線 | 行の出どころ（`ai`＝行を出した手番の `model`） | 先頭 `SENTENCE_LIMIT`（6）件の文の行＝`seen-by-person`／折りたたみの中＝`decided-by-person`＋`collapsed`／ほかの手番の行＝`decided`＋`swept-by-other-turn`／出どころの印も文も無い行＝`decided`＋`no-fingerprint` | 文があった行。既にある線は根拠の追加 | 接地の線・前提の用語・`kt_` の語・テーマの種の行・前に 1 行ずつ ✓ 済みの行（確かめが既にある） |
+| 論文の ✓ | 論文の手番の行 | 同上 | **この段では論文の手番の行を専用には見分けない**（出どころの印が無く `no-fingerprint`）。巻き込まれたほかの手番の行は `swept-by-other-turn`（印があれば） | — | 論文の表の公開（版）は書かない（次の段） |
+| 結べそうな線の確定（機械の手番の ✓） | 確定する線 | 機械（`suggested-lines`） | 先頭 6 件＝`seen`／残り＝`decided`＋`collapsed` | 候補にある線 | 候補に無い・閉じた規則で断られた線の確かめは残る（R1 の「断られた」） |
+| 表の公開（かんたん・文書・置き場・帯） | 版（データセットの ID と版のグラフ） | 設計を作った AI＝`unknown`（新しい版は前の版を `replaces`） | `decided`＋`no-fingerprint`（確かめた時刻＝`promoted_at`） | 人が自分で呼んだ要求（内部の呼びが札を運ぶ道＝写しの自動公開・MCP の上げ直し・見本・話に添えた表の公開は、運ぶ側が持ち主で書かない） | 名前だけの公開し直し（まとまりだけ） |
+| 取り下げ・戻す・削除 | 版 | 人（鍵を持つ呼び手） | `decided`＋`no-screen`（`retract`／`reinstate`／`retract`＋`outcome deleted`） | 公開済みの版 | — |
+| つながりを人が作る・消す／用語を作る・消す・役割の札 | 線／用語 | 人（鍵を持つ呼び手） | `decided`＋`no-screen`（消す＝その事実への `unconfirm`） | 常に | — |
+| 知識の答えの帯 | 台帳の組 | 知識と同じ | 名前が出た組＝`shown` を運び一致なら `seen`／出していない組＝`decided`＋`unnamed`／印も欄も無い（古い控え）＝`no-fingerprint` | 答えの各 `use` が `named`・`rel`・`from`・`to` を運ぶ（足すだけの欄） | — |
+| 添えた表の ✓・テーマを取り除く・直に確定・設計の相談の図 | — | — | **この段では書かない**（置いた記録だけ・`undeclared`。次の段） | — | — |
 | 追記・上げ直し・置き場の見張り | まとまりだけ | 送り手（人・自己申告・`watch`） | 確かめなし | `rec:roundKind`（`append`／`resync`）・件数 | 確かめ・置いた記録は作らない |
 
 **内訳 `rec:basis`**（`decided-by-person` のときだけ・必須）: `no-fingerprint`（指紋なし）／`collapsed`（折りたたみで見えていない）／`unnamed`（名前が出ていない）／`swept-by-other-turn`（別の手番の ✓ で一緒に確定）／`no-screen`（画面なし）／`pre-model`（型の前）。値だけを返し、表示の文言はコードに持たない。`fold` の確かめの軸では `seen-by-person` と同じに効く（種類は畳み方を変えない）。`GET /api/records` の行は `kind`・`basis`・`proposal{says, by, evidence, evidence_text}`・`fact.display`・`batch.sender` を返す。
@@ -453,5 +460,9 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 **知識の札の帰属**: 人の札の中で同期（`sync_ledger(ticket=…)`）を `origin_as(machine-added)` で走らせる。押した組の結び先の線だけ `ticket.mark_declared` で `declared` に直す（ほかの組の線・`kt_` の語は `machine-added`・断った組は `refused`）。
 
 **P4 までの橋**: 台帳の組の事実（`rec:bridge true`）は、P4 で結び（`rec:Resolution`）をたどって線の事実へ寄せて消す。組の事実の ID は線の事実の ID と別なので、寄せても線の事実の ID は変わらない。
+
+**UI とサーバの 6**: 返事のカードが最初に見せる文の数（`ReplyCard.tsx` の `SENTENCE_LIMIT`）と、サーバの `chat_turns.SENTENCE_LIMIT`・`sky_suggestions_routes.SENTENCE_LIMIT` は同じ定数から来ない。両方が 6 であることをテストで固定している（`test_records_entries.py`）。結ぶ列の文（ラジオで全部出る）は、この数に入れない（この段は話の文の手番だけ）。
+
+**内部の呼び**: `make_http` は `ticket` を必須のキーワードにし、AST の検査（`test_make_http_carries_a_ticket.py`）で、札の引数の無い呼びを禁じる。札を開くルートを呼ぶ道は札を運び、開かないルートだけ `ticket=None` を明示する。
 
 **残した穴**: 話の確認済みの取り消しの片づけは「手番が取り消し済みか」だけで決める（外す物の控えは持たない＝取り消しの途中で落ちると、外れた線の記録が消える）／返事全体の ✓ などは `undeclared` のまま／X3 は台帳の分だけ。
