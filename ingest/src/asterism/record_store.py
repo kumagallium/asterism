@@ -1221,6 +1221,16 @@ SWEEP_KEEP: Final[str] = "keep"
 Sweeper = Callable[[Any, list[PendingItem]], Awaitable[dict[str, str]]]
 
 
+async def proposal_ids_of_fact(client: Any, fact_id: str) -> list[str]:
+    """その事実への提案の ID（取り消しの相手を探す。無ければ空）。"""
+    rows = await _rows(
+        client,
+        f"SELECT DISTINCT ?p WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?p a <{rec.rec('Proposal')}> ; <{rec.rec('fact')}> <{_iri(rec.RESOURCE_FACT, fact_id)}> }} }}",
+    )
+    return sorted(_v(b, "p").rsplit("/", 1)[-1] for b in rows)
+
+
 async def pending_details(client: Any) -> list[PendingItem]:
     R = rec.rec
     rows = await _rows(
