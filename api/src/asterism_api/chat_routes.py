@@ -1332,6 +1332,33 @@ def register_chat(
         if suggestions:
             failed: list[dict[str, str]] = []
             why = chat_turns._REVERT_FAILED["en" if lang == "en" else "ja"]
+            # この手番のまとまりの提案に確かめがある行は、取り消す（外すつもりの控え＝remove）。
+            # ①は線を外す前。ほかの確認済みの手番の取り消しと同じ決まり
+            at0 = _now()
+            will_remove = {chat_attach._suggestion_fact_id(i) for i in suggestions}
+            for pid, fid in sorted(
+                (
+                    await record_store.confirmed_proposal_facts_in_batch_key(
+                        _client(), str(target.get("batch") or "")
+                    )
+                ).items()
+            ):
+                ticket.declare(
+                    rt.Declaration(
+                        verb=records.VERB_UNCONFIRM,
+                        fact=None,
+                        at=at0,
+                        proposal_id=pid,
+                        kind=records.KIND_DECIDED_BY_PERSON,
+                        basis=records.BASIS_NO_FINGERPRINT,
+                        intent=rt.INTENT_REMOVE if fid in will_remove else rt.INTENT_NOTHING,
+                    )
+                )
+            try:
+                await record_store.begin(_client(), ticket)
+            except Exception as exc:
+                logger.warning("chat revert: could not write the record", exc_info=True)
+                raise HTTPException(503, "確かめの記録を書けませんでした") from exc
             for item in suggestions:
                 try:
                     await crosswalk_runtime.remove_alignment(
@@ -1345,6 +1372,8 @@ def register_chat(
             if not await chat_attach.revert_suggestion(app, target, token=cfg.api_token):
                 failed.append({"what": "dismiss", "reason": why})
             if failed:  # 1 つでも外せなければ手番は戻さない（もう一度押せる）
+                # 一部の線は外れたかもしれない: 確かめは書きかけで残し、片づけが控えと照らして決める
+                ticket.leave_pending = True
                 return _revert_failed(session, target, lang, failed)
             try:
                 await shared_vocab.recompute_wired(_client(), root, at=_now())
