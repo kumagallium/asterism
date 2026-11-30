@@ -150,16 +150,18 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 | 物 | 型 | 欄 |
 |---|---|---|
-| まとまり | `rec:Batch` | `rec:entry`（入口）・`rec:batchKey`（今の `xw:batch` の文字列をそのまま）・`prov:startedAtTime`・`rec:sender`（送り手）。決めておく名前: `rec:readWith`（どの設計の版で読んだか） |
-| 提案 | `rec:Proposal` | `rec:says`（提案の種類）・`rec:fact`・`rec:evidence`（根拠の ID・0 個以上）・`rec:evidenceText`（根拠の文面）・`rec:by`・`rec:batch`・`rec:consequence`（公開のときの「ID が動く・何件」だけ）・`rec:replaces`・`rec:presupposes`（前提にする**事実**。線 → 両端の用語／問い → 使う用語） |
-| 確かめ | `rec:Confirmation` | `rec:verb`（言葉）・相手（`rec:of`＝提案／`rec:aboutFact`＝事実／`rec:aboutBatch`＝まとまり）・`rec:kind`（種類）・`rec:breakdown`（内訳）・`rec:by`・`rec:confirmedAt`（**確かめた時刻**）・`prov:generatedAtTime`（記録を書いた時刻）・`rec:fingerprint`・`rec:state`（`pending`／`settled`）・`rec:outcome`（「戻す」の結果）・`rec:count`（「引っ込める」の件数）。決めておく名前: `rec:rule`・`rec:ruleApprovedBy`（決まりで通った）／`rec:homeItem`（家のどの物か）／`rec:notChosen`（選ばなかった提案） |
+| まとまり | `rec:Batch` | `rec:entry`（入口）・`rec:batchKey`（今の `xw:batch` の文字列をそのまま）・`prov:startedAtTime`・`rec:sender`（送り手）・`rec:roundKind`（回の種類＝`first` 最初の取り込み／`append` 追記／`resync` 上げ直し）・`rec:count`（追記の件数）。決めておく名前: `rec:readWith`（どの設計の版で読んだか） |
+| 提案 | `rec:Proposal` | `rec:says`（提案の種類）・`rec:fact`・`rec:evidence`（根拠の ID・0 個以上）・`rec:evidenceText`（根拠の文面）・`rec:by`・`rec:batch`・`rec:consequence`（公開のときの「ID が動く・何件」だけ）・`rec:replaces`（置き換える前の事実。新しい版の公開が前の版の事実を持つ。目録の直しは前の提案を持つ）・`rec:presupposes`（前提にする**事実**。線 → 両端の用語／問い → 使う用語）・`rec:detail`（用語の役割の札の値など） |
+| 確かめ | `rec:Confirmation` | `rec:verb`（言葉）・相手（`rec:of`＝提案／`rec:aboutFact`＝事実／`rec:aboutBatch`＝まとまり）・`rec:kind`（種類。3 つ）・`rec:era`（時期の印。値 `pre-model`）・`rec:by`・`rec:confirmedAt`（**確かめた時刻**）・`prov:generatedAtTime`（記録を書いた時刻）・`rec:fingerprint`・`rec:state`（`pending`／`settled`）・`rec:outcome`（「戻す」の結果。削除は `deleted`）・`rec:count`（「引っ込める」の件数）。`unconfirm` は提案にも事実（`rec:aboutFact`）にも向く。決めておく名前: `rec:rule`・`rec:ruleApprovedBy`（決まりで通った）／`rec:homeItem`（家のどの物か）／`rec:notChosen`（選ばなかった提案） |
+| **置いた記録** | `rec:Placement` | `rec:fact`・`rec:outcome`（`placed`／`removed`／`refused`）・`prov:atTime`（写した時刻）・`rec:by`（どの札の・どの処理が。分からない差は `observed`）・`rec:reason`・`rec:origin`（「置かれた」のときだけ）。**足すだけ**。確かめの記録とは別の物 |
+| 結び | `rec:Resolution` | `rec:pair`（台帳の組の事実）・`rec:line`（線の事実）・`prov:atTime`。足すだけ。最新が今の結び先 |
 | 聞いた記録 | `rec:Inquiry` | `rec:asked`・`rec:outcome`・`rec:by`・`rec:batch`・時刻。**形だけ。書くのは後の段** |
 
 補助の節:
 
 | 節 | 欄 |
 |---|---|
-| 事実 `rec:Fact` | `rec:factKind`（`line`・`term`・`design`・`question`。決めておく名前: `row`・`no-relation`・`catalog-item`・`operation`）・`rec:factKey`・鍵の部品（線＝`rec:source`・`rec:relation`・`rec:target`／用語＝`rec:term`／設計＝`rec:dataset`・`rec:version`／問い＝`rec:question`） |
+| 事実 `rec:Fact` | `rec:factKind`（`line`・`term`・`design`・`question`・`ledger-pair`・`catalog-item`。決めておく名前: `row`・`no-relation`・`operation`）・`rec:factKey`・鍵の部品（線＝`rec:source`・`rec:relation`・`rec:target`／用語＝`rec:term`／設計＝`rec:dataset`・`rec:version`／問い＝`rec:question`／台帳の組＝`rec:source`（取り込み元）・`rec:pairKey`・`rec:relation`／目録の項目＝`rec:catalogItem`）。台帳の組には橋の印 `rec:bridge true` |
 | 誰が `rec:Agent` | `rec:agentKind`（`person`／`ai`／`machine`／`home`／`unknown`）・`rec:agentName`・`rec:selfReported` |
 
 `rec:entry` の値: `table`（表）・`knowledge`（知識の束）・`chat`（話）・`paper`（論文）・`manual-line`（つながりを人が作る）・`consult`（設計の相談の図）・`suggested-lines`（結べそうな線）・`publish-apply`（公開のときの当てはめ）・`watch`（置き場の見張り）・`outside`（外の送り手）・`migration`（移行）・`unknown`。
@@ -176,27 +178,49 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | `restore` | 事実 | 知識の「戻す」。今の動きが「未確認へ戻す」のとき（AI の関係）は、**同じ時に、その事実を支える提案の `unconfirm` も書く**（起きた事をそのまま残す）。`rec:outcome` に結果を書く |
 | `retract`／`reinstate` | 事実（設計の版） | 取り下げ／取り下げを戻す |
 | `withdraw` | まとまり | 話の未確認の返事を戻した・取り込み元を外した。件数だけ |
+| `retire` | 事実（目録の項目） | 関係の目録の項目を使うのをやめた（既にある線は読める。有効の値だけが「使うのをやめた」になり、確認済み・置かれているは変わらない）。目録の項目を消すのは `retract`（結果 `deleted`） |
+| `unconfirm`（事実へ） | 事実 | つながりを人が消した・テーマを取り除いた。**台帳の組でない提案の、その時刻より前の確かめを全部終わらせる** |
 | 決めておく名前: `choose` | 競合 | 選ぶ |
 
 | `rec:kind` | 意味 |
 |---|---|
-| `seen-by-person` | 人が見て確かめた |
-| `passed-by-rule`／`from-home` | 決まりで通った／家から（後の段から） |
-| `pre-model` | 型の前からある（`rec:breakdown`: `person-confirmed`／`prerequisite`／`design-confirmed-rows`／`no-person`／`bundled-sample`／`unknown`） |
-| `added-by-machine` | 人の確認の副作用で機械が足した・人は見ていない |
+| `seen-by-person` | 人が見て確かめた（P0 で使う） |
+| `passed-by-rule` | 決まりで通った（P2 から） |
+| `from-home` | 家から来た（P3 から） |
 
-**状態の畳み方**（`asterism.records.fold`・純粋な関数）。「事実ごとに最後の言葉」では、取り消し・戻す・前提と食い違うので、次の 6 つに分ける。
+**時期の印** `rec:era "pre-model"`: 型の前（当時の記録から写した）。種類とは別の欄。後の移行の段が付ける（生きた記録には付けない）。**機械が足した物・人の確認なしで入った物には確かめの記録を作らない**。内訳は、置いた記録の `rec:origin`（`declared`＝人が確かめを宣言していた／`machine-added`＝機械が足した／`built-in`＝種まき／`unreviewed-source`＝人の確認なしで入る取り込み／`pre-model`＝この仕組みを入れた最初の写しで見つかった前から在る物／`observed`＝どの札が置いたか分からない差）。
 
-1. 提案は「支えている」＝その提案への `confirm`／`unconfirm` のうち、確かめた時刻が最後の物が `confirm`（`settled` の物だけを読む）
-2. 事実は「違う」＝その事実への `deny`／`restore` のうち最後が `deny`
-3. 事実は「有効」＝その事実への `retract`／`reinstate` のうち最後が `retract` でない
-4. 事実は「確認済み」＝支えている提案が 1 つ以上あり、「違う」でない
-5. 用語と問いは、4 に加えて「確認済みの事実の前提になっている」なら答える範囲に入る（自分への確かめを取り消しても、使う線があれば残る。`kt_` の語は自分の確かめを持たず、前提としてだけ入り、使う線が無くなると外れる）
-6. 外側に置く＝「確認済み（または 5）」かつ「有効」
+**状態の畳み方**（`asterism.records.fold`・純粋な関数）。**2 つの軸を別々に**返す。片方からもう片方を決めない（今の仕組みは、置くかどうかの規則を自分で持つ。記録はそれに口を出さず、起きた結果を写す）。
 
-**「違う」と前提**: 「違う」と言われた事実は、前提として使われていても答える範囲に入らない。「違う」と言われた事実を前提にする確認済みの事実は、答える範囲から外し、`needs_recheck`（確かめ直しが要る）に入れて返す（「戻す」と戻る）。取り下げた（有効でない）事実を前提にする物の扱いは変えない。比べる前に、時刻は `normalize_time` で正規化する（書式が混ざっても同じ時刻は同じ。時刻として読めない文字列は例外）。
+| 軸 | 何を写すか | 読む記録 |
+|---|---|---|
+| **確かめが効いている**（人の判断） | 人がした事 | 提案・確かめ・結び |
+| **置かれている**（ストアの姿） | 確定の置き場に、その事実が今あるか | 置いた記録だけ |
 
-同じ時刻は、外す側（`unconfirm`・`deny`・`retract`）を後に数える。時刻が分からない確かめ（`unknown`）は最も古い扱い。
+確かめの軸:
+
+1. 提案は「支えている」＝その提案への `confirm`／`unconfirm` のうち、確かめた時刻が最後の物が `confirm`（`settled` の物だけを読む）。ただし台帳の組でない提案は、その事実への `unconfirm` が後（同じ時刻なら外す側が勝つ）なら終わっている
+2. 事実は「違う」＝その事実への `deny`／`restore` のうち最後が `deny`。**組への「違う」は組にだけ効く**（組は結び先の線を支えなくなる。線はほかの提案が支えていれば確認済みのまま）
+3. 事実は「取り下げた」＝`retract`／`reinstate` のうち最後が `retract`。確認済みの新しい版の提案が `rec:replaces` に持つ事実は「置き換えられた」
+4. 事実は「確認済み」＝支えている提案が 1 つ以上あり、「違う」でない。台帳の組の提案は、組と、**最新の結び先**の線を支える
+5. 用語と問いは、4 に加えて「確認済みの事実の前提になっている」なら確かめが効く（自分への確かめを取り消しても、使う線があれば残る。`kt_` の語は自分の確かめを持たず、前提としてだけ入る＝`premise_only`）
+6. 「違う」と言われた事実は、前提として使われていても入らない。それを前提にする確認済みの事実は `needs_recheck`（確かめ直しが要る）に入れ、確かめが効く物から外す（「戻す」と戻る）
+7. **確かめが効いている** ＝ (確認済みで確かめ直しが要らない物 ＋ 前提) − 違う − 取り下げた − 置き換えられた
+
+置かれているかの軸: その事実の**最新の置いた記録**が `placed`（同じ時刻は外した側が勝つ）。**台帳の組は、最新の結び先の線が置かれていれば置かれている**（結びが無い組は置かれていない）。答える範囲は、P0 では置かれている物（今の動きのまま）。
+
+掛け合わせ（読む側が出す）:
+
+| 確かめ | 置かれている | 読み方 |
+|---|---|---|
+| ある | いる | 確認済みで、答える範囲にある |
+| ある | いない | 人の確かめが、今の仕組みで落ちている（戻す候補） |
+| 無い | いる | 置かれているが、確かめが無い（`rec:origin` つき。外側には「確かめなし」と添える＝後の段） |
+| 無い | いない | 無い |
+
+比べる前に、時刻は `normalize_time` で正規化する（書式が混ざっても同じ時刻は同じ。時刻として読めない文字列は例外）。時刻が分からない確かめ（`unknown`）は最も古い扱い。
+
+**台帳の組（橋）**: 知識の事実は、線の IRI が決まる前でも書けるよう「台帳の組」（`ledger-pair`・取り込み元＋組の鍵＋関係）に書く。組の事実の ID と線の事実の ID は別の種類の別の ID なので、のちに線の事実へ寄せても線の事実の ID は変わらない。**消す手順**（線の事実を直に使う段）: ① 結び（`rec:Resolution`）をたどり、組の提案・確かめを結び先の線の事実へ付け替える（提案の `rec:fact` を線の事実に・組を相手にした `deny` 等は線の事実に）② 付け替えが済んだ組の事実と結びを消す ③ `rec:bridge` の印を持つ物が 0 になったことを確かめる。
 
 | 例 | 記録 | 畳んだ結果 |
 |---|---|---|
@@ -214,11 +238,13 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 | 物 | 部品 |
 |---|---|
-| 事実 | 種類・鍵。線＝端点 2 つと関係（向きの無い関係は、端点を IRI の辞書順に）。**向きが無いかは関係の目録から読む。目録が読めないときは、記録を書かず確認を失敗にする**（起動時に人が足した関係の読みに失敗すると 0 件で起きる。そのまま ID を作ると、その回だけ事実の ID が変わる）。実装は、呼び手が「向きが無いか」を渡し、`None` なら `RelationDirectionUnknown` |
+| 事実 | 種類・鍵。台帳の組＝取り込み元・組の鍵・関係。目録の項目＝関係の IRI。線＝端点 2 つと関係（向きの無い関係は、端点を IRI の辞書順に）。**向きが無いかは関係の目録から読む。目録が読めないときは、記録を書かず確認を失敗にする**（起動時に人が足した関係の読みに失敗すると 0 件で起きる。そのまま ID を作ると、その回だけ事実の ID が変わる）。実装は、呼び手が「向きが無いか」を渡し、`None` なら `RelationDirectionUnknown` |
 | 誰が | 種類・名前・自己申告か |
 | まとまり | 入口・`batchKey` |
 | 提案 | 言う種類・事実の ID・誰がの ID・まとまりの ID |
-| 確かめ | 言葉・相手の事実（かまとまり）の ID・確かめた時刻。**種類・誰が・提案は ID に入れない**（生きた記録と移行が、同じ確かめに別の ID を作らないため） |
+| 確かめ | 言葉・相手の ID（**提案があれば提案の ID**・無ければ事実かまとまりの ID）・確かめた時刻。**種類・誰が・時期の印は ID に入れない**（生きた記録と移行が、同じ確かめに別の ID を作らないため） |
+| 置いた記録 | 事実の ID・結果・写した時刻 |
+| 結び | 組の事実の ID・線の事実の ID・時刻 |
 
 - **ID に入らない欄は「置き換え」で書く**（その物の今の三つ組を消してから入れる）。内訳の判定を直して移行をやり直しても、同じ ID に値が 2 つ付かない
 - **移行は、既にある確かめを飛ばす**: 同じ事実・同じ確かめた時刻の確かめが既にあれば、移行はその線の記録を書かない（生きた記録が勝つ）
@@ -251,11 +277,11 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | `xw:batch` | `rec:batchKey` | 無ければ、まとまりは `unknown` |
 | `xw:reason` | `rec:evidenceText` | そのまま。**ただし既定の文（理由が空のときに入る「…人が確認した関係」）は、空として写す**（機械が入れた文を根拠にしない） |
 | `prov:wasDerivedFrom` | `rec:evidence` | そのまま写し、`rec:evidenceMixed true` を付ける（あとの手番の根拠が混ざりうる・どの提案の根拠かは分からない） |
-| `prov:endedAtTime` | `rec:confirmedAt` | 知識の確認・話・論文の線（まとまりの形で分かる）だけ、確かめた時刻として写す。知識の線は台帳の `confirmed.at` と突き合わせ、食い違いは件数を報告して台帳を採る。ほか・分からない線は、確かめられなければ `rec:confirmedAt` は `unknown`・`rec:placedAt` に写す |
+| `prov:endedAtTime` | `rec:confirmedAt` | 知識の確認・話・論文の線（まとまりの形で分かる）だけ、確かめた時刻として写す。知識の線は台帳の `confirmed.at` と突き合わせ、食い違いは件数を報告して台帳を採る。ほか・分からない線は、確かめられなければ `rec:confirmedAt` は `unknown`・時期の印つきで写す |
 
 **用語の欄**（線とは別）: AI の下書きを人が採用した語だけ `xw:draftedBy "ai"`・`xw:confirmedAt` を持つ。人が作った語は `prov:generatedAtTime` だけ。`kt_` の語は来歴の欄を持たない。→ 移行: AI の語＝提案の誰が＝AI・確かめた時刻＝`confirmedAt`／人の語＝人が自分で付けた（提案と確認が同時・時刻＝`generatedAtTime`）／`kt_`＝提案の誰が＝機械（`confirmed-store`）・確かめ無し（前提としてだけ入る）。
 
-**確かめの `rec:by`（誰が確かめたか）**: 今の欄に無い。新しい記録では、デスクトップ＝人・`local-user`／サーバ＝人・`key-holder`。**移行では `unknown` と書く**（当時の欄に無い物を埋めない）。人が確かめた事は、種類と内訳（`pre-model`・`person-confirmed`）が言う。
+**確かめの `rec:by`（誰が確かめたか）**: 今の欄に無い。新しい記録では、デスクトップ＝人・`local-user`／サーバ＝人・`key-holder`。**移行では `unknown` と書く**（当時の欄に無い物を埋めない）。人が確かめた事は、種類（`seen-by-person`）と時期の印（`pre-model`）が言う。
 
 ## 6. グラフと置き場の行き先
 

@@ -6,8 +6,9 @@ ADR ``docs/architecture/proposal-confirmation-model.md`` §5。内側のスト�
 * 語彙の定数（グラフ・名前空間・物の型・欄・値）
 * ID の関数 — 同じ入力から同じ ID。部品を「長さ:値」の形で並べた UTF-8 の SHA-256 の先頭 32 桁
 * 指紋の関数
-* 状態の畳み方 :func:`fold` — 確かめの並びと提案・前提を受けて、確認済み・違う・有効・
-  答える範囲・外側に置く物を返す純粋な関数
+* 状態の畳み方 :func:`fold` — **2 つの軸を別々に**返す純粋な関数。
+  「確かめが効いている」（人の判断。提案・確かめから）と、「置かれている」（ストアの姿。
+  置いた記録から）。掛け合わせの 4 つ（契約 §0）も返すが、片方からもう片方は決めない
 
 **ストアへの書き込みはここに無い**（記録を書くのは後の段）。語彙は足すだけで広げる
 （欄や値を足しても、前の記録を書き換えない）。「決めておく名前」は、書くのが後の段の物。
@@ -16,7 +17,7 @@ ADR ``docs/architecture/proposal-confirmation-model.md`` §5。内側のスト�
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Final
@@ -40,6 +41,8 @@ CLASS_CONFIRMATION: Final[str] = "Confirmation"
 CLASS_INQUIRY: Final[str] = "Inquiry"
 CLASS_FACT: Final[str] = "Fact"
 CLASS_AGENT: Final[str] = "Agent"
+CLASS_PLACEMENT: Final[str] = "Placement"  # 置いた記録（その事実が確定の置き場に今あるか）
+CLASS_RESOLUTION: Final[str] = "Resolution"  # 結び（台帳の組 → 線の事実）
 CLASSES: Final[tuple[str, ...]] = (
     CLASS_BATCH,
     CLASS_PROPOSAL,
@@ -47,6 +50,8 @@ CLASSES: Final[tuple[str, ...]] = (
     CLASS_INQUIRY,
     CLASS_FACT,
     CLASS_AGENT,
+    CLASS_PLACEMENT,
+    CLASS_RESOLUTION,
 )
 
 # 物の IRI の種類（``<RESOURCE_BASE><種類>/<ID>``）
@@ -56,6 +61,8 @@ RESOURCE_CONFIRMATION: Final[str] = "confirmation"
 RESOURCE_INQUIRY: Final[str] = "inquiry"
 RESOURCE_FACT: Final[str] = "fact"
 RESOURCE_AGENT: Final[str] = "agent"
+RESOURCE_PLACEMENT: Final[str] = "placement"
+RESOURCE_RESOLUTION: Final[str] = "resolution"
 RESOURCE_KINDS: Final[tuple[str, ...]] = (
     RESOURCE_BATCH,
     RESOURCE_PROPOSAL,
@@ -63,10 +70,12 @@ RESOURCE_KINDS: Final[tuple[str, ...]] = (
     RESOURCE_INQUIRY,
     RESOURCE_FACT,
     RESOURCE_AGENT,
+    RESOURCE_PLACEMENT,
+    RESOURCE_RESOLUTION,
 )
 
 # 欄（``rec:`` の名前）。型ごとに、今決まっている欄と、決めておく名前（書くのは後の段）。
-PROPS_BATCH: Final[tuple[str, ...]] = ("entry", "batchKey", "sender")
+PROPS_BATCH: Final[tuple[str, ...]] = ("entry", "batchKey", "sender", "roundKind", "count")
 PROPS_BATCH_RESERVED: Final[tuple[str, ...]] = ("readWith",)  # P2
 PROPS_PROPOSAL: Final[tuple[str, ...]] = (
     "says",
@@ -79,6 +88,7 @@ PROPS_PROPOSAL: Final[tuple[str, ...]] = (
     "consequence",
     "replaces",
     "presupposes",
+    "detail",
 )
 PROPS_CONFIRMATION: Final[tuple[str, ...]] = (
     "verb",
@@ -86,10 +96,9 @@ PROPS_CONFIRMATION: Final[tuple[str, ...]] = (
     "aboutFact",
     "aboutBatch",
     "kind",
-    "breakdown",
+    "era",
     "by",
     "confirmedAt",
-    "placedAt",
     "fingerprint",
     "state",
     "outcome",
@@ -112,7 +121,14 @@ PROPS_FACT: Final[tuple[str, ...]] = (
     "dataset",
     "version",
     "question",
+    "pairKey",
+    "catalogItem",
+    "bridge",
 )
+#: 置いた記録（``rec:Placement``）の欄。時刻は ``prov:atTime``。
+PROPS_PLACEMENT: Final[tuple[str, ...]] = ("fact", "outcome", "by", "reason", "origin")
+#: 結び（``rec:Resolution``）の欄。時刻は ``prov:atTime``。
+PROPS_RESOLUTION: Final[tuple[str, ...]] = ("pair", "line")
 PROPS_AGENT: Final[tuple[str, ...]] = ("agentKind", "agentName", "selfReported")
 #: 時刻の欄には W3C PROV の ``prov:startedAtTime``・``prov:generatedAtTime`` を使う。
 
@@ -154,6 +170,7 @@ VERB_RESTORE: Final[str] = "restore"
 VERB_RETRACT: Final[str] = "retract"
 VERB_REINSTATE: Final[str] = "reinstate"
 VERB_WITHDRAW: Final[str] = "withdraw"
+VERB_RETIRE: Final[str] = "retire"  # 関係の目録の項目を使うのをやめた（既にある線は読める）
 VERB_CHOOSE: Final[str] = "choose"  # 決めておく名前（P2・競合を選ぶ）
 VERBS: Final[frozenset[str]] = frozenset(
     {
@@ -164,13 +181,15 @@ VERBS: Final[frozenset[str]] = frozenset(
         VERB_RETRACT,
         VERB_REINSTATE,
         VERB_WITHDRAW,
+        VERB_RETIRE,
     }
 )
 VERBS_RESERVED: Final[frozenset[str]] = frozenset({VERB_CHOOSE})
-#: 相手が提案の言葉／事実の言葉／まとまりの言葉。
+#: 相手が提案の言葉／事実の言葉／まとまりの言葉。``unconfirm`` は提案にも事実にも向く
+#: （事実に向くときは ``rec:aboutFact``。``ConfirmationRecord.on_fact``）。
 VERBS_ON_PROPOSAL: Final[frozenset[str]] = frozenset({VERB_CONFIRM, VERB_UNCONFIRM})
 VERBS_ON_FACT: Final[frozenset[str]] = frozenset(
-    {VERB_DENY, VERB_RESTORE, VERB_RETRACT, VERB_REINSTATE}
+    {VERB_DENY, VERB_RESTORE, VERB_RETRACT, VERB_REINSTATE, VERB_RETIRE, VERB_UNCONFIRM}
 )
 VERBS_ON_BATCH: Final[frozenset[str]] = frozenset({VERB_WITHDRAW})
 
@@ -178,44 +197,61 @@ VERBS_ON_BATCH: Final[frozenset[str]] = frozenset({VERB_WITHDRAW})
 KIND_SEEN_BY_PERSON: Final[str] = "seen-by-person"
 KIND_PASSED_BY_RULE: Final[str] = "passed-by-rule"  # P2 から
 KIND_FROM_HOME: Final[str] = "from-home"  # P3 から
-KIND_PRE_MODEL: Final[str] = "pre-model"
-KIND_ADDED_BY_MACHINE: Final[str] = "added-by-machine"
 KINDS: Final[frozenset[str]] = frozenset(
+    {KIND_SEEN_BY_PERSON, KIND_PASSED_BY_RULE, KIND_FROM_HOME}
+)
+
+# ``rec:era`` の値（時期の印）。種類とは別の欄。
+ERA_PRE_MODEL: Final[str] = "pre-model"  # 型の前。当時の記録から写した
+ERAS: Final[frozenset[str]] = frozenset({ERA_PRE_MODEL})
+
+# ``rec:outcome`` の値（置いた記録）
+PLACED: Final[str] = "placed"
+REMOVED: Final[str] = "removed"
+REFUSED: Final[str] = "refused"
+PLACEMENT_OUTCOMES: Final[frozenset[str]] = frozenset({PLACED, REMOVED, REFUSED})
+
+# ``rec:origin`` の値（置いた記録。確かめが無いときの内訳の元）
+ORIGIN_DECLARED: Final[str] = "declared"
+ORIGIN_MACHINE_ADDED: Final[str] = "machine-added"
+ORIGIN_BUILT_IN: Final[str] = "built-in"
+ORIGIN_UNREVIEWED_SOURCE: Final[str] = "unreviewed-source"
+ORIGIN_PRE_MODEL: Final[str] = "pre-model"
+ORIGIN_OBSERVED: Final[str] = "observed"
+ORIGINS: Final[frozenset[str]] = frozenset(
     {
-        KIND_SEEN_BY_PERSON,
-        KIND_PASSED_BY_RULE,
-        KIND_FROM_HOME,
-        KIND_PRE_MODEL,
-        KIND_ADDED_BY_MACHINE,
+        ORIGIN_DECLARED,
+        ORIGIN_MACHINE_ADDED,
+        ORIGIN_BUILT_IN,
+        ORIGIN_UNREVIEWED_SOURCE,
+        ORIGIN_PRE_MODEL,
+        ORIGIN_OBSERVED,
     }
 )
 
-# ``rec:breakdown`` の値（種類が ``pre-model`` のときの内訳）
-BREAKDOWNS: Final[frozenset[str]] = frozenset(
-    {
-        "person-confirmed",
-        "prerequisite",
-        "design-confirmed-rows",
-        "no-person",
-        "bundled-sample",
-        "unknown",
-    }
-)
+# ``rec:roundKind`` の値（まとまりの回の種類）
+ROUND_FIRST: Final[str] = "first"
+ROUND_APPEND: Final[str] = "append"
+ROUND_RESYNC: Final[str] = "resync"
+ROUND_KINDS: Final[frozenset[str]] = frozenset({ROUND_FIRST, ROUND_APPEND, ROUND_RESYNC})
 
 # ``rec:state``
 STATE_PENDING: Final[str] = "pending"
 STATE_SETTLED: Final[str] = "settled"
 STATES: Final[frozenset[str]] = frozenset({STATE_PENDING, STATE_SETTLED})
 
-# ``rec:factKind`` の値。後ろの 4 つは決めておく名前（書くのは後の段）。
+# ``rec:factKind`` の値。``FACT_KINDS_RESERVED`` は決めておく名前（書くのは後の段）。
 FACT_LINE: Final[str] = "line"
 FACT_TERM: Final[str] = "term"
 FACT_DESIGN: Final[str] = "design"
 FACT_QUESTION: Final[str] = "question"
-FACT_KINDS: Final[frozenset[str]] = frozenset({FACT_LINE, FACT_TERM, FACT_DESIGN, FACT_QUESTION})
-FACT_KINDS_RESERVED: Final[frozenset[str]] = frozenset(
-    {"row", "no-relation", "catalog-item", "operation"}
+#: 台帳の組（知識の事実）。**線の事実が決まるまでの橋**（``rec:bridge true``）。消す手順は ADR。
+FACT_LEDGER_PAIR: Final[str] = "ledger-pair"
+FACT_CATALOG_ITEM: Final[str] = "catalog-item"  # 関係の目録の項目
+FACT_KINDS: Final[frozenset[str]] = frozenset(
+    {FACT_LINE, FACT_TERM, FACT_DESIGN, FACT_QUESTION, FACT_LEDGER_PAIR, FACT_CATALOG_ITEM}
 )
+FACT_KINDS_RESERVED: Final[frozenset[str]] = frozenset({"row", "no-relation", "operation"})
 
 # ``rec:says`` の値（提案が言う種類）
 SAYS: Final[frozenset[str]] = frozenset(
@@ -352,6 +388,16 @@ def question_fact_id(question: str) -> str:
     return fact_id(FACT_QUESTION, [question])
 
 
+def ledger_pair_fact_id(source: str, pair_key: str, relation: str) -> str:
+    """台帳の組の事実の ID。取り込み元・組の鍵・関係（線の IRI が決まる前でも決まる）。"""
+    return fact_id(FACT_LEDGER_PAIR, [source, pair_key, relation])
+
+
+def catalog_item_fact_id(relation_iri: str) -> str:
+    """関係の目録の項目の事実の ID。関係の IRI。"""
+    return fact_id(FACT_CATALOG_ITEM, [relation_iri])
+
+
 def agent_id(kind: str, name: str, self_reported: bool) -> str:
     return digest32([kind, name, "true" if self_reported else "false"])
 
@@ -366,11 +412,22 @@ def proposal_id(says: str, fact: str, agent: str, batch: str) -> str:
 
 
 def confirmation_id(verb: str, target: str, confirmed_at: str | datetime | None) -> str:
-    """確かめの ID。言葉・相手の事実（かまとまり）の ID・確かめた時刻。
+    """確かめの ID。言葉・相手の ID・確かめた時刻。
 
-    種類・誰が・提案は ID に入れない（生きた記録と移行が、同じ確かめに別の ID を作らないため）。
+    相手の ID は、提案があれば提案の ID、無ければ事実（かまとまり）の ID。
+    種類・誰が・時期の印は ID に入れない（生きた記録と移行が、同じ確かめに別の ID を作らないため）。
     """
     return digest32([verb, target, normalize_time(confirmed_at)])
+
+
+def placement_id(fact: str, outcome: str, at: str | datetime | None) -> str:
+    """置いた記録の ID。事実の ID・結果・写した時刻。"""
+    return digest32([fact, outcome, normalize_time(at)])
+
+
+def resolution_id(pair: str, line: str, at: str | datetime | None) -> str:
+    """結びの ID。組の事実の ID・線の事実の ID・時刻。"""
+    return digest32([pair, line, normalize_time(at)])
 
 
 def fingerprint(key: str, evidence_ids: Iterable[str], evidence_text: str) -> str:
@@ -381,26 +438,34 @@ def fingerprint(key: str, evidence_ids: Iterable[str], evidence_text: str) -> st
     ).hexdigest()
 
 
+
+
 # ---------------------------------------------------------------------------
 # 状態の畳み方
 
 
 @dataclass(frozen=True)
 class ProposalRecord:
-    """畳み方が読む提案の欄。``presupposes`` は前提にする**事実**の ID。"""
+    """畳み方が読む提案の欄。
+
+    ``presupposes`` は前提にする**事実**の ID。``replaces`` は、この提案が置き換える事実
+    （新しい版の公開が前の版の事実を持つ）。``fact_kind`` は事実の種類（台帳の組かの判定に使う）。
+    """
 
     id: str
     fact: str
     presupposes: tuple[str, ...] = ()
+    replaces: tuple[str, ...] = ()
+    fact_kind: str = ""
 
 
 @dataclass(frozen=True)
 class ConfirmationRecord:
     """畳み方が読む確かめの欄。
 
-    ``target`` は、``confirm``／``unconfirm`` では提案の ID、``deny``／``restore``／
-    ``retract``／``reinstate`` では事実の ID、``withdraw`` ではまとまりの ID。
-    ``confirmed_at`` は確かめた時刻（記録を書いた時刻ではない）。
+    ``target`` は、``confirm``／``unconfirm``（提案向き）では提案の ID、``deny``／``restore``／
+    ``retract``／``reinstate``／``retire``／``unconfirm``（``on_fact``）では事実の ID、
+    ``withdraw`` ではまとまりの ID。``confirmed_at`` は確かめた時刻（記録を書いた時刻ではない）。
     """
 
     verb: str
@@ -408,20 +473,70 @@ class ConfirmationRecord:
     confirmed_at: str
     state: str = STATE_SETTLED
     id: str = ""
+    #: ``unconfirm`` の相手が事実のとき真（``rec:aboutFact``）。
+    on_fact: bool = False
+
+
+@dataclass(frozen=True)
+class PlacementRecord:
+    """畳み方が読む置いた記録。``at`` は写した時刻。"""
+
+    fact: str
+    outcome: str
+    at: str
+    id: str = ""
+    origin: str = ""
+    by: str = ""
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class ResolutionRecord:
+    """結び（台帳の組の事実 → 線の事実）。最新が今の結び先。"""
+
+    pair: str
+    line: str
+    at: str
+    id: str = ""
 
 
 @dataclass(frozen=True)
 class Folded:
-    """畳んだ結果（契約の 1〜6）。"""
+    """畳んだ結果。**2 つの軸は別々**（契約 §0）。
+
+    確かめの軸（人の判断）: ``supporting``・``denied``・``retracted``・``replaced``・
+    ``retired``・``confirmed``・``needs_recheck``・``checked``。
+    置かれているかの軸（ストアの姿）: ``placed``・``placed_origin``。
+    掛け合わせ: ``checked_and_placed``・``checked_not_placed``・``placed_not_checked``。
+    """
 
     supporting: frozenset[str]  # 1 支えている提案の ID
     denied: frozenset[str]  # 2 「違う」の事実
-    retracted: frozenset[str]  # 3 の裏（有効でない事実）
-    confirmed: frozenset[str]  # 4 確認済みの事実
-    answerable: frozenset[str]  # 5 答える範囲の事実（4 ＋ 確認済みの事実の前提）
-    placed_outside: frozenset[str]  # 6 外側に置く事実（5 かつ有効）
-    #: 「違う」と言われた事実を前提にする確認済みの事実。確かめ直しが要る（答える範囲から外す）。
-    needs_recheck: frozenset[str] = frozenset()
+    retracted: frozenset[str]  # 3 の裏（取り下げた事実）
+    replaced: frozenset[str]  # 確認済みの新しい版に置き換えられた事実
+    retired: frozenset[str]  # 使うのをやめた目録の項目（確認済み・置かれているは変わらない）
+    confirmed: frozenset[str]  # 4 自分への確かめが効いている事実
+    #: 「違う」と言われた事実を前提にする確認済みの事実。確かめ直しが要る（checked から外す）。
+    needs_recheck: frozenset[str]
+    #: **確かめが効いている**事実。confirmed に、確認済みの事実の前提を足し、取り下げた・
+    #: 置き換えられた・確かめ直しが要る物を除いた物。
+    checked: frozenset[str]
+    #: checked のうち、自分の確かめでなく前提としてだけ入っている物（用語・問い）。
+    premise_only: frozenset[str]
+    placed: frozenset[str]  # **置かれている**事実（その事実の最新の置いた記録が「置かれた」）
+    placed_origin: Mapping[str, str]  # placed の事実 → 最新の「置かれた」の rec:origin
+    checked_and_placed: frozenset[str]  # 確認済みで置かれている
+    #: 確かめはあるのに置かれていない（戻す候補）。台帳の組とその結び先の線を両方含む
+    #: （数えるときは ``bridges`` で組を分ける）。
+    checked_not_placed: frozenset[str]
+    #: 置かれているが確かめが無い（origin つき）。台帳の組は含めない（結び先の線が数える）。
+    placed_not_checked: Mapping[str, str]
+    bridges: frozenset[str]  # 台帳の組の事実（橋）
+
+    @property
+    def answerable(self) -> frozenset[str]:
+        """答える範囲。P0 では置かれている物（今の動きのまま）。"""
+        return self.placed
 
     def is_valid(self, fact: str) -> bool:
         return fact not in self.retracted
@@ -430,29 +545,30 @@ class Folded:
 # 同じ時刻のときは、外す側（取り消す・違う・取り下げる）を後に数える（確定の方向を保守側に倒す）
 _NEGATIVE_VERBS: Final[frozenset[str]] = frozenset({VERB_UNCONFIRM, VERB_DENY, VERB_RETRACT})
 
+_OrderKey = tuple[int, str, int, str]
 
-def _order_key(c: ConfirmationRecord) -> tuple[int, str, int, str]:
+
+def _time_key(value: str) -> tuple[int, str]:
     # 書式が混ざっていても同じ時刻は同じ文字列になるよう、比べる前に正規化する。
     # 時刻として読めない文字列は例外（``unknown`` と空は「分からない」）。
-    unknown = c.confirmed_at == UNKNOWN_TIME or not c.confirmed_at
-    at = UNKNOWN_TIME if unknown else normalize_time(c.confirmed_at)
+    unknown = value == UNKNOWN_TIME or not value
+    at = UNKNOWN_TIME if unknown else normalize_time(value)
     if not unknown and at == UNKNOWN_TIME:
-        raise ValueError(f"confirmed_at is not a time: {c.confirmed_at!r}")
-    unknown = at == UNKNOWN_TIME
-    # 時刻が分からない確かめは、いちばん古い扱い（分かっている確かめに負ける）
-    return (
-        0 if unknown else 1,
-        "" if unknown else at,
-        1 if c.verb in _NEGATIVE_VERBS else 0,
-        c.id,
-    )
+        raise ValueError(f"time is not a time: {value!r}")
+    # 時刻が分からない物は、いちばん古い扱い（分かっている物に負ける）
+    return (0, "") if at == UNKNOWN_TIME else (1, at)
+
+
+def _order_key(c: ConfirmationRecord) -> _OrderKey:
+    k, at = _time_key(c.confirmed_at)
+    return (k, at, 1 if c.verb in _NEGATIVE_VERBS else 0, c.id)
 
 
 def _last_verb(
     confirmations: Iterable[ConfirmationRecord], verbs: frozenset[str]
-) -> dict[str, str]:
-    """相手ごとに、``verbs`` のうち確かめた時刻が最後の言葉。``settled`` の物だけを読む。"""
-    last: dict[str, tuple[tuple[int, str, int, str], str]] = {}
+) -> dict[str, tuple[_OrderKey, str]]:
+    """相手ごとに、``verbs`` のうち確かめた時刻が最後の物（順の鍵と言葉）。``settled`` だけ読む。"""
+    last: dict[str, tuple[_OrderKey, str]] = {}
     for c in confirmations:
         if c.state != STATE_SETTLED or c.verb not in verbs:
             continue
@@ -460,62 +576,165 @@ def _last_verb(
         prev = last.get(c.target)
         if prev is None or key > prev[0]:
             last[c.target] = (key, c.verb)
-    return {target: verb for target, (_, verb) in last.items()}
+    return last
+
+
+def _placement_key(p: PlacementRecord) -> _OrderKey:
+    k, at = _time_key(p.at)
+    return (k, at, 0 if p.outcome == PLACED else 1, p.id)
 
 
 def fold(
     proposals: Iterable[ProposalRecord],
     confirmations: Iterable[ConfirmationRecord],
+    placements: Iterable[PlacementRecord] = (),
+    resolutions: Iterable[ResolutionRecord] = (),
 ) -> Folded:
-    """確かめの並びと提案から、事実の状態を畳む（契約 §2.3 の 1〜6）。
+    """記録の並びから、2 つの軸を別々に畳む（契約 §0・§6）。
 
-    1. 提案は「支えている」＝その提案への ``confirm``／``unconfirm`` のうち確かめた時刻が最後の物が
-       ``confirm``（``settled`` の物だけを読む）
-    2. 事実は「違う」＝その事実への ``deny``／``restore`` のうち最後が ``deny``
-    3. 事実は「有効」＝その事実への ``retract``／``reinstate`` のうち最後が ``retract`` でない
-    4. 事実は「確認済み」＝支えている提案が 1 つ以上あり、「違う」でない
-    5. 答える範囲＝4 ＋ 確認済みの事実の前提になっている事実（用語・問い）。「違う」と言われた
-       事実は入らない。「違う」事実を前提にする確認済みの事実は ``needs_recheck`` に入れて
-       範囲から外す
-    6. 外側に置く＝5 かつ有効
+    **確かめが効いている**（提案・確かめ・結びから。置いた記録を読まない）
+
+    1. 提案は「支えている」＝その提案への ``confirm``／``unconfirm`` のうち最後が ``confirm``
+       （``settled`` の物だけ）。ただし台帳の組でない提案は、その事実への ``unconfirm`` が
+       ``confirm`` より後（同じ時刻なら外す側が勝つ）なら終わっている
+    2. 事実は「違う」＝その事実への ``deny``／``restore`` のうち最後が ``deny``。組への「違う」は
+       組にだけ効く（組は結び先の線を支えなくなる。線はほかの提案が支えていれば確認済みのまま）
+    3. 事実は「取り下げた」＝``retract``／``reinstate`` のうち最後が ``retract``。確認済みの
+       新しい版の提案が ``replaces`` に持つ事実は「置き換えられた」。目録の項目は ``retire`` で
+       「使うのをやめた」（確認済みは変わらない）
+    4. 事実は「確認済み」＝支えている提案が 1 つ以上あり、「違う」でない。台帳の組の提案は、
+       組と、最新の結び先の線を支える
+    5. 前提: 確認済みの事実の前提になっている事実（用語・問い）も確かめが効く。「違う」事実は
+       入らない。「違う」事実を前提にする確認済みの事実は ``needs_recheck``（外す）
+    6. ``checked`` ＝ (確認済みで確かめ直し不要の物 ＋ 前提) − 違う − 取り下げた − 置き換えられた
+
+    **置かれている**（置いた記録だけから）: その事実の最新の置いた記録が ``placed``。台帳の組は、
+    最新の結び先の線が置かれていれば置かれている（結びが無い組は置かれていない）。
+
+    **掛け合わせ**: 片方からもう片方は決めない。4 つの組を返す。
     """
     proposal_list = list(proposals)
     confirmation_list = list(confirmations)
+    placement_list = list(placements)
+    resolution_list = list(resolutions)
     by_id = {p.id: p for p in proposal_list}
 
-    on_proposal = _last_verb(confirmation_list, VERBS_ON_PROPOSAL)
-    supporting = frozenset(
-        pid for pid, verb in on_proposal.items() if verb == VERB_CONFIRM and pid in by_id
+    # 台帳の組（橋）と、最新の結び先
+    latest_resolution: dict[str, tuple[tuple[int, str, str], str]] = {}
+    for rs in resolution_list:
+        k, at = _time_key(rs.at)
+        key = (k, at, rs.id)
+        prev = latest_resolution.get(rs.pair)
+        if prev is None or key > prev[0]:
+            latest_resolution[rs.pair] = (key, rs.line)
+    line_of_pair = {pair: line for pair, (_, line) in latest_resolution.items()}
+    bridges = frozenset(
+        {p.fact for p in proposal_list if p.fact_kind == FACT_LEDGER_PAIR} | set(line_of_pair)
+    )
+
+    # 提案向きの confirm/unconfirm と、事実向きの unconfirm
+    on_proposal = _last_verb(
+        (c for c in confirmation_list if not (c.verb == VERB_UNCONFIRM and c.on_fact)),
+        VERBS_ON_PROPOSAL,
+    )
+    on_fact_unconfirm = _last_verb(
+        (c for c in confirmation_list if c.verb == VERB_UNCONFIRM and c.on_fact),
+        frozenset({VERB_UNCONFIRM}),
     )
     denied_last = _last_verb(confirmation_list, frozenset({VERB_DENY, VERB_RESTORE}))
-    denied = frozenset(f for f, verb in denied_last.items() if verb == VERB_DENY)
+    denied = frozenset(f for f, (_, verb) in denied_last.items() if verb == VERB_DENY)
     retract_last = _last_verb(confirmation_list, frozenset({VERB_RETRACT, VERB_REINSTATE}))
-    retracted = frozenset(f for f, verb in retract_last.items() if verb == VERB_RETRACT)
+    retracted = frozenset(f for f, (_, verb) in retract_last.items() if verb == VERB_RETRACT)
+    retired = frozenset(
+        c.target for c in confirmation_list if c.state == STATE_SETTLED and c.verb == VERB_RETIRE
+    )
 
-    supported_facts = {by_id[pid].fact for pid in supporting}
+    supporting_set: set[str] = set()
+    for pid, (key, verb) in on_proposal.items():
+        p = by_id.get(pid)
+        if verb != VERB_CONFIRM or p is None:
+            continue
+        if p.fact not in bridges:
+            ended = on_fact_unconfirm.get(p.fact)
+            if ended is not None and ended[0] > key:
+                continue
+        supporting_set.add(pid)
+    supporting = frozenset(supporting_set)
+
+    def targets(p: ProposalRecord) -> list[str]:
+        # 組への「違う」は組にだけ効く。違う組は結び先の線を支えない（組自身も確認済みでない）
+        if p.fact in denied:
+            return []
+        out = [p.fact]
+        if p.fact in bridges and p.fact in line_of_pair:
+            out.append(line_of_pair[p.fact])
+        return out
+
+    supported_facts: set[str] = set()
+    for pid in supporting:
+        supported_facts.update(targets(by_id[pid]))
     confirmed = frozenset(f for f in supported_facts if f not in denied)
 
-    # 「違う」と言われた事実を前提にする確認済みの事実は、確かめ直しが要る（答える範囲から外す）。
+    # 「違う」と言われた事実を前提にする確認済みの事実は、確かめ直しが要る。
     # 取り下げた（有効でない）事実を前提にする物の扱いは変えない。
-    needs_recheck = frozenset(
-        by_id[pid].fact
-        for pid in supporting
-        if by_id[pid].fact in confirmed and denied.intersection(by_id[pid].presupposes)
-    )
-    active = confirmed - needs_recheck
-    presupposed: set[str] = set()
+    recheck: set[str] = set()
     for pid in supporting:
         p = by_id[pid]
-        if p.fact in active:
+        if denied.intersection(p.presupposes):
+            recheck.update(t for t in targets(p) if t in confirmed)
+    needs_recheck = frozenset(recheck)
+    active = confirmed - needs_recheck
+
+    presupposed: set[str] = set()
+    replaced: set[str] = set()
+    for pid in supporting:
+        p = by_id[pid]
+        if any(t in active for t in targets(p)):
             presupposed.update(p.presupposes)
-    answerable = (active | frozenset(presupposed)) - denied
-    placed_outside = frozenset(f for f in answerable if f not in retracted)
+            replaced.update(p.replaces)
+    replaced_set = frozenset(replaced)
+    premise = frozenset(presupposed) - denied
+    checked = frozenset(((active | premise) - retracted) - replaced_set)
+    premise_only = frozenset(f for f in checked if f not in active)
+
+    # ----- 置かれているか -----
+    last_placement: dict[str, tuple[_OrderKey, PlacementRecord]] = {}
+    for pl in placement_list:
+        key = _placement_key(pl)
+        prev = last_placement.get(pl.fact)
+        if prev is None or key > prev[0]:
+            last_placement[pl.fact] = (key, pl)
+    placed_own = {f for f, (_, pl) in last_placement.items() if pl.outcome == PLACED}
+    placed_set: set[str] = {f for f in placed_own if f not in bridges}
+    placed_origin: dict[str, str] = {
+        f: last_placement[f][1].origin for f in placed_set
+    }
+    for pair in bridges:
+        line = line_of_pair.get(pair)
+        if line is not None and line in placed_own:
+            placed_set.add(pair)
+            placed_origin[pair] = last_placement[line][1].origin
+    placed = frozenset(placed_set)
+
+    both = checked & placed
+    checked_not_placed = checked - placed
+    placed_not_checked = {
+        f: placed_origin[f] for f in placed if f not in checked and f not in bridges
+    }
     return Folded(
         supporting=supporting,
         denied=denied,
         retracted=retracted,
+        replaced=replaced_set,
+        retired=retired,
         confirmed=confirmed,
-        answerable=answerable,
-        placed_outside=placed_outside,
         needs_recheck=needs_recheck,
+        checked=checked,
+        premise_only=premise_only,
+        placed=placed,
+        placed_origin=placed_origin,
+        checked_and_placed=both,
+        checked_not_placed=checked_not_placed,
+        placed_not_checked=placed_not_checked,
+        bridges=bridges,
     )
