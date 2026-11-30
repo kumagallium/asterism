@@ -91,10 +91,23 @@ describe('確認の配線', () => {
   it('取り込み元ごとに分けて送る・通った分が done', async () => {
     const post = vi.fn(async (_s: string, _a: 'confirm', keys: string[]) => ({ changed: keys, skipped: [] }))
     const out = await confirmUsed(un, post)
-    expect(post).toHaveBeenCalledWith('a', 'confirm', ['k1', 'k3'])
-    expect(post).toHaveBeenCalledWith('b', 'confirm', ['k2'])
+    expect(post).toHaveBeenCalledWith('a', 'confirm', ['k1', 'k3'], undefined, undefined)
+    expect(post).toHaveBeenCalledWith('b', 'confirm', ['k2'], undefined, undefined)
     expect(out.done.size).toBe(3)
     expect(out.notDone).toBe(0)
+  })
+  it('名前を出した組は shown（その組の関係）・出していない組は unnamed の印・印の無い古い控えはどちらも送らない', async () => {
+    const mix = [
+      { source: 'a', key: 'k1', named: true, rel: 'makes', from: 't-1', to: 't-2' },
+      { source: 'a', key: 'k2', named: false },
+      { source: 'a', key: 'k3' },
+    ]
+    const post = vi.fn(async (_s: string, _a: 'confirm', keys: string[]) => ({ changed: keys, skipped: [] }))
+    await confirmUsed(mix, post)
+    expect(post).toHaveBeenCalledWith('a', 'confirm', ['k1', 'k2', 'k3'], { k1: { rel: 'makes', from: 't-1', to: 't-2' } }, ['k2'])
+    const old = vi.fn(async (_s: string, _a: 'confirm', keys: string[]) => ({ changed: keys, skipped: [] }))
+    await confirmUsed([{ source: 'a', key: 'k3' }], old)
+    expect(old).toHaveBeenCalledWith('a', 'confirm', ['k3'], undefined, undefined)
   })
   it('一部通らない: 理由が 1 つ', async () => {
     const post = async (s: string, _a: 'confirm', keys: string[]) => (s === 'a' ? { changed: ['k1'], skipped: [{ key: 'k3', reason: '行が見つかりません' }] } : { changed: keys, skipped: [] })

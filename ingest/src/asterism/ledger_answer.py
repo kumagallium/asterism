@@ -285,8 +285,19 @@ def answer(
         entry = (rec or {}).get("entry") or {}
         ctx = [names[str(t)] for t in entry.get("context") or [] if str(t) in names]
         uses = []
+        # 文に名前が出た関係か（確かめの記録の内訳。足すだけの欄 ``named``）。ふつうの項目は
+        # 文が名前を出す 1 本（primary）だけ。「足りない」項目は、文が名前を出す先頭 5 語の分だけ
+        shown_owners = (
+            set(sorted(h["owners"], key=lambda o: (names.get(o, o), o))[:_OTHERS_MAX])
+            if op == "missing"
+            else set()
+        )
         for r in h["recs"]:
-            u = {"source": source, "key": r["key"], "confirmed": r["confirmed"]}
+            named = (r["from"] in shown_owners) if op == "missing" else (r is rec)
+            u = {
+                "source": source, "key": r["key"], "confirmed": r["confirmed"],
+                "named": bool(named), "rel": r["rel"], "from": r["from"], "to": r["to"],
+            }  # fmt: skip
             if r["conflict"]:
                 u["conflict"] = True
             uses.append(u)
@@ -326,7 +337,7 @@ def summarize_use(answers: Sequence[Mapping[str, Any]]) -> dict:
     ``{unconfirmed: [{source, key}], unconfirmed_count, confirmed_count, conflicts: [{source, key}],
     conflict_count}``。「N 件」＝確認できる鍵の数。同じ 2 語に未確認の関係が複数ある（``uses`` の
     ``conflict``）関係は ``unconfirmed`` に入れず ``conflicts`` に分ける。"""
-    unconfirmed: dict[tuple[str, str], None] = {}
+    unconfirmed: dict[tuple[str, str], dict] = {}
     conflicts: dict[tuple[str, str], None] = {}
     confirmed: set[tuple[str, str]] = set()
     for a in answers:
@@ -338,10 +349,17 @@ def summarize_use(answers: Sequence[Mapping[str, Any]]) -> dict:
                 elif u.get("conflict"):
                     conflicts[k] = None
                 else:
-                    unconfirmed[k] = None
+                    cur = unconfirmed.get(k)
+                    if cur is None:
+                        cur = unconfirmed[k] = {}
+                    if "named" in u:  # 印が無い古い控えは付けない
+                        cur["named"] = bool(cur.get("named")) or bool(u["named"])
+                        for f in ("rel", "from", "to"):
+                            if f in u:
+                                cur[f] = u[f]
     confirmed -= set(unconfirmed) | set(conflicts)
     return {
-        "unconfirmed": [{"source": s, "key": k} for s, k in unconfirmed],
+        "unconfirmed": [{"source": s, "key": k, **extra} for (s, k), extra in unconfirmed.items()],
         "unconfirmed_count": len(unconfirmed),
         "confirmed_count": len(confirmed),
         "conflicts": [{"source": s, "key": k} for s, k in conflicts],

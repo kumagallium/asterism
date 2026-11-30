@@ -253,9 +253,9 @@ export interface ReviewResult {
 }
 
 /** 確認・確認の取り消し・違う・戻す。1 回に 1〜50 件（超える分は呼び手が分ける。`reviewInChunks`）。 */
-export async function postReview(source: string, action: ReviewAction, keys: string[], shown?: ShownByKey): Promise<ReviewResult> {
+export async function postReview(source: string, action: ReviewAction, keys: string[], shown?: ShownByKey, unnamed?: string[]): Promise<ReviewResult> {
   const hasShown = shown && Object.keys(shown).length > 0
-  const body = await post(`/api/knowledge-copies/${encodeURIComponent(source)}/relations/review`, { action, keys, ...(hasShown ? { shown } : {}) })
+  const body = await post(`/api/knowledge-copies/${encodeURIComponent(source)}/relations/review`, { action, keys, ...(hasShown ? { shown } : {}), ...(unnamed && unnamed.length > 0 ? { unnamed } : {}) })
   const o = isObj(body) ? body : {}
   return {
     changed: Array.isArray(o.changed) ? o.changed.map(String) : [],

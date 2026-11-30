@@ -640,3 +640,14 @@ def test_relation_catalog_add_update_retire_delete_write_records(tmp_path: Path)
         assert {x["outcome"] for x in rows} == {"", "deleted"}
         rep = _check(client)
         assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+
+
+def test_confirm_from_the_answer_band_marks_unnamed_pairs(tmp_path: Path) -> None:
+    """答えの帯: 名前を出していなかった組は decided・unnamed。印も欄も無いなら no-fingerprint のまま。"""
+    _env, client = _ready(tmp_path)
+    with client:
+        row = _live(client)
+        body = {"action": "confirm", "keys": [row["key"]], "unnamed": [row["key"]]}
+        assert client.post(f"{_URL}/review", json=body).status_code == 200
+        (got,) = _records(client, entry="knowledge")
+        assert got["kind"] == records.KIND_DECIDED_BY_PERSON and got["basis"] == "unnamed"

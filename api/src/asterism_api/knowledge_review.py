@@ -171,6 +171,9 @@ class ReviewBody(BaseModel):
     #: ``decided-by-person``・``no-fingerprint``。確認（confirm）で台帳の今の関係と違えば、
     #: その鍵は確認しない
     shown: dict[str, ShownRelation] | None = None
+    #: 足すだけの任意の欄。答えの帯が「文に名前を出していなかった」と送る鍵。
+    #: その鍵は ``decided-by-person``・``unnamed``（欄 ``shown`` より先に見る）
+    unnamed: list[str] | None = None
 
 
 class AssignBody(BaseModel):
@@ -233,6 +236,7 @@ def register_knowledge_review_routes(
         single_user: bool,
         *,
         assigned: bool = False,
+        unnamed: frozenset[str] = frozenset(),
     ) -> tuple[list[rt.Declaration], list[str]]:
         """台帳の組の事実への確かめ（①で書く）。返りは ``(宣言, 押した組の鍵)``。"""
         decls: list[rt.Declaration] = []
@@ -252,7 +256,9 @@ def register_knowledge_review_routes(
             rel = tri[0]
             fact = rt.ledger_pair_fact(source, pk, rel)
             seen = shown.get(key)
-            if seen is not None and seen.triple() == tri:
+            if key in unnamed:
+                kind, basis = records.KIND_DECIDED_BY_PERSON, records.BASIS_UNNAMED
+            elif seen is not None and seen.triple() == tri:
                 kind, basis = records.KIND_SEEN_BY_PERSON, ""
             else:
                 kind, basis = records.KIND_DECIDED_BY_PERSON, records.BASIS_NO_FINGERPRINT
@@ -322,6 +328,7 @@ def register_knowledge_review_routes(
         shown: dict[str, ShownRelation | None],
         at: str,
         assigned: bool = False,
+        unnamed: frozenset[str] = frozenset(),
     ) -> tuple[dict, dict]:
         """握る → 台帳と写しを読む → ``op`` → ①確かめを書きかけで書く → 台帳を保存 → 同期 →
         ③閉じる。返りは ``(結果, 台帳)``。①が失敗したら操作も失敗（台帳は変わらない）。"""
@@ -343,14 +350,14 @@ def register_knowledge_review_routes(
             if client is None:  # ストアが無い（記録も置く先も無い）
                 return await _run(
                     None, None, source, dataset_id, copy, ledger, op, action, shown, at,
-                    single_user, assigned,
+                    single_user, assigned, unnamed,
                 )  # fmt: skip
             async with record_tickets.person(
                 request, records.ENTRY_KNOWLEDGE, single_user=single_user
             ) as ticket:
                 return await _run(
                     client, ticket, source, dataset_id, copy, ledger, op, action, shown, at,
-                    single_user, assigned,
+                    single_user, assigned, unnamed,
                 )  # fmt: skip
         finally:
             _release(app, source, _KIND)
@@ -368,6 +375,7 @@ def register_knowledge_review_routes(
         at: str,
         single_user: bool,
         assigned: bool,
+        unnamed: frozenset[str] = frozenset(),
     ) -> tuple[dict, dict]:
         new, result = op(ledger, copy)
         pushed: list[str] = []
@@ -376,7 +384,7 @@ def register_knowledge_review_routes(
             if ticket is not None:
                 decls, pushed = await _declarations(
                     client, source, action, ledger, final, result["changed"], shown, at,
-                    single_user, assigned=assigned,
+                    single_user, assigned=assigned, unnamed=unnamed,
                 )  # fmt: skip
                 for d in decls:
                     ticket.declare(d)
@@ -447,8 +455,9 @@ def register_knowledge_review_routes(
             return new, res
 
         result, ledger = await _apply(
-            source, request, op, action=body.action, shown=shown, at=at
-        )
+            source, request, op, action=body.action, shown=shown, at=at,
+            unnamed=frozenset(body.unnamed or ()),
+        )  # fmt: skip
         return {**result, "stale": stale, "summary": pr.summarize(ledger)}
 
     @app.post("/api/knowledge-copies/{source}/relations/assign", dependencies=deps)
