@@ -100,3 +100,71 @@ def test_suggestion_turn_confirm_failing_to_write_fails_with_503(
         assert r.status_code == 503, r.text
         monkeypatch.undo()
         assert _suggestion_rows(client) == []
+
+
+# ---------------------------------------------------------------------------
+# 2. 返事全体の ✓ の「前に確かめがある行は重ねない」は、この手番のまとまりの、取り消されていない確かめだけ
+
+
+def _chat_two_turns(tmp_path: Path) -> tuple[TestClient, str, dict, dict]:
+    from tests.test_chat_api import _say
+    from tests.test_chat_scope import _approved_session
+    from tests.test_records_entries import _chat_env
+
+    client, _store = _chat_env(tmp_path)
+    client.__enter__()
+    sid, iris = _approved_session(client)
+    scope = {"node": "t|" + iris["格子熱伝導率"]}
+    t1 = _say(client, sid, "ナノ析出物を足して", scope=scope)["turn"]
+    return client, sid, t1, {"scope": scope, "say": _say}
+
+
+def _line_rows(client: TestClient, verb: str = "confirm") -> list[dict]:
+    return [
+        x for x in _recs(client, entry="chat") if x["fact"]["kind"] == "line" and x["verb"] == verb
+    ]
+
+
+def test_whole_reply_confirm_writes_again_after_an_earlier_turns_check_was_withdrawn(
+    tmp_path: Path,
+) -> None:
+    client, sid, t1, aux = _chat_two_turns(tmp_path)
+    with client:
+        assert client.post(f"/api/chat/sessions/{sid}/turns/{t1['id']}/confirm", json={}).status_code == 200
+        n1 = len(_line_rows(client))
+        assert n1 >= 1
+        assert client.post(f"/api/chat/sessions/{sid}/turns/{t1['id']}/revert").status_code == 200
+        t2 = aux["say"](client, sid, "ナノ析出物を足して", scope=aux["scope"])["turn"]
+        assert client.post(f"/api/chat/sessions/{sid}/turns/{t2['id']}/confirm", json={}).status_code == 200
+        mine = [x for x in _line_rows(client) if x["batch"]["key"] == t2["batch"]]
+        # T2 のまとまりに、取り消されていない確かめがある（T1 の確かめの有無に引きずられない）
+        assert mine and all(x["state"] == "settled" for x in mine)
+        assert len(mine) >= 1
+        rep = _check(client)
+        assert rep["mismatches"]["X3"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+
+
+def test_whole_reply_confirm_still_skips_a_row_already_checked_in_the_same_turn(
+    tmp_path: Path,
+) -> None:
+    from asterism import themes
+
+    client, sid, turn, only = __import__(
+        "tests.test_records_entries", fromlist=["_one_row_confirm"]
+    )._one_row_confirm(tmp_path)
+    with client:
+        r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only})
+        assert r.status_code == 200
+        before = len(_line_rows(client))
+        r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={})
+        assert r.status_code == 200, r.text
+        rows = _line_rows(client)
+        # 1 行ずつ ✓ 済みの行には、同じ手番で重ねて書かない（行ごとに 1 件）
+        per_fact: dict[str, int] = {}
+        for x in rows:
+            if x["batch"]["key"] == turn["batch"]:
+                key = str(x["fact"])
+                per_fact[key] = per_fact.get(key, 0) + 1
+        assert per_fact and max(per_fact.values()) == 1
+        assert len(rows) >= before
+        assert themes is not None

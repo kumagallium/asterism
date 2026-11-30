@@ -2169,8 +2169,11 @@ async def _declare_only(
         if ln is None:
             continue
         pending.append((w, f, t, ln, cls, rk))
-    already = await record_store.facts_with_confirmation(
-        client, [rt.line_fact(x[3].source, x[3].relation, x[3].target).id for x in pending]
+    # この手番のまとまりに、取り消されていない確かめがある事実だけを除く（契約 §4.2）
+    already = await record_store.facts_confirmed_in_batch(
+        client,
+        ticket.batch_key or "",
+        [rt.line_fact(x[3].source, x[3].relation, x[3].target).id for x in pending],
     )
     for w, f, t, ln, cls, _rk in pending:
         if rt.line_fact(ln.source, ln.relation, ln.target).id in already and classes is not None:

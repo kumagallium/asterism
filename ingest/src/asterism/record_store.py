@@ -1313,19 +1313,27 @@ async def confirmed_proposal_facts_in_batch_key(client: Any, batch_key: str) -> 
     return {_v(b, "p").rsplit("/", 1)[-1]: _v(b, "f").rsplit("/", 1)[-1] for b in rows}
 
 
-async def facts_with_confirmation(client: Any, fact_ids: list[str]) -> set[str]:
-    """確かめ（``confirm``・書きかけを含む）が既にある事実の ID。返事全体の ✓ が、前に 1 行ずつ
-    ✓ 済みの行に確かめを重ねて書かないために引く。"""
-    if not fact_ids:
+async def facts_confirmed_in_batch(client: Any, batch_key: str, fact_ids: list[str]) -> set[str]:
+    """そのまとまりの鍵（入口は問わない）の提案に、**取り消されていない**確かめ（``confirm``・
+    書きかけを含む）がある事実の ID。返事全体の ✓ が、前に 1 行ずつ ✓ 済みの行に確かめを重ねて
+    書かないために引く（契約 §4.2）。別の手番・別の入口のまとまりの確かめ、取り消し済みの確かめは
+    数えない（取り消しは、提案への ``unconfirm`` か、事実への ``unconfirm``。同じ時刻は外す側が勝つ）。
+    """
+    if not fact_ids or not batch_key:
         return set()
     R = rec.rec
     values = " ".join(f"<{_iri(rec.RESOURCE_FACT, f)}>" for f in sorted(set(fact_ids)))
     rows = await _rows(
         client,
         f"SELECT DISTINCT ?f WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
-        f"?p a <{R('Proposal')}> ; <{R('fact')}> ?f . "
-        f"?c <{R('of')}> ?p ; <{R('verb')}> {_lit(rec.VERB_CONFIRM)} . "
-        f"VALUES ?f {{ {values} }} }} }}",
+        f"?p a <{R('Proposal')}> ; <{R('fact')}> ?f ; <{R('batch')}> ?b . "
+        f"?b <{R('batchKey')}> {_lit(batch_key)} . "
+        f"?c <{R('of')}> ?p ; <{R('verb')}> {_lit(rec.VERB_CONFIRM)} ; "
+        f"<{R('confirmedAt')}> ?ct . VALUES ?f {{ {values} }} "
+        f"FILTER NOT EXISTS {{ ?u <{R('verb')}> {_lit(rec.VERB_UNCONFIRM)} ; "
+        f"<{R('confirmedAt')}> ?ut . "
+        f"{{ ?u <{R('of')}> ?p }} UNION {{ ?u <{R('aboutFact')}> ?f }} "
+        f"FILTER(?ut >= ?ct) }} }} }}",
     )
     return {_v(b, "f").rsplit("/", 1)[-1] for b in rows}
 
