@@ -100,6 +100,36 @@ async def sweep(client: Any, root: Any, items: list[record_store.PendingItem]) -
     return out
 
 
+def _theme_exists(root: Any, key: str, group: list[record_store.PendingItem]) -> bool | None:
+    """手番が無いまとまり（テーマの直の確定）の確かめが指すテーマが、今あるか。読めなければ ``None``。
+
+    まとまりの鍵が既定の形（``<テーマの ID>@<時刻>``）ならそのテーマの有無。画面から鍵を渡された
+    ときは、確かめの線をどれかのテーマが持っているか（確定は、確かめを書いた線をテーマの関係に
+    置く）で見る。"""
+    from asterism import themes
+
+    try:
+        data = themes.load_themes_file(root)
+    except Exception:
+        return None
+    if data is None:
+        return None
+    rows = data.get("themes") or []
+    if "@" in key:
+        return key.split("@", 1)[0] in {t.get("id") for t in rows}
+    owned = {
+        (r.get("from"), r.get("relation"), r.get("to"))
+        for t in rows
+        for r in t.get("relations") or []
+    }
+    parts = [
+        it.fact.parts for it in group if it.fact is not None and it.fact.kind == records.FACT_LINE
+    ]
+    if not parts:
+        return None
+    return any((a, rel, b) in owned or (b, rel, a) in owned for a, b, rel in parts)
+
+
 async def _sweep_confirm(
     root: Any,
     key: str,
@@ -118,7 +148,11 @@ async def _sweep_confirm(
         return {it.id: _verdict(any(writes)) for it in group}
     state = await _turn_state(root, key)
     if state is None:
-        return {}  # 話が読めない・手番が無い。書きかけのまま
+        # 手番が無いまとまり（テーマを直に確定）: そのテーマが今あれば閉じ・無ければ消す
+        exists = _theme_exists(root, key, group)
+        if exists is None:
+            return {}  # 話もテーマも読めない。書きかけのまま
+        return {it.id: _verdict(exists) for it in group}
     return {it.id: _verdict(state == "confirmed") for it in group}
 
 

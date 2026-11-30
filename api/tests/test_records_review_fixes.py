@@ -234,3 +234,70 @@ def test_publish_failing_after_the_flag_but_before_meta_json_stays_pending_then_
         rep = _check(client)
         assert rep["mismatches"]["X4"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
         assert rep["mismatches"]["X1"]["count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 7. テーマを直に確定する道で、「何も足さない」だけの札が、片づけで決まる
+
+
+def _nothing_only_theme_commit(tmp_path: Path, monkeypatch: Any):
+    from asterism import record_store
+    from tests.test_themes_api import Q_LOWER, _heat_body
+    from tests.test_themes_api import _app as theme_app
+
+    app, _ = theme_app(tmp_path)
+    client = TestClient(app, headers=_AUTH)
+    client.__enter__()
+    a = client.post("/api/themes/drafts", json={"label": "A", "questions": [Q_LOWER]}).json()
+    assert client.post(f"/api/themes/{a['id']}/commit", json=_heat_body()).status_code == 201
+    b = a  # 同じテーマに、同じ線をもう一度確定する（何も足さない確定）
+
+    async def boom(*args: Any, **kw: Any) -> Any:
+        raise RuntimeError("close failed")
+
+    real = record_store.settle
+    monkeypatch.setattr(record_store, "settle", boom)
+    body = _heat_body(extend=a["id"], batch="batch-2", questions=[])
+    for c in body["concepts"]:  # 用語は既にある物を使う（新しく鋳造しない）
+        c["use"] = f"existing:{c.pop('slug')}"
+    r = client.post(f"/api/themes/{b['id']}/commit", json=body)
+    monkeypatch.setattr(record_store, "settle", real)
+    return client, app, b, r
+
+
+def test_a_nothing_only_theme_commit_is_settled_by_the_sweep_when_the_theme_exists(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import asyncio
+
+    from asterism import record_store
+
+    client, app, b, r = _nothing_only_theme_commit(tmp_path, monkeypatch)
+    assert r.status_code == 201, r.text
+    pend = [x for x in _recs(client, entry="chat") if x["state"] == "pending"]
+    assert pend and all(x["verb"] == "confirm" for x in pend)
+    out = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
+    assert out["pending"] == len(pend) and out["kept"] == 0
+    assert out["settled"] == len(pend)
+    again = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
+    assert again["pending"] == 0
+    assert _check(client)["mismatches"]["X2"]["count"] == 0
+
+
+def test_a_nothing_only_theme_commit_is_removed_by_the_sweep_when_the_theme_is_gone(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import asyncio
+
+    from asterism import record_store, themes
+
+    client, app, b, r = _nothing_only_theme_commit(tmp_path, monkeypatch)
+    assert r.status_code == 201, r.text
+    root = tmp_path / "registry"
+    data = themes.load_themes_file(root)
+    data["themes"] = [t for t in data["themes"] if t["id"] != b["id"]]
+    themes._save_themes(root, data)
+    out = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
+    assert out["kept"] == 0 and out["aborted"] >= 1
+    again = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
+    assert again["pending"] == 0
