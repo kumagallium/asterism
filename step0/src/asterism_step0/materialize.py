@@ -369,7 +369,7 @@ def _complete_sections(result: MaterializeResult, ir: object, dataset_name: str)
     document = _mie_document(result.mie_yaml)
     if document is None:
         # Absent, or one stray quote away from parseable — either way three
-        # traps (T4/T6/T10) fail on the SAME cause with unrelated wording.
+        # traps (T4/T7/T10) fail on the SAME cause with unrelated wording.
         # Rebuilding §7 from the design removes the cause instead of asking a
         # human to relay it to an AI.
         was_broken = result.mie_yaml is not None

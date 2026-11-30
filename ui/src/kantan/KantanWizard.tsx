@@ -475,11 +475,11 @@ function encodingChoices(detected: string): { value: string; key: string }[] {
 }
 
 /** Traps about the DOCUMENT wrapped around the design — its diagram (T5), its
- *  worked examples (T6), its rationale (T7), its example searches (T10). None
+ *  rationale (T7), its example searches (T10). None
  *  of them changes a single triple, and a weak model fails them routinely, so
  *  in this tier they are a weakness the human may wave through rather than a
  *  full stop (KZ-A-24). The detail tier is unchanged: it still shows the grid. */
-const DOC_ONLY_TRAPS = new Set(['T5', 'T6', 'T7', 'T10'])
+const DOC_ONLY_TRAPS = new Set(['T5', 'T7', 'T10'])
 
 /** The api reports a mapping-spec compile failure TWICE: once as a summary
  *  warning ("The mapping spec could not be compiled to RML (N issue(s)); see
@@ -2217,7 +2217,8 @@ export function KantanWizard({
     othersCount: number,
     incomplete: boolean,
   ): string[] {
-    const known = new Set(['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'T9', 'T10'])
+    // 外した検査（T1・T3・T6・T8）の文は無い。名前は詰めていない。
+    const known = new Set(['T2', 'T4', 'T5', 'T7', 'T9', 'T10'])
     const out: string[] = []
     if (incomplete) out.push(t('kantan:s5.trap.incomplete'))
     let others = othersCount

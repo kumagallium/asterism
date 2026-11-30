@@ -1356,9 +1356,10 @@ def test_materialize_extracts_artifacts_and_validates(
         assert "ingester.py" not in body["artifacts"]
         trap = {t["id"]: t["status"] for t in body["traps"]}
         assert trap["T4"] == "pass"  # >=5 keywords
-        # Both read the sources, which this endpoint does not attach.
-        assert trap["T1"] == "skip"
+        # T2 reads the sources, which this call does not attach.
         assert trap["T2"] == "skip"
+        # 外した検査（ADR trap-checks-tidy）は一覧に無い。名前は詰めない。
+        assert list(trap) == ["T2", "T4", "T5", "T7", "T9", "T10"]
         assert "exit_code" in body
 
 

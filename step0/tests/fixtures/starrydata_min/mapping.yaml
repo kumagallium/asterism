@@ -1,6 +1,6 @@
-# §9 mapping spec for the starrydata-min fixture — the artifact T1/T2 read.
+# §9 mapping spec for the starrydata-min fixture — the artifact T2 reads.
 # Mirrors the composite IRIs the MIE documents; each map names the source file
-# its subject template iterates, so T1 checks every key against the right CSV.
+# its subject template iterates, which is how the validator finds the sources.
 version: 1
 prefixes:
   sd: "https://example.com/starrydata/ontology#"

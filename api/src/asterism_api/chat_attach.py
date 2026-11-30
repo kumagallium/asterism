@@ -85,7 +85,7 @@ _MAX_FIT_COLUMNS = 60
 _MAX_MEANINGS_SHOWN = 8
 _MAX_SHAPE_NOTES = 5
 #: かんたんの設計で「文書まわりの罠」とされるもの（KantanWizard の DOC_ONLY_TRAPS と同じ）
-_DOC_ONLY_TRAPS = frozenset({"T5", "T6", "T7", "T10"})
+_DOC_ONLY_TRAPS = frozenset({"T5", "T7", "T10"})
 _LLM_HEADERS = ("x-api-key", "x-llm-provider", "x-llm-model", "x-llm-api-base", "x-llm-max-tokens")
 
 # ---- 言葉 ------------------------------------------------------------------------------------

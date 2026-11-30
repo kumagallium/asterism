@@ -580,6 +580,19 @@ def detect_preamble_form(lines: list[str], *, delimiter: str = ",") -> str | Non
     return "keyvalue" if kv * 2 > len(nonblank) else "lines"
 
 
+def _skip_bom(fh) -> None:
+    """Drop a leading byte-order mark from an opened text source.
+
+    ``utf-8-sig`` / ``utf-16`` consume their own BOM, but a design may pin
+    ``utf-8`` (or ``utf-16-le``) on a file that carries one — and then U+FEFF
+    becomes the first character of the first column name: invisible on screen,
+    and every reference to that column silently misses. A BOM is never data, so
+    the reader drops it whatever encoding was pinned; the design cannot get this
+    wrong. Mirrored verbatim in the runtime (``asterism.dialect``) twin."""
+    if fh.read(1) != "\ufeff":
+        fh.seek(0)
+
+
 def _body_tokens(fh, dialect: SourceDialect) -> Iterator[list[str]]:
     """Tokenize the body (post-``skip_rows``) rows under ``dialect`` — the same
     single tokenizer rule the ``drop`` path uses inline. Used only by the
@@ -605,6 +618,7 @@ def _broadcast_rows(path: Path | str, dialect: SourceDialect) -> Iterator[list[s
     the body columns; each body row is fitted to the body header width so the
     metadata lands in the right columns. Reached only when ``preamble != "drop"``."""
     with Path(path).open(encoding=dialect.encoding, newline="") as fh:
+        _skip_bom(fh)
         preamble_lines: list[str] = []
         for _ in range(dialect.skip_rows):
             line = fh.readline()
@@ -643,6 +657,7 @@ def iter_rows(path: Path | str, dialect: SourceDialect) -> Iterator[list[str]]:
         yield from _broadcast_rows(path, dialect)
         return
     with Path(path).open(encoding=dialect.encoding, newline="") as fh:
+        _skip_bom(fh)
         for _ in range(dialect.skip_rows):
             if not fh.readline():
                 return
