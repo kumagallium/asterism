@@ -1504,6 +1504,8 @@ async def check(client: Any, *, ledger_reader: LedgerReader | None = None) -> di
         x3 = {
             "count": len(missing),
             "implemented": True,
+            #: X3 が突き合わせる入口（話・論文の手番の突き合わせは、確かめを書く道が揃ってから）
+            "covers": ["knowledge"],
             "checked_pairs": len(pairs),
             "unreadable_ledgers": unreadable,
             "examples": [
@@ -1520,7 +1522,8 @@ async def check(client: Any, *, ledger_reader: LedgerReader | None = None) -> di
     }
     x3_count = x3["count"] or 0
     ok_so_far = total_diff == 0 and not pending and x3_count == 0
-    implemented_all = bool(x3["implemented"])
+    # X3 は台帳（知識）の分だけ。話の手番の突き合わせが入るまで、全体の合否は言わない
+    implemented_all = False
     return {
         "mismatches": {
             "X1": {"count": total_diff, "by_kind": x1},

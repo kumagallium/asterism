@@ -39,6 +39,7 @@ import re
 import secrets
 import unicodedata
 import weakref
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -792,7 +793,12 @@ def rec_origin_built_in() -> str:
 
 
 async def _add_relation_locked(
-    client: Any, spec: dict[str, Any], *, at: str, ticket: _rt.RecordTicket
+    client: Any,
+    spec: dict[str, Any],
+    *,
+    at: str,
+    ticket: _rt.RecordTicket,
+    before_write: Callable[[str], Awaitable[None]] | None = None,
 ) -> relation_catalog.Relation:
     """人が関係を足す。名前（``u_<8 桁の 16 進>``）と述語は機械が作る。
 
@@ -839,6 +845,8 @@ async def _add_relation_locked(
         unstated_key=unstated_key,
         added_at=at,
     )
+    if before_write is not None:  # 名前が決まったあと・最初の書き込みの前（確かめの①）
+        await before_write(name)
     await _write(client, rel, pred, order=await _next_orders(client), replace=False)
     ticket.note_placed(_rt.catalog_fact(str(relation_iri(name)), name), "")
     return rel
@@ -1018,12 +1026,21 @@ def _write_lock() -> asyncio.Lock:
 
 
 async def add_relation(
-    client: Any, spec: dict[str, Any], *, at: str, ticket: _rt.RecordTicket
+    client: Any,
+    spec: dict[str, Any],
+    *,
+    at: str,
+    ticket: _rt.RecordTicket,
+    before_write: Callable[[str], Awaitable[None]] | None = None,
 ) -> relation_catalog.Relation:
+    """``before_write(name)`` は、機械が名前を決めたあと・最初の書き込みの前に呼ぶ（確かめの①。
+    失敗したら足さない）。"""
     ticket = _rt.require_ticket(ticket, "add_relation")
     ticket.touch(_rt.KIND_CATALOG)  # 最初の書き込みの前に
     async with _write_lock():
-        return await _add_relation_locked(client, spec, at=at, ticket=ticket)
+        return await _add_relation_locked(
+            client, spec, at=at, ticket=ticket, before_write=before_write
+        )
 
 
 async def update_relation(

@@ -371,10 +371,11 @@ def test_check_reports_a_difference_made_without_a_ticket(tmp_path: Path) -> Non
         report = _check(client)
         assert report["mismatches"]["X1"]["count"] == 1 and report["ok_so_far"] is False
         assert report["ok"] is None
-        # 確かめを書く入口が入るまで、X3・R1・R3 は形だけ
-        assert report["mismatches"]["X3"]["implemented"] is False
-        assert report["reports"]["R1"]["implemented"] is False
-        assert report["reports"]["R3"]["implemented"] is False
+        # X3 は知識（台帳）の分だけ・R1・R3 は実装済み。全体の合否は話の分が入るまで言わない
+        assert report["mismatches"]["X3"]["implemented"] is True
+        assert report["mismatches"]["X3"]["covers"] == ["knowledge"]
+        assert report["reports"]["R1"]["implemented"] is True
+        assert report["reports"]["R3"]["implemented"] is True
 
 
 def test_the_fact_route_returns_both_axes_and_404s_for_an_unknown_fact(tmp_path: Path) -> None:
