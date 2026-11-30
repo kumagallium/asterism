@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """asterism.knowledge — 知識の走者（design.md §15.2・PR 6a の A5）。
 
 公開済みのデータセットが 1 件も無い状態で、確定した関係の線だけから答えが返ることを固める。
@@ -19,6 +20,7 @@ from asterism.crosswalk_runtime import (
     assert_alignment,
     remove_alignment,
 )
+from asterism.records_testing import testing_ticket as _testing_ticket
 
 AT = "2026-10-20T00:00:00+00:00"
 RDFS = "http://www.w3.org/2000/01/rdf-schema#"
@@ -68,18 +70,18 @@ def seeded() -> _Client:
 
 async def _lay(client: _Client, tmp_path: Path) -> None:
     kw = {"at": AT, "drafted_by": "ai", "batch": "b1"}
-    await assert_alignment(client, T("lattice_tc"), T("thermal_conductivity"), "isPartOf", **kw)
-    await assert_alignment(client, T("electronic_tc"), T("thermal_conductivity"), "isPartOf", **kw)
+    await assert_alignment(client, T("lattice_tc"), T("thermal_conductivity"), "isPartOf", **kw, ticket=_testing_ticket())
+    await assert_alignment(client, T("electronic_tc"), T("thermal_conductivity"), "isPartOf", **kw, ticket=_testing_ticket())
     await assert_alignment(
         client,
         T("grain_boundary_scattering"),
         T("lattice_tc"),
         "lowers",
         reason="粒が細かいほど",
-        **kw,
+        **kw, ticket=_testing_ticket(),
     )
-    await assert_alignment(client, T("point_defect"), T("thermal_conductivity"), "lowers", **kw)
-    await assert_alignment(client, T("carrier_concentration"), T("electronic_tc"), "raises", **kw)
+    await assert_alignment(client, T("point_defect"), T("thermal_conductivity"), "lowers", **kw, ticket=_testing_ticket())
+    await assert_alignment(client, T("carrier_concentration"), T("electronic_tc"), "raises", **kw, ticket=_testing_ticket())
 
 
 # ---------------------------------------------------------------------------
@@ -116,16 +118,16 @@ async def test_factors_parts_kinds_on_a_store_with_no_published_dataset(
     got_parts = await knowledge.parts(seeded, tc)
     assert {r["label"] for r in got_parts} == {"格子熱伝導率", "電子熱伝導率"}
     assert await knowledge.kinds(seeded, tc) == []
-    await assert_alignment(seeded, T("lattice_tc"), tc, "subPropertyOf", at=AT)
+    await assert_alignment(seeded, T("lattice_tc"), tc, "subPropertyOf", at=AT, ticket=_testing_ticket())
     assert [r["label"] for r in await knowledge.kinds(seeded, tc)] == ["格子熱伝導率"]
     # 閉包は 1 段だけ: 粒界散乱の下にさらに足しても 熱伝導率 の下げるものには出ない
     await assert_alignment(
-        seeded, T("point_defect"), T("grain_boundary_scattering"), "isPartOf", at=AT
+        seeded, T("point_defect"), T("grain_boundary_scattering"), "isPartOf", at=AT, ticket=_testing_ticket()
     )  # 種類 → 種類（from/to とも class）
     low2 = await knowledge.factors(seeded, tc, "lowers")
     assert {r["label"] for r in low2} == {"粒界散乱", "点欠陥"}
     # 外した線は答えから消える
-    await remove_alignment(seeded, T("point_defect"), tc, "lowers")
+    await remove_alignment(seeded, T("point_defect"), tc, "lowers", ticket=_testing_ticket())
     assert {r["label"] for r in await knowledge.factors(seeded, tc, "lowers")} == {"粒界散乱"}
 
 
@@ -134,7 +136,7 @@ async def test_label_falls_back_to_local_name_and_prefers_japanese(seeded: _Clie
     other = NS_A + "unlabeled_factor"  # shared graph にラベルが無い
     g = seeded.ds.graph(rdflib.URIRef(sv.SHARED_VOCAB_GRAPH))
     g.add((rdflib.URIRef(tc), rdflib.RDFS.label, rdflib.Literal("Thermal conductivity", lang="en")))
-    await assert_alignment(seeded, other, tc, "lowers", at=AT)
+    await assert_alignment(seeded, other, tc, "lowers", at=AT, ticket=_testing_ticket())
     rows = await knowledge.factors(seeded, tc, "lowers")
     assert [r["label"] for r in rows] == ["unlabeled_factor"]
     assert rows[0]["via_label"] == "熱伝導率"  # ja が en に勝つ

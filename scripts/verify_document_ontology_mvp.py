@@ -16,7 +16,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from asterism import substrate
+from asterism import record_store, substrate
 from asterism.crosswalk_runtime import (
     RuntimeConcept,
     RuntimeCrosswalkConfig,
@@ -65,11 +65,12 @@ async def main() -> int:
 
         # --- load + promote starrydata(demo) + materials_project --------------
         await client.post_turtle_bytes(SD_TTL.encode(), graph_iri=canonical_graph_iri("starrydata"))
-        await substrate.mark_graph_promoted(client, canonical_graph_iri("starrydata"))
+        async with record_store.machine_ticket(client, "script") as ticket:
+            await substrate.mark_graph_promoted(client, canonical_graph_iri("starrydata"), ticket=ticket)
         mp_ttl = (MP / "seed" / "mp.ttl").read_bytes()
         await client.post_turtle_bytes(mp_ttl, graph_iri=canonical_graph_iri("materials_project"))
-        await substrate.mark_graph_promoted(client, canonical_graph_iri("materials_project"))
-
+        async with record_store.machine_ticket(client, "script") as ticket:
+            await substrate.mark_graph_promoted(client, canonical_graph_iri("materials_project"), ticket=ticket)
         config = RuntimeCrosswalkConfig(
             concepts=(
                 RuntimeConcept(
@@ -88,7 +89,10 @@ async def main() -> int:
                 ),
             )
         )
-        base = await build_hub(client, config, built_at="2026-06-11T00:00:00Z")
+        async with record_store.machine_ticket(client, "script") as ticket:
+            base = await build_hub(
+                client, config, built_at="2026-06-11T00:00:00Z", ticket=ticket
+            )
         baseline_shared = dict(base.shared)
         print("  crosswalk baseline shared:", baseline_shared, "total:", base.shared_total)
 
@@ -112,7 +116,8 @@ async def main() -> int:
         # --- load + promote the paper structure graph ------------------------
         paper_ttl = (PAPERS / "seed" / "paper.ttl").read_bytes()
         await client.post_turtle_bytes(paper_ttl, graph_iri=canonical_graph_iri("papers"))
-        await substrate.mark_graph_promoted(client, canonical_graph_iri("papers"))
+        async with record_store.machine_ticket(client, "script") as ticket:
+            await substrate.mark_graph_promoted(client, canonical_graph_iri("papers"), ticket=ticket)
         n_paper = await client.graph_triple_count(canonical_graph_iri("papers"))
 
         # RML output is a subset of the promoted paper graph (declarative is faithful):
@@ -184,7 +189,8 @@ async def main() -> int:
         # --- GATE: data↔text fusion -----------------------------------------
         fusion_ttl = (PAPERS / "fusion" / "fusion.ttl").read_bytes()
         await client.post_turtle_bytes(fusion_ttl, graph_iri=canonical_graph_iri("papersfusion"))
-        await substrate.mark_graph_promoted(client, canonical_graph_iri("papersfusion"))
+        async with record_store.machine_ticket(client, "script") as ticket:
+            await substrate.mark_graph_promoted(client, canonical_graph_iri("papersfusion"), ticket=ticket)
         mp_ = await run_query_tool(client, tools["measurement_provenance"], {})
         frow = mp_["items"][0] if mp_["items"] else {}
         check("fusion: curve -> figure + measurement-condition sentence (both cited)",
@@ -194,7 +200,10 @@ async def main() -> int:
               f"{frow.get('condition_sentence_iri','').rsplit('/',2)[-1] if frow.get('condition_sentence_iri') else ''}")
 
         # --- GATE: crosswalk regression (hub unchanged after doc-layer promote) -
-        after = await build_hub(client, config, built_at="2026-06-11T00:00:00Z")
+        async with record_store.machine_ticket(client, "script") as ticket:
+            after = await build_hub(
+                client, config, built_at="2026-06-11T00:00:00Z", ticket=ticket
+            )
         check("crosswalk regression: hub shared compositions UNCHANGED after paper promote",
               dict(after.shared) == baseline_shared,
               f"shared {sorted(v for vs in baseline_shared.values() for v in vs)} (total {after.shared_total})")

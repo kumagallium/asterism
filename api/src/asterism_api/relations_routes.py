@@ -19,9 +19,11 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from asterism import relation_catalog, relation_store
+from asterism import records, relation_catalog, relation_store
 from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
+
+from asterism_api import record_tickets
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +72,14 @@ def register_relations(
 
     def _now() -> str:
         return datetime.now(UTC).isoformat()
+
+    def _ticket(request: Request) -> Any:
+        """人の操作の記録の札（関係の目録）。"""
+        return record_tickets.person(
+            request,
+            records.ENTRY_RELATION_CATALOG,
+            single_user=bool(getattr(cfg, "single_user", True)),
+        )
 
     def _root() -> Any:
         return getattr(cfg, "registry_root", None)
@@ -127,7 +137,8 @@ def register_relations(
             "unstated_key": body.unstated_key,
         }
         try:
-            rel = await relation_store.add_relation(client, spec, at=_now())
+            async with _ticket(request) as ticket:
+                rel = await relation_store.add_relation(client, spec, at=_now(), ticket=ticket)
             await relation_store.refresh_human(client)
         except Exception as exc:
             raise _fail(exc) from exc
@@ -147,7 +158,8 @@ def register_relations(
         if "exact_match" in fields:
             kwargs["exact_match"] = body.exact_match
         try:
-            rel = await relation_store.update_relation(client, name, **kwargs)
+            async with _ticket(request) as ticket:
+                rel = await relation_store.update_relation(client, name, ticket=ticket, **kwargs)
             await relation_store.refresh_human(client)
         except Exception as exc:
             raise _fail(exc) from exc
@@ -157,7 +169,8 @@ def register_relations(
     async def retire_relation(name: str, request: Request) -> dict[str, Any]:
         client = _client(request)
         try:
-            rel = await relation_store.retire_relation(client, name, at=_now())
+            async with _ticket(request) as ticket:
+                rel = await relation_store.retire_relation(client, name, at=_now(), ticket=ticket)
             await relation_store.refresh_human(client)
         except Exception as exc:
             raise _fail(exc) from exc
@@ -167,7 +180,10 @@ def register_relations(
     async def delete_relation(name: str, request: Request) -> dict[str, Any]:
         client = _client(request)
         try:
-            await relation_store.delete_relation(client, name, registry_root=_root())
+            async with _ticket(request) as ticket:
+                await relation_store.delete_relation(
+                    client, name, registry_root=_root(), ticket=ticket
+                )
             await relation_store.refresh_human(client)
         except relation_store.RelationInUse as exc:
             # 使われている: 画面は「使うのをやめる」を勧める

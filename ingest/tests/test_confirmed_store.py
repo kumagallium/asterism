@@ -21,6 +21,7 @@ from asterism import pair_relations as pr
 from asterism import shared_vocab as sv
 from asterism.crosswalk_runtime import ALIGNMENT_GRAPH, assert_alignment
 from asterism.knowledge_bundle import KN_NS, KnowledgeCopy
+from asterism.records_testing import testing_ticket as _testing_ticket
 
 pyoxigraph = pytest.importorskip("pyoxigraph")
 
@@ -127,7 +128,7 @@ async def _claims_world(c: _Client, root: Path, *, status: str | None = None) ->
 async def _run(
     c: _Client, root: Path, led: dict, copy: KnowledgeCopy, **kw: Any
 ) -> tuple[dict, cs.Report]:
-    new, rep = await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2, **kw)
+    new, rep = await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2, **kw, ticket=_testing_ticket())
     pr.save_ledger(root, new, at=AT2)
     return new, rep
 
@@ -255,7 +256,7 @@ async def test_same_ledger_twice_gives_the_same_store(tmp_path: Path) -> None:
     assert rep.summary() == {"placed": 0, "removed": 0, "failed": []}
     assert _snapshot(c, root) == snap
     # 台帳に書き戻さずに、もう一度同じ台帳から流しても同じ（assert は冪等）
-    await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2)
+    await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2, ticket=_testing_ticket())
     assert _snapshot(c, root) == snap
     assert second["stored_terms"] == first["stored_terms"]
 
@@ -300,7 +301,7 @@ async def test_an_existing_term_is_used_as_is_and_survives_the_cancel(tmp_path: 
     await _claims_world(c, root)
     await sv.mint_term(
         c, root, slug="pore", kind="class", label="気孔", cqs=[], theme_id="x", at=AT,
-        aliases=["ポア"], role="concept", role_by="human",
+        aliases=["ポア"], role="concept", role_by="human", ticket=_testing_ticket(),
     )  # fmt: skip
     before = _snapshot(c, root)["quads"]
     pore_triples = {q for q in before if q[1] == sv.term_iri("pore")}
@@ -349,9 +350,9 @@ async def test_a_line_a_theme_owns_is_left_alone(tmp_path: Path) -> None:
     await _claims_world(c, root)
     for t in (1, 2):
         await sv.mint_term(c, root, slug=f"x{t}", kind="class" if t == 1 else "property",
-                           label=("気孔", "熱の伝わりやすさ")[t - 1], cqs=[], theme_id="th", at=AT)  # fmt: skip
+                           label=("気孔", "熱の伝わりやすさ")[t - 1], cqs=[], theme_id="th", at=AT, ticket=_testing_ticket())  # fmt: skip
     await assert_alignment(c, sv.term_iri("x1"), sv.term_iri("x2"), "lowers", at=AT,
-                           drafted_by="human", batch="theme-1")  # fmt: skip
+                           drafted_by="human", batch="theme-1", ticket=_testing_ticket())  # fmt: skip
     led = _ledger(rels=[(1, 2, "lowers")])
     keys = _keys(led)
     led = _confirm(led, keys)
@@ -369,7 +370,7 @@ async def test_role_mismatch_is_kept_in_the_ledger_with_a_reason(tmp_path: Path)
     await _claims_world(c, root)
     # 既存の「合金A」は手法の札（makes の相手は材料でなければならない）
     await sv.mint_term(c, root, slug="alloy", kind="class", label="合金A", cqs=[], theme_id="x",
-                       at=AT, role="method", role_by="human")  # fmt: skip
+                       at=AT, role="method", role_by="human", ticket=_testing_ticket())  # fmt: skip
     led = _ledger(rels=[(4, 5, "makes")])
     keys = _keys(led)
     led = _confirm(led, keys)
@@ -567,7 +568,7 @@ async def test_questions_follow_the_confirmed_lines_and_answer_with_claim_titles
     keys = _keys(led)
     led = _confirm(led, keys)
     copy = _copy(SPEC)
-    led, _ = await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2, title="作り物の束")
+    led, _ = await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2, title="作り物の束", ticket=_testing_ticket())
     pr.save_ledger(root, led, at=AT2)
     got = ksrc.load_sources(root)["sources"]["lab"]
     assert got["title"] == "作り物の束" and len(got["relations"]) == 2
@@ -585,10 +586,10 @@ async def test_questions_follow_the_confirmed_lines_and_answer_with_claim_titles
     assert {v["text"] for v in cited.values()} == {"作り物の知見 1", "作り物の知見 2"}
     # 同じ台帳を流し直してもファイルは同じ・取り消せば問いも消える
     text = (root / "vocab-shared" / ksrc.FILE).read_text(encoding="utf-8")
-    await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT, title="作り物の束")
+    await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT, title="作り物の束", ticket=_testing_ticket())
     assert (root / "vocab-shared" / ksrc.FILE).read_text(encoding="utf-8") == text
     led, _ = pr.unconfirm(led, keys)
-    led, _ = await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2, title="作り物の束")
+    led, _ = await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2, title="作り物の束", ticket=_testing_ticket())
     assert "lab" not in ksrc.load_sources(root)["sources"]
     assert ksrc.selections(root) == []
 
@@ -603,7 +604,7 @@ async def test_a_question_a_theme_already_keeps_is_not_made_again(tmp_path: Path
     (root / "vocab-shared" / "themes.json").write_text(
         json.dumps({"themes": [{"id": "t1", "selections": {name: {"mode": "knowledge"}}}],
                     "migrated": True}), encoding="utf-8")  # fmt: skip
-    await cs.sync(c, root, led, _copy(SPEC), claim_graph=GRAPH, now=AT2)
+    await cs.sync(c, root, led, _copy(SPEC), claim_graph=GRAPH, now=AT2, ticket=_testing_ticket())
     assert name not in ksrc.load_sources(root).get("sources", {}).get("lab", {}).get("selections", {})
 
 
@@ -669,7 +670,7 @@ async def test_a_lost_ledger_save_does_not_turn_our_own_term_into_an_existing_on
     copy = _copy(SPEC)
     keys = _keys(_ledger(rels=[(1, 2, "lowers")]))
     led = _confirm(_ledger("lab", [(1, 2, "lowers")]), keys)
-    await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2)  # 置いたが、台帳の保存は落ちた
+    await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2, ticket=_testing_ticket())  # 置いたが、台帳の保存は落ちた
     assert len(_kt_terms(c)) == 2
     led2, _ = await _run(c, root, led, copy)  # 台帳は stored_terms も store も無いまま
     assert all(cs.is_stage_slug(v["slug"]) and v["minted"] for v in led2["stored_terms"].values())
@@ -692,10 +693,10 @@ async def test_a_lost_save_keeps_the_line_for_the_next_source_only_if_saved(tmp_
         assert not (root / "vocab-shared" / ksrc.FILE).exists()  # 問いの保存より先
         pr.save_ledger(root, led, at=AT2)
 
-    new_a, _ = await cs.sync(c, root, a, copy, claim_graph=GRAPH, now=AT2, save=save)
+    new_a, _ = await cs.sync(c, root, a, copy, claim_graph=GRAPH, now=AT2, save=save, ticket=_testing_ticket())
     assert order == ["save"] and (root / "vocab-shared" / ksrc.FILE).is_file()
     # 別の取り込み元（何も確認していない）が、保存のあとに同期しても、A の線は残る
-    _b, rep_b = await cs.sync(c, root, _ledger("memo", [(1, 3, "part")]), copy, claim_graph=GRAPH, now=AT2)
+    _b, rep_b = await cs.sync(c, root, _ledger("memo", [(1, 3, "part")]), copy, claim_graph=GRAPH, now=AT2, ticket=_testing_ticket())
     assert rep_b.removed == [] and len(_my_lines(c, "knowledge:lab")) == 1
     assert new_a["pairs"][keys[0]]["store"]["ok"] is True
 
@@ -746,7 +747,7 @@ async def test_a_confirmation_over_existing_terms_recounts_the_knowledge_numbers
     root, c = tmp_path / "registry", _Client()
     await _claims_world(c, root)
     for slug, kind, label in (("pore", "class", "気孔"), ("k", "property", "熱の伝わりやすさ")):
-        await sv.mint_term(c, root, slug=slug, kind=kind, label=label, cqs=[], theme_id="x", at=AT)
+        await sv.mint_term(c, root, slug=slug, kind=kind, label=label, cqs=[], theme_id="x", at=AT, ticket=_testing_ticket())
     keys = _keys(_ledger(rels=[(1, 2, "lowers")]))
     led = _confirm(_ledger("lab", [(1, 2, "lowers")]), keys)
     led, rep = await _run(c, root, led, _copy(SPEC))
@@ -772,7 +773,7 @@ async def test_claims_are_checked_only_for_the_entries_that_are_tried(tmp_path: 
     c.sparql_select = spy  # type: ignore[method-assign]
     led = _confirm(_ledger("lab", [(1, 2, "lowers")]), _keys(_ledger("lab", [(1, 2, "lowers")])))
     copy = _copy(SPEC, claims=40)  # 写しの知見は 40 件・確認が指すのは c1・c2 だけ
-    await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2)
+    await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2, ticket=_testing_ticket())
     q = [x for x in asked if f"<{KN_NS}Claim>" in x]
     assert len(q) == 1 and f"{CLAIM}c1" in q[0] and f"{CLAIM}c2" in q[0] and f"{CLAIM}c3>" not in q[0]
 
@@ -804,9 +805,9 @@ async def _trial_multi(seed: int, root: Path) -> None:
     ids = [n for n, *_ in specs]
     # 話が置いた用語と線（取り込み元の操作で 1 つも変わってはいけない）
     for slug, label in (("th_a", "話の語 A"), ("th_b", "話の語 B")):
-        await sv.mint_term(c, root, slug=slug, kind="class", label=label, cqs=[], theme_id="th", at=AT)
+        await sv.mint_term(c, root, slug=slug, kind="class", label=label, cqs=[], theme_id="th", at=AT, ticket=_testing_ticket())
     await assert_alignment(c, sv.term_iri("th_a"), sv.term_iri("th_b"), "subClassOf", at=AT,
-                           drafted_by="human", batch="theme-1")  # fmt: skip
+                           drafted_by="human", batch="theme-1", ticket=_testing_ticket())  # fmt: skip
     (root / "vocab-shared" / "themes.json").write_text(
         json.dumps({"themes": [{"id": "th", "uses": ["th_a", "th_b"], "minted": ["th_a", "th_b"],
                                 "selections": {}}], "migrated": True}), encoding="utf-8")  # fmt: skip
@@ -832,7 +833,7 @@ async def _trial_multi(seed: int, root: Path) -> None:
         elif op == "remove":
             led, _ = pr.strip_unconfirmed(led)
         elif op == "lost":  # 置いたが台帳の保存が落ちた回（結果は捨てる）→ 次の通常の回で直る
-            await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2)
+            await cs.sync(c, root, led, copy, claim_graph=GRAPH, now=AT2, ticket=_testing_ticket())
         led, _ = await _run(c, root, led, copy)
         ledgers[src] = led
         placed = {
@@ -851,3 +852,40 @@ async def _trial_multi(seed: int, root: Path) -> None:
 async def test_random_operations_across_two_sources_and_lost_saves(tmp_path: Path) -> None:
     for seed in range(25):
         await _trial_multi(seed, tmp_path / f"m{seed}")
+
+
+# --- 記録の札: 知識の同期は機械の札。置いた・断られた・結び先を記録に写す ---------------------
+
+
+async def test_the_sync_ticket_copies_lines_refusals_and_resolutions(tmp_path: Path) -> None:
+    from asterism import record_store as rstore
+    from asterism import records as rec
+
+    root, c = tmp_path / "registry", _Client()
+    await _claims_world(c, root)
+    await rstore.first_copy(c)
+    await sv.mint_term(c, root, slug="alloy", kind="class", label="合金A", cqs=[], theme_id="x",
+                       at=AT, role="method", role_by="human", ticket=_testing_ticket())  # fmt: skip
+    led = _ledger(rels=[(1, 2, "lowers"), (4, 5, "makes")])  # 2 本目は役割が合わず断られる
+    keys = _keys(led)
+    led = _confirm(led, keys)
+    async with rstore.machine_ticket(c, "knowledge", origin=rec.ORIGIN_MACHINE_ADDED) as ticket:
+        new, rep = await cs.sync(c, root, led, _copy(SPEC), claim_graph=GRAPH, now=AT2, ticket=ticket)
+    assert len(rep.placed) == 1 and [f["reason"] for f in rep.failed] == ["role_mismatch"]
+    lines = await rstore.list_placements(c, kind=rec.FACT_LINE, limit=100)
+    assert [r["origin"] for r in lines] == [rec.ORIGIN_MACHINE_ADDED]
+    terms = await rstore.list_placements(c, kind=rec.FACT_TERM, limit=100)
+    assert {r["origin"] for r in terms} >= {rec.ORIGIN_MACHINE_ADDED}  # kt_ の語（機械が足した）
+    # 台帳の組: 置けた組は結び先の線へ結ばれ、断られた組には「断られた」が付く
+    props, confs, pls, res = await rstore.load_for_fold(c)
+    assert len(res) == 1
+    refused = [p for p in pls if p.outcome == rec.REFUSED]
+    assert len(refused) == 1 and refused[0].reason == "role_mismatch"
+    folded = rec.fold(props, confs, pls, res)
+    assert refused[0].fact not in folded.placed  # 断られた組は置かれていない
+    assert (await rstore.check(c))["mismatches"]["X1"]["count"] == 0
+    # 同じ同期をもう一度流しても、結び・断りは増えない
+    async with rstore.machine_ticket(c, "knowledge", origin=rec.ORIGIN_MACHINE_ADDED) as ticket:
+        await cs.sync(c, root, new, _copy(SPEC), claim_graph=GRAPH, now=AT2, ticket=ticket)
+    _, _, pls2, res2 = await rstore.load_for_fold(c)
+    assert len(res2) == 1 and len([p for p in pls2 if p.outcome == rec.REFUSED]) == 1

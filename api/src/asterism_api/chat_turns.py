@@ -41,6 +41,7 @@ from asterism import (
     shared_vocab,
     themes,
 )
+from asterism.record_ticket import RecordTicket
 from asterism.shared_vocab import SharedTerm, normalize_label
 from asterism_step0.graph_propose import (
     _QUESTION_LIKE,
@@ -2009,6 +2010,7 @@ async def confirm_only(
     existing: list[SharedTerm],
     fetch_terms: Any,
     at: str,
+    ticket: RecordTicket,
 ) -> tuple[dict, dict | None]:
     """1 行の承認（11o）— 選んだ行と、その両端のうち未承認の概念だけを承認する。
     ``only`` = ``{"relations": [{from, rel, to}], "concepts": [鍵]}``（下書きの鍵・短い関係名）。
@@ -2097,7 +2099,7 @@ async def confirm_only(
     notes = [n for n in turn["reply"].get("notes") or [] if n.get("kind") != "commit_error"]
     snapshot = copy.deepcopy(draft)  # commit_theme は通ると下書きを消す。後段で落ちたら書き戻す
     try:
-        out = await themes.commit_theme(client, root, body, at=at)
+        out = await themes.commit_theme(client, root, body, at=at, ticket=ticket)
     except themes.ThemeError as exc:
         turn["reply"]["notes"] = [*notes, note("commit_error", str(exc))]
         return turn, None
@@ -2150,6 +2152,7 @@ async def confirm(
     root: Any,
     at: str,
     paper_turn: dict | None = None,
+    ticket: RecordTicket,
 ) -> tuple[dict, dict | None]:
     """✓ — その時点の下書き全部を確認済みにする。返り = ``(手番, commit | None)``。
 
@@ -2179,7 +2182,7 @@ async def confirm(
     prior = _theme_by_id(root, draft.get("extend"))
     notes = [n for n in turn["reply"].get("notes") or [] if n.get("kind") != "commit_error"]
     try:
-        out = await themes.commit_theme(client, root, body, at=at)
+        out = await themes.commit_theme(client, root, body, at=at, ticket=ticket)
     except themes.ThemeError as exc:
         turn["reply"]["notes"] = [*notes, note("commit_error", str(exc))]
         return turn, None
@@ -2189,7 +2192,7 @@ async def confirm(
     if isinstance(seed, dict) and seed.get("draft_id") == draft["id"]:
         # 種にあって下書きに無いものは、ストアからも外す
         removed, kept = await chat_seed.apply_removals(
-            client, root, out["theme"]["id"], seed, draft, lang=lang, at=at
+            client, root, out["theme"]["id"], seed, draft, lang=lang, at=at, ticket=ticket
         )
     session.pop("seed", None)
     record = {
@@ -2698,7 +2701,14 @@ async def _line_name(client: Any, ln: dict, lg: str) -> str:
 
 
 async def revert_confirmed(
-    session: dict, turn_id: str, *, client: Any, root: Any, at: str, lang: str = "ja"
+    session: dict,
+    turn_id: str,
+    *,
+    client: Any,
+    root: Any,
+    at: str,
+    lang: str = "ja",
+    ticket: RecordTicket,
 ) -> tuple[dict, dict, list[str]]:
     """確認済みの手番を、``commit`` の記録から取り消す。返り = ``(手番, undone, 戻した手番の id)``。
 
@@ -2770,11 +2780,12 @@ async def revert_confirmed(
                     await crosswalk_runtime.move_provenance(
                         client, ln["source"], ln["target"], ln["relation"],
                         batch=heir["batch"], drafted_by=drafted,
-                        at=heir_at.isoformat() if heir_at else None,
+                        at=heir_at.isoformat() if heir_at else None, ticket=ticket,
                     )  # fmt: skip
                     if stale:
                         await crosswalk_runtime.remove_evidence(
-                            client, ln["source"], ln["target"], ln["relation"], stale
+                            client, ln["source"], ln["target"], ln["relation"], stale,
+                            ticket=ticket,
                         )
                 except Exception:
                     logger.warning("chat revert: keeping a supported line failed", exc_info=True)
@@ -2789,7 +2800,7 @@ async def revert_confirmed(
                 continue
             try:
                 await crosswalk_runtime.remove_alignment(
-                    client, ln["source"], ln["target"], ln["relation"]
+                    client, ln["source"], ln["target"], ln["relation"], ticket=ticket
                 )
             except Exception:
                 logger.warning("chat revert: remove_alignment failed", exc_info=True)
@@ -2825,7 +2836,7 @@ async def revert_confirmed(
         if not fresh:
             continue
         try:
-            await crosswalk_runtime.remove_evidence(client, src, dst, rel, fresh)
+            await crosswalk_runtime.remove_evidence(client, src, dst, rel, fresh, ticket=ticket)
         except Exception:
             logger.warning("chat revert: remove_evidence failed", exc_info=True)
             undone["failed"].append(
@@ -2906,7 +2917,7 @@ async def revert_confirmed(
             undone["kept"].append({"slug": slug, "reason": msg["question"]})
             continue
         try:
-            await shared_vocab.remove_term(client, root, slug)
+            await shared_vocab.remove_term(client, root, slug, ticket=ticket)
         except shared_vocab.TermNotFound:
             gone_slugs.add(slug)
         except shared_vocab.TermHasLines:

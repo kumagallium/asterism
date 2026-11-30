@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Tests for asterism.substrate (declarative-substrate ingestion, #15).
 
 Most tests cover the parts that do not depend on Morph-KGC: the draft graph IRI
@@ -18,6 +19,7 @@ import pytest
 import rdflib
 
 from asterism import substrate
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.rml_validate import RmlValidationError
 from asterism.substrate import (
     CANONICAL_GRAPH_BASE,
@@ -920,7 +922,7 @@ async def test_versioned_promote_swaps_pointer_and_orphans_prior() -> None:
     # ingest v1 -> stage -> promote
     await set_staged_graph(client, key, v1)
     assert await canonical_graphs(client) == []  # staged, not citable
-    orphan = await promote_to_canonical(client, key, v1)
+    orphan = await promote_to_canonical(client, key, v1, ticket=_testing_ticket())
     assert orphan is None
     assert await canonical_graphs(client) == [v1]  # live version is citable
     assert await live_graph_of(client, key) == v1
@@ -929,7 +931,7 @@ async def test_versioned_promote_swaps_pointer_and_orphans_prior() -> None:
     await set_staged_graph(client, key, v2)
     assert await canonical_graphs(client) == [v1]  # gap-free: still v1
     # re-promote -> live swaps to v2, v1 superseded + enqueued
-    orphan2 = await promote_to_canonical(client, key, v2)
+    orphan2 = await promote_to_canonical(client, key, v2, ticket=_testing_ticket())
     assert orphan2 == v1
     assert await canonical_graphs(client) == [v2]
     assert await pending_drops(client) == [v1]
@@ -997,12 +999,12 @@ async def test_repromote_legacy_dataset_orphans_key_graph() -> None:
     assert await canonical_graphs(client) == [key]  # legacy data citable via the key
 
     # mark_graph_promoted backfill restores the pre-part5 state too (no live_graph)
-    await mark_graph_promoted(client, key)
+    await mark_graph_promoted(client, key, ticket=_testing_ticket())
     assert await canonical_graphs(client) == [key]
 
     # re-ingest v1 -> re-promote: the legacy key graph is orphaned + reclaimed
     await set_staged_graph(client, key, v1)
-    orphan = await promote_to_canonical(client, key, v1)
+    orphan = await promote_to_canonical(client, key, v1, ticket=_testing_ticket())
     assert orphan == key
     assert await canonical_graphs(client) == [v1]
     await sweep_pending_drops(client)
@@ -1067,7 +1069,7 @@ async def test_staged_graph_of_reads_the_pointer_without_writing() -> None:
     await set_staged_graph(client, key, v1)
     assert await staged_graph_of(client, key) == v1
     assert await live_graph_of(client, key) is None
-    await promote_to_canonical(client, key, v1)
+    await promote_to_canonical(client, key, v1, ticket=_testing_ticket())
     assert await staged_graph_of(client, key) is None
     assert await live_graph_of(client, key) == v1
 
@@ -1158,7 +1160,7 @@ async def test_retract_canonical_writes_tombstone() -> None:
 
     fake = _FakeSparql(set(), set(), set(), set())
     canon = canonical_graph_iri("ds1")
-    await retract_canonical(fake, canon, invalidated_at="2026-06-04T00:00:00")
+    await retract_canonical(fake, canon, invalidated_at="2026-06-04T00:00:00", ticket=_testing_ticket())
     assert len(fake.updates) == 1
     u = fake.updates[0]
     # clears any prior control triples, then inserts the retracted status marker
@@ -1187,13 +1189,13 @@ async def test_retract_reinstate_preserve_live_graph() -> None:
     ds.graph(rdflib.URIRef(v1)).add((ex.a, ex.p, rdflib.Literal("v1")))
     client = _RWClient(ds)
     await set_staged_graph(client, key, v1)
-    await promote_to_canonical(client, key, v1)
+    await promote_to_canonical(client, key, v1, ticket=_testing_ticket())
 
-    await retract_canonical(client, key, invalidated_at="2026-06-08T00:00:00")
+    await retract_canonical(client, key, invalidated_at="2026-06-08T00:00:00", ticket=_testing_ticket())
     assert await canonical_graphs(client) == []  # withdrawn from the citable scope
     assert await live_graph_of(client, key) == v1  # pointer preserved
 
-    await reinstate_canonical(client, key)
+    await reinstate_canonical(client, key, ticket=_testing_ticket())
     assert await canonical_graphs(client) == [v1]  # same version back, citable
 
 
@@ -1214,7 +1216,7 @@ async def test_tombstone_deleted_marks_control() -> None:
 
     fake = _FakeSparql(set(), set(), set(), set())
     canon = canonical_graph_iri("ds1")
-    await tombstone_deleted(fake, canon, deleted_at="2026-06-04T00:00:00")
+    await tombstone_deleted(fake, canon, deleted_at="2026-06-04T00:00:00", ticket=_testing_ticket())
     u = fake.updates[0]
     assert "DELETE WHERE" in u and "INSERT DATA" in u
     assert CONTROL_GRAPH_IRI in u and canon in u
@@ -2302,7 +2304,7 @@ async def test_alignment_report_ignores_alignment_graph_terms() -> None:
     g.add((ex.a, rdflib.URIRef(qk), ex.q))
     client = _RWClient(ds)
     await assert_alignment(
-        client, "https://ex/a#C", "https://ex/b#D", "subClassOf", at="2026-10-13T00:00:00+00:00"
+        client, "https://ex/a#C", "https://ex/b#D", "subClassOf", at="2026-10-13T00:00:00+00:00", ticket=_testing_ticket()
     )
     assert substrate.ALIGNMENT_GRAPH in set(await substrate.canonical_graphs(client))
 

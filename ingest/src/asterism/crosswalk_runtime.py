@@ -30,6 +30,7 @@ from pathlib import Path
 
 import yaml
 
+from asterism import record_ticket as _rt
 from asterism import relation_catalog, substrate
 from asterism.crosswalk import (
     RECIPE_PRIMITIVES,
@@ -585,10 +586,13 @@ async def build_hub(
     built_at: str,
     perspective_id: str = DEFAULT_PERSPECTIVE_ID,
     concept_labels: Mapping[str, str] | None = None,
+    ticket: _rt.RecordTicket,
 ) -> BuildOutcome:
     """Rebuild ONE crosswalk perspective from the live store (read FROM the promoted
     canonical graphs, write the perspective's graph + control flag). Idempotent (drop +
     replace).
+
+    ``ticket`` (必須) — 記録の札。旗は版の事実ではないので、置かれているかの写しには入らない。
 
     ``perspective_id`` selects which perspective (its own graph) to (re)build — the
     default is the legacy ``composition`` perspective. ``client`` is an
@@ -599,6 +603,7 @@ async def build_hub(
     human-readable display name, forwarded as-is to :func:`asterism.crosswalk.
     build_turtle` — see there for the fallback when absent/empty.
     """
+    ticket = _rt.require_ticket(ticket, "build_hub")
     hub_graph = crosswalk_graph_iri(perspective_id)
     activity_iri = perspective_activity_iri(perspective_id)
     promoted = set(await substrate.canonical_graphs(client))
@@ -715,7 +720,7 @@ async def build_hub(
     # FROM-merge unions it. drop_graph is safe here — the hub is small (bounded to shared).
     await substrate.drop_graph(client, hub_graph)
     await client.post_turtle_bytes(result.turtle.encode("utf-8"), graph_iri=hub_graph)
-    await substrate.mark_graph_promoted(client, hub_graph)
+    await substrate.mark_graph_promoted(client, hub_graph, ticket=ticket)
 
     return BuildOutcome(
         built_at=built_at,
@@ -1003,6 +1008,7 @@ async def assert_alignment(
     batch: str | None = None,
     reason: str | None = None,
     evidence: list[str] | None = None,
+    ticket: _rt.RecordTicket,
 ) -> dict:
     """Assert a schema relationship (``relation`` from :data:`ALIGN_RELATIONS`) between
     two terms (``source`` -> ``target``, both absolute IRIs). Additive, idempotent
@@ -1032,7 +1038,10 @@ async def assert_alignment(
 
     ``evidence`` (12b) = absolute IRIs of the sentences (``doco:Sentence``) the line was read from;
     each is written on the provenance node as ``prov:wasDerivedFrom`` (a paper's quoted
-    sentence, drawn from the store by the machine — never a string the model wrote)."""
+    sentence, drawn from the store by the machine — never a string the model wrote).
+
+    ``ticket`` (必須) — 記録の札。何も書く前に確かめ、置いた事実を札に知らせる。"""
+    ticket = _rt.require_ticket(ticket, "assert_alignment")
     if relation not in relation_catalog.align_relations():
         names = sorted(relation_catalog.align_relations())
         raise ValueError(f"relation must be one of {names}, got {relation!r}")
@@ -1099,7 +1108,8 @@ async def assert_alignment(
         f'<{XW}toPerspective> "{_sparql_str(to_perspective)}" ; '
         f'<{_PROV}endedAtTime> "{at}"^^<{_XSD}dateTime> }} }}'
     )
-    await substrate.mark_graph_promoted(client, ALIGNMENT_GRAPH)
+    await substrate.mark_graph_promoted(client, ALIGNMENT_GRAPH, ticket=ticket)
+    ticket.note_placed(_rt.line_fact(source, relation, target), reason_text)
     return {
         "alignment_iri": align_iri,
         "source": source,
@@ -1252,9 +1262,12 @@ async def list_alignments(
     return out
 
 
-async def remove_alignment(client, source: str, target: str, relation: str) -> None:
+async def remove_alignment(
+    client, source: str, target: str, relation: str, *, ticket: _rt.RecordTicket
+) -> None:
     """Withdraw a previously asserted alignment (the semantic triple + its provenance
     node). Reversible counterpart of :func:`assert_alignment`."""
+    ticket = _rt.require_ticket(ticket, "remove_alignment")
     if relation not in relation_catalog.align_relations():
         names = sorted(relation_catalog.align_relations())
         raise ValueError(f"relation must be one of {names}, got {relation!r}")
@@ -1267,6 +1280,7 @@ async def remove_alignment(client, source: str, target: str, relation: str) -> N
         f"DELETE DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{source}> <{rel_iri}> <{target}> }} }} ;"
         f"DELETE WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} }}"
     )
+    ticket.note_removed(_rt.line_fact(source, relation, target))
 
 
 _EVIDENCE_IRI_RE = re.compile(r'https?://[^\s<>"{}|\\^`]+')
@@ -1284,11 +1298,19 @@ def _evidence_list(evidence: list[str]) -> list[str]:
 
 
 async def add_evidence(
-    client, source: str, target: str, relation: str, evidence: list[str]
+    client,
+    source: str,
+    target: str,
+    relation: str,
+    evidence: list[str],
+    *,
+    ticket: _rt.RecordTicket,
 ) -> int:
     """既にある線の来歴ノードに ``prov:wasDerivedFrom`` を **足すだけ**（13a）。
     ``draftedBy`` / ``batch`` / ``at`` / ``reason`` は変えない。既に付いている IRI は数えない。
     返り = 新しく付いた数。来歴ノードが無ければ 0（何も書かない）。"""
+    ticket = _rt.require_ticket(ticket, "add_evidence")
+    ticket.touch(_rt.KIND_LINES)
     if relation not in relation_catalog.align_relations():
         names = sorted(relation_catalog.align_relations())
         raise ValueError(f"relation must be one of {names}, got {relation!r}")
@@ -1316,9 +1338,17 @@ async def add_evidence(
 
 
 async def remove_evidence(
-    client, source: str, target: str, relation: str, evidence: list[str]
+    client,
+    source: str,
+    target: str,
+    relation: str,
+    evidence: list[str],
+    *,
+    ticket: _rt.RecordTicket,
 ) -> None:
     """指定の ``prov:wasDerivedFrom`` だけを来歴ノードから外す（線そのものは残す）。"""
+    ticket = _rt.require_ticket(ticket, "remove_evidence")
+    ticket.touch(_rt.KIND_LINES)
     if relation not in relation_catalog.align_relations():
         names = sorted(relation_catalog.align_relations())
         raise ValueError(f"relation must be one of {names}, got {relation!r}")
@@ -1342,12 +1372,15 @@ async def move_provenance(
     batch: str,
     drafted_by: str | None = None,
     at: str | None = None,
+    ticket: _rt.RecordTicket,
 ) -> bool:
     """既にある線の来歴の meta（``batch`` / ``draftedBy`` / ``endedAtTime``）だけを書き換える
     （13d: 足した手番を取り消すとき、ほかの論文が支える線を残して、来歴をその論文の手番へ移す）。
     ``drafted_by`` / ``at`` が ``None`` なら今の値を変えない。``reason`` は足した手番のものなので
     外す。根拠（``wasDerivedFrom``）・3 つ組・種類の記録はそのまま。来歴ノードが無ければ
     ``False``（何も書かない）。"""
+    ticket = _rt.require_ticket(ticket, "move_provenance")
+    ticket.touch(_rt.KIND_LINES)
     if relation not in relation_catalog.align_relations():
         names = sorted(relation_catalog.align_relations())
         raise ValueError(f"relation must be one of {names}, got {relation!r}")
@@ -1391,10 +1424,14 @@ async def move_provenance(
     return True
 
 
-async def drop_evidence_in_graphs(client, graphs: list[str]) -> int:
+async def drop_evidence_in_graphs(
+    client, graphs: list[str], *, ticket: _rt.RecordTicket
+) -> int:
     """指定の graph（論文の版 graph）にある文（``doco:Sentence``）を指す ``prov:wasDerivedFrom``
     を、ALIGNMENT_GRAPH から外す（13a: 論文を消すとき。関係そのものは残す）。graph が消える前に
     呼ぶ。文 IRI を先に引いて VALUES で 1 回の UPDATE にする。返り = 外した文の数。"""
+    ticket = _rt.require_ticket(ticket, "drop_evidence_in_graphs")
+    ticket.touch(_rt.KIND_LINES)
     gs = [g for g in dict.fromkeys(graphs) if _EVIDENCE_IRI_RE.fullmatch(g)]
     if not gs:
         return 0

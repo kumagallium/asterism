@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pyoxigraph as ox
 from asterism import crosswalk_runtime, shared_vocab, substrate
+from asterism.records_testing import testing_ticket as _testing_ticket
 from fastapi.testclient import TestClient
 
 from asterism_api import registry
@@ -1157,7 +1158,7 @@ def _mint_bare(
     asyncio.run(
         shared_vocab.mint_term(
             _OxClient(store), tmp_path / "registry", slug=slug, kind=kind, label=label,
-            cqs=[], theme_id="th-1", at="2026-10-21T00:00:00+00:00",
+            cqs=[], theme_id="th-1", at="2026-10-21T00:00:00+00:00", ticket=_testing_ticket(),
         )
     )
 

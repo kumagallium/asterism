@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pyoxigraph as ox
 from asterism import chat_sessions, crosswalk_runtime, substrate
+from asterism.records_testing import testing_ticket as _testing_ticket
 from fastapi.testclient import TestClient
 
 from asterism_api import chat_tables, registry
@@ -146,7 +147,7 @@ def test_a_property_term_finds_the_kind_that_has_the_property(tmp_path: Path) ->
         asyncio.run(
             crosswalk_runtime.assert_alignment(
                 client.app.state.client, EX + "price", SV + "cost", "equivalentProperty",
-                at="2026-10-22T00:00:00+00:00",
+                at="2026-10-22T00:00:00+00:00", ticket=_testing_ticket(),
             )
         )  # fmt: skip
         sky = client.get("/api/sky").json()

@@ -1,0 +1,124 @@
+"""``register_records(app, cfg, write_auth=…)`` — 記録を引く口（内側・鍵が要る）。
+
+ADR ``docs/architecture/proposal-confirmation-model.md`` の「引く口」。読むだけ。
+
+* ``GET /api/records`` — 確かめの行（どの入口でも同じ形）。絞り方: 何を・どの入口とまとまり・
+  いつ・言葉と種類・ページ
+* ``GET /api/records/placements`` — 置いた記録の行（事実・種類・いつ）
+* ``GET /api/records/facts/{id}`` — 1 つの事実の提案・確かめ・置いた記録・結びと、2 つの軸の今の状態
+* ``GET /api/records/check`` — 検査。X1（ストアと置いた記録）・X2（書きかけ）・R2（置かれているが
+  確かめが無い）。X3・R1・R3 は、確かめを書く入口が入ったときに埋める（形だけ返す）
+
+鍵は書き込みの鍵と同じ依存（``write_auth``）。デスクトップは、今の単一ユーザーの扱いのまま。
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
+from asterism import record_store
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
+
+if TYPE_CHECKING:  # pragma: no cover
+    from asterism_api.main import Settings
+
+__all__ = ["register_records"]
+
+logger = logging.getLogger(__name__)
+
+
+def register_records(
+    app: FastAPI, cfg: Settings | None = None, *, write_auth: Sequence[Any] = ()
+) -> None:
+    def _client(request: Request) -> Any:
+        client = getattr(request.app.state, "client", None)
+        if client is None:
+            raise HTTPException(503, "store is not available")
+        return client
+
+    @app.get("/api/records", dependencies=list(write_auth))
+    async def records_list(
+        request: Request,
+        fact: str | None = Query(None, description="事実の ID"),
+        entry: str | None = Query(None, description="入口"),
+        batch: str | None = Query(None, description="まとまりの鍵"),
+        verb: str | None = Query(None, description="言葉"),
+        kind: str | None = Query(None, description="確かめの種類"),
+        since: str | None = Query(None),
+        until: str | None = Query(None),
+        limit: int = Query(100, ge=0, le=1000),
+        offset: int = Query(0, ge=0),
+    ) -> JSONResponse:
+        try:
+            rows = await record_store.list_confirmations(
+                _client(request),
+                fact=fact,
+                entry=entry,
+                batch=batch,
+                verb=verb,
+                kind=kind,
+                since=since,
+                until=until,
+                limit=limit,
+                offset=offset,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("records list failed", exc_info=True)
+            raise HTTPException(502, f"records read failed: {exc}") from exc
+        return JSONResponse({"rows": rows, "limit": limit, "offset": offset})
+
+    @app.get("/api/records/placements", dependencies=list(write_auth))
+    async def records_placements(
+        request: Request,
+        fact: str | None = Query(None),
+        kind: str | None = Query(None, description="事実の種類"),
+        since: str | None = Query(None),
+        until: str | None = Query(None),
+        limit: int = Query(100, ge=0, le=1000),
+        offset: int = Query(0, ge=0),
+    ) -> JSONResponse:
+        try:
+            rows = await record_store.list_placements(
+                _client(request),
+                fact=fact,
+                kind=kind,
+                since=since,
+                until=until,
+                limit=limit,
+                offset=offset,
+            )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("records placements failed", exc_info=True)
+            raise HTTPException(502, f"records read failed: {exc}") from exc
+        return JSONResponse({"rows": rows, "limit": limit, "offset": offset})
+
+    @app.get("/api/records/facts/{fact_id}", dependencies=list(write_auth))
+    async def records_fact(request: Request, fact_id: str) -> JSONResponse:
+        try:
+            out = await record_store.fact_detail(_client(request), fact_id)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("records fact failed", exc_info=True)
+            raise HTTPException(502, f"records read failed: {exc}") from exc
+        if out.get("fact") is None and not (out["proposals"] or out["placements"]):
+            raise HTTPException(404, f"fact {fact_id!r} not found")
+        return JSONResponse(out)
+
+    @app.get("/api/records/check", dependencies=list(write_auth))
+    async def records_check(request: Request) -> JSONResponse:
+        try:
+            out = await record_store.check(_client(request))
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.warning("records check failed", exc_info=True)
+            raise HTTPException(502, f"records check failed: {exc}") from exc
+        return JSONResponse(out)

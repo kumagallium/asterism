@@ -19,6 +19,7 @@ from asterism import shared_vocab as sv
 from asterism import substrate, themes
 from asterism.crosswalk_runtime import ALIGNMENT_GRAPH
 from asterism.query_tools import lint_query_tool, parse_query_tools
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.shared_vocab import CQSpec, SharedTerm, TermError
 
 AT = "2026-10-21T00:00:00+00:00"
@@ -359,7 +360,7 @@ class _Client:
 
 
 async def test_commit_turns_the_four_shapes_into_declared_tools(tmp_path) -> None:
-    out = await themes.commit_theme(_Client(), tmp_path, _body(), at=AT)
+    out = await themes.commit_theme(_Client(), tmp_path, _body(), at=AT, ticket=_testing_ticket())
     assert out["memo"] == 0
     assert out["questions"] == [
         "cq_sample_filter",
@@ -392,14 +393,14 @@ async def test_commit_turns_the_four_shapes_into_declared_tools(tmp_path) -> Non
 async def test_an_incomplete_choice_falls_to_a_memo_not_a_tool(tmp_path) -> None:
     body = _body()
     body["answers"][0] = {**body["answers"][0], "value": ""}  # 値が無い filter
-    out = await themes.commit_theme(_Client(), tmp_path, body, at=AT)
+    out = await themes.commit_theme(_Client(), tmp_path, body, at=AT, ticket=_testing_ticket())
     assert out["memo"] == 1
     assert out["questions"] == ["cq_sample_group", "cq_curve_trend", "cq_paper_join"]
     # y が無い trend だけを残すと、その曲線・温度は問いに結ばれない概念として拒まれる
     body = _body()
     body["answers"][2] = {**body["answers"][2], "property2": None}
     with pytest.raises(themes.ThemeError):
-        await themes.commit_theme(_Client(), tmp_path / "x", body, at=AT)
+        await themes.commit_theme(_Client(), tmp_path / "x", body, at=AT, ticket=_testing_ticket())
 
 
 def test_postprocess_checks_the_new_fields_and_drops_what_does_not_fit() -> None:

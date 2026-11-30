@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from asterism import record_store, records
 from asterism.oxigraph_client import OxigraphClient
 
 from asterism_api import registry
@@ -210,7 +211,16 @@ def register_write_tools(
 
         async def run() -> dict[str, Any]:
             # ingest → 再確認 → promote を 1 つにまとめる（待ち手が消えても公開まで走る）
-            async with make_http(app, token, {}) as http:
+            # 記録の札: 上げ直しは人の確認なしで入る取り込み（機械の札）。札の ID を内部の呼びが運ぶ
+            async with contextlib.AsyncExitStack() as stack:
+                ticket = await stack.enter_async_context(
+                    record_store.machine_ticket(
+                        app.state.client,
+                        records.ENTRY_OUTSIDE,
+                        origin=records.ORIGIN_UNREVIEWED_SOURCE,
+                    )
+                )
+                http = await stack.enter_async_context(make_http(app, token, {}, ticket=ticket))
                 res = await http.post(f"/api/datasets/{dataset_id}/ingest", files=upload)
                 if res.status_code != 202:
                     return fail(res.status_code, _detail_of(res))

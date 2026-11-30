@@ -1,4 +1,4 @@
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001, E501
 """知識で答える型の拡張（14a-2）— 作る・測る・変わる・競合する・物性を問いで引く。
 
 例はすべて作り物（Mg2Si・Mg2Sn・Mg2Ge・アーク溶解・X 線回折・熱伝導率・ゼーベック係数）。
@@ -15,6 +15,7 @@ import rdflib
 from asterism import knowledge, sky_view, themes
 from asterism import shared_vocab as sv
 from asterism.crosswalk_runtime import assert_alignment
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.themes import ThemeError
 
 AT = "2026-11-18T00:00:00+00:00"
@@ -35,12 +36,12 @@ class _Client:
 
 
 async def _mint(c: _Client, root: Path, slug: str, kind: str, label: str) -> None:
-    await sv.mint_term(c, root, slug=slug, kind=kind, label=label, cqs=[], theme_id="exp", at=AT)
+    await sv.mint_term(c, root, slug=slug, kind=kind, label=label, cqs=[], theme_id="exp", at=AT, ticket=_testing_ticket())
 
 
 async def _line(c: _Client, frm: str, rel: str, to: str, **kw: object) -> None:
     await assert_alignment(
-        c, T(frm), T(to), rel, at=AT, drafted_by="ai", batch="b1", **kw  # type: ignore[arg-type]
+        c, T(frm), T(to), rel, at=AT, drafted_by="ai", batch="b1", ticket=_testing_ticket(), **kw  # type: ignore[arg-type]
     )
 
 
@@ -286,7 +287,7 @@ def _body(op: str, target: str, q: str = "Mg2Si を作る手法は？") -> dict:
 
 async def test_commit_theme_places_a_new_type_question(tmp_path: Path) -> None:
     c = _Client()
-    out = await themes.commit_theme(c, tmp_path, _body("makers", "m"), at=AT)
+    out = await themes.commit_theme(c, tmp_path, _body("makers", "m"), at=AT, ticket=_testing_ticket())
     assert out["lines"] == 2
     saved = json.dumps(out, ensure_ascii=False)
     for f in tmp_path.rglob("themes.json"):
@@ -302,11 +303,11 @@ async def test_commit_theme_places_a_new_type_question(tmp_path: Path) -> None:
 
 async def test_commit_theme_refuses_a_wrong_target_kind(tmp_path: Path) -> None:
     with pytest.raises(ThemeError, match=r"対象は種類にしてください（「〜を作る手法」は種類を"):
-        await themes.commit_theme(_Client(), tmp_path, _body("makers", "p"), at=AT)
+        await themes.commit_theme(_Client(), tmp_path, _body("makers", "p"), at=AT, ticket=_testing_ticket())
     with pytest.raises(ThemeError, match=r"対象は項目にしてください（「〜を持つ材料」は項目を"):
-        await themes.commit_theme(_Client(), tmp_path / "y", _body("bearers", "m"), at=AT)
+        await themes.commit_theme(_Client(), tmp_path / "y", _body("bearers", "m"), at=AT, ticket=_testing_ticket())
     # どちらでもの型は両方通る
-    await themes.commit_theme(_Client(), tmp_path / "z", _body("measurers", "p"), at=AT)
+    await themes.commit_theme(_Client(), tmp_path / "z", _body("measurers", "p"), at=AT, ticket=_testing_ticket())
 
 
 def test_item_sentence_follows_the_line_direction_and_skips_the_old_types() -> None:

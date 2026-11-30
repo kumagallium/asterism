@@ -20,6 +20,7 @@ import httpx
 import pyoxigraph as ox
 import pytest
 from asterism import chat_sessions, crosswalk_runtime, shared_vocab, themes
+from asterism.records_testing import testing_ticket as _testing_ticket
 from fastapi.testclient import TestClient
 
 from asterism_api import chat_intent
@@ -228,7 +229,7 @@ def test_show_a_term_makes_the_table_of_its_kind(tmp_path: Path) -> None:
         assert r.status_code == 201, r.text
         line = crosswalk_runtime.assert_alignment(
             client.app.state.client, EX + "Sample", SV + "ktai", "subClassOf",
-            at="2026-10-22T00:00:00+00:00",
+            at="2026-10-22T00:00:00+00:00", ticket=_testing_ticket(),
         )  # fmt: skip
         asyncio.run(line)
         sid = _new(client)

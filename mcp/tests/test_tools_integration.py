@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Integration check: run the typed-tool SPARQL against a *real* SPARQL engine.
 
 ``test_tools.py`` mocks the SPARQL-results JSON, so it cannot catch a malformed
@@ -16,6 +17,7 @@ import json
 
 import pytest
 import rdflib
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.starrydata import DEFAULT_ONTOLOGY, DEFAULT_RESOURCE
 from asterism.substrate import (
     CANONICAL_GRAPH_BASE,
@@ -362,7 +364,7 @@ async def test_schema_summary_excludes_alignment_graph_from_counts() -> None:
 
     client = _RW()
     await assert_alignment(
-        client, f"{SD}Sample", f"{SD}Paper", "subClassOf", at="2026-10-13T00:00:00+00:00"
+        client, f"{SD}Sample", f"{SD}Paper", "subClassOf", at="2026-10-13T00:00:00+00:00", ticket=_testing_ticket()
     )
     out = await schema_summary(client)
     assert ALIGNMENT_GRAPH not in json.dumps(out["classes"])

@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from asterism import record_ticket as _rt
 from asterism import relation_catalog, substrate
 from asterism.crosswalk import XW
 from asterism.crosswalk_runtime import (
@@ -711,6 +712,7 @@ async def mint_term(
     theme_id: str | None = None,
     role: str | None = None,
     role_by: str | None = None,
+    ticket: _rt.RecordTicket,
 ) -> dict:
     """Mint ``sv:<slug>`` (ADR §2.1, 改訂 design.md §15.2 / 利用者裁定 2026-10-20):
 
@@ -736,7 +738,10 @@ async def mint_term(
     ``role_by`` の既定は ``"human"``。違えば ``ValueError``。
 
     Everything that can be refused is checked before the first write. Returns the
-    :class:`SharedTerm` as a dict."""
+    :class:`SharedTerm` as a dict.
+
+    ``ticket`` (必須) — 記録の札。置いた語を札に知らせる。"""
+    ticket = _rt.require_ticket(ticket, "mint_term")
     iri = term_iri(slug)
     if role is not None:
         if role not in ROLES:
@@ -823,6 +828,7 @@ async def mint_term(
         if tools:
             remove_registry_query_tools_by_name(root, REGISTRY_ID, [t["name"] for t in tools])
         raise
+    ticket.note_placed(_rt.term_fact(iri, term.label), "")
     await recompute_wired(client, root)
     out = asdict(term)
     out["aliases"] = list(term.aliases)
@@ -900,7 +906,13 @@ async def _read_terms(client: Any) -> list[SharedTerm]:
 
 
 async def set_term_role(
-    client: Any, slug: str, role: str | None, *, at: str, by: str = "human"
+    client: Any,
+    slug: str,
+    role: str | None,
+    *,
+    at: str,
+    by: str = "human",
+    ticket: _rt.RecordTicket,
 ) -> dict:
     """語の役割の札を置き換える（``role=None`` で外す）。
 
@@ -909,7 +921,11 @@ async def set_term_role(
       に無い・``by`` が :data:`ROLE_BY` に無い・``at`` が ISO でない。
 
     札を変えても、既にある線は調べ直さない（外すのは人）。更新後の :class:`SharedTerm` を
-    dict で返す。"""
+    dict で返す。
+
+    ``ticket`` (必須) — 記録の札。役割の札は属性で語の集合は変えない（触った種類だけ知らせる）。"""
+    ticket = _rt.require_ticket(ticket, "set_term_role")
+    ticket.touch(_rt.KIND_TERMS)
     iri = term_iri(slug)
     if role is not None and role not in ROLES:
         raise ValueError(f"role must be one of {ROLES}: {role!r}")
@@ -1111,12 +1127,17 @@ async def list_terms(client: Any, root: Path | str) -> list[dict]:
     return out
 
 
-async def remove_term(client: Any, root: Path | str, slug: str) -> None:
+async def remove_term(
+    client: Any, root: Path | str, slug: str, *, ticket: _rt.RecordTicket
+) -> None:
     """Withdraw a minted term. Refused (:class:`TermHasLines`) while ANY alignment
     line touches it. Its CQs go with it: a tool whose only term this is is deleted, a
     tool over several terms is NOT edited (that would leave a question whose shape no
     longer matches its query): a term such a question uses cannot be withdrawn
-    (:class:`TermHasLines`, "問い『…』が使っています") until the question goes."""
+    (:class:`TermHasLines`, "問い『…』が使っています") until the question goes.
+
+    ``ticket`` (必須) — 記録の札。外した語を札に知らせる。"""
+    ticket = _rt.require_ticket(ticket, "remove_term")
     iri = term_iri(slug)
     if not await _ask(client, f"ASK {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ <{iri}> ?p ?o }} }}"):
         raise TermNotFound(f"{slug!r} という用語はありません")
@@ -1133,6 +1154,7 @@ async def remove_term(client: Any, root: Path | str, slug: str) -> None:
     await client.sparql_update(
         f"DELETE WHERE {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ <{iri}> ?p ?o }} }}"
     )
+    ticket.note_removed(_rt.term_fact(iri), "")
     kept = [t for t in existing if iri not in [str(x) for x in (t.get("for_terms") or [])]]
     if kept != existing:
         _save_cq_tools(root, kept)

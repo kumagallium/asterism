@@ -25,6 +25,7 @@ from asterism import pair_relations as pr
 from asterism import relation_catalog as rc
 from asterism import relation_store as rs
 from asterism import shared_vocab as sv
+from asterism.records_testing import testing_ticket as _testing_ticket
 
 pytest.importorskip("pyoxigraph")
 
@@ -47,7 +48,7 @@ def _spec(label: str = "支える", **kw):
 
 
 async def _add(c, **kw):
-    rel = await rs.add_relation(c, _spec(**kw), at=AT)
+    rel = await rs.add_relation(c, _spec(**kw), at=AT, ticket=_testing_ticket())
     await rs.refresh_human(c)
     return rel
 
@@ -62,7 +63,7 @@ def test_組み込みの名前は_u_で始まらない():
 
 async def test_足す_名前と述語は機械が作る_往復で同じ物が読める():
     c = _Client()
-    await rs.seed_builtin(c, at=AT)
+    await rs.seed_builtin(c, at=AT, ticket=_testing_ticket())
     rel = await _add(c, label="支える", to_property_only=True, exact_match="https://example.org/ns#supports")
     assert re.fullmatch(r"u_[0-9a-f]{8}", rel.name)
     pred_name = "u" + rel.name[2:]
@@ -90,14 +91,14 @@ async def test_足す_名前と述語は機械が作る_往復で同じ物が読
 
 async def test_同じ名前は_409_組み込みも足した関係も_表記ゆれ込み():
     c = _Client()
-    await rs.seed_builtin(c, at=AT)
+    await rs.seed_builtin(c, at=AT, ticket=_testing_ticket())
     with pytest.raises(rs.RelationExists, match="既にある関係（競合する）"):
-        await rs.add_relation(c, _spec("競合 する"), at=AT)
+        await rs.add_relation(c, _spec("競合 する"), at=AT, ticket=_testing_ticket())
     with pytest.raises(rs.RelationExists):
-        await rs.add_relation(c, _spec({"ja": "x", "en": "Competes With"}), at=AT)
+        await rs.add_relation(c, _spec({"ja": "x", "en": "Competes With"}), at=AT, ticket=_testing_ticket())
     await _add(c, label="支える")
     with pytest.raises(rs.RelationExists):
-        await rs.add_relation(c, _spec("支える"), at=AT)
+        await rs.add_relation(c, _spec("支える"), at=AT, ticket=_testing_ticket())
     assert len((await rs.read_human(c))[0]) == 1
 
 
@@ -125,14 +126,14 @@ async def test_同じ名前は_409_組み込みも足した関係も_表記ゆ�
 async def test_入力の検査(spec, needle):
     c = _Client()
     with pytest.raises(rs.RelationInputError, match=re.escape(needle)):
-        await rs.add_relation(c, _spec(**spec), at=AT)
+        await rs.add_relation(c, _spec(**spec), at=AT, ticket=_testing_ticket())
     assert len(c.store) == 0  # 何も書かれていない
 
 
 async def test_NFKC_で整える_文は書かれたものが優先():
     c = _Client()
     rel = await rs.add_relation(
-        c, _spec(label="ｓｕｐｐｏｒｔ　ｓ", sentence={"ja": "{s} は {o} を支える"}), at=AT
+        c, _spec(label="ｓｕｐｐｏｒｔ　ｓ", sentence={"ja": "{s} は {o} を支える"}), at=AT, ticket=_testing_ticket()
     )
     assert rel.label == {"ja": "support s"}
     assert rel.sentence["ja"] == "{s} は {o} を支える" and rel.sentence["en"] == "{s} → {o} (support s)"
@@ -143,39 +144,39 @@ async def test_NFKC_で整える_文は書かれたものが優先():
 
 async def test_組み込みの項目には触れない_再種まきでも足した関係は消えない():
     c = _Client()
-    await rs.seed_builtin(c, at=AT)
+    await rs.seed_builtin(c, at=AT, ticket=_testing_ticket())
     before = await rs.read_catalog(c, builtin_only=True)
     rel = await _add(c)
     assert await rs.read_catalog(c, builtin_only=True) == before == rc.catalog_to_json()
     for call in (
-        rs.update_relation(c, "sub", label={"ja": "x"}),
-        rs.retire_relation(c, "sub", at=AT),
-        rs.delete_relation(c, "competes"),
+        rs.update_relation(c, "sub", label={"ja": "x"}, ticket=_testing_ticket()),
+        rs.retire_relation(c, "sub", at=AT, ticket=_testing_ticket()),
+        rs.delete_relation(c, "competes", ticket=_testing_ticket()),
     ):
         with pytest.raises(rs.RelationForbidden):
             await call
     with pytest.raises(rs.RelationNotFound):
-        await rs.retire_relation(c, "u_00000000", at=AT)
+        await rs.retire_relation(c, "u_00000000", at=AT, ticket=_testing_ticket())
     # 組み込みが変わった（種が違う）ので再種まきが走っても、足した関係は残る
     c.store.update(f"DELETE WHERE {{ GRAPH <{rs.CATALOG_GRAPH}> {{ <{rs.relation_iri('sub')}> ?p ?o }} }}")
-    assert await rs.seed_builtin(c, at=AT2) is True
+    assert await rs.seed_builtin(c, at=AT2, ticket=_testing_ticket()) is True
     assert (await rs.read_human(c))[0] == [rel]
     assert await rs.read_catalog(c, builtin_only=True) == rc.catalog_to_json()
 
 
 async def test_書く口は_1_回の更新():
     c = _Client()
-    await rs.seed_builtin(c, at=AT)
+    await rs.seed_builtin(c, at=AT, ticket=_testing_ticket())
     counted = _Counting(c)
-    rel = await rs.add_relation(counted, _spec(), at=AT)
+    rel = await rs.add_relation(counted, _spec(), at=AT, ticket=_testing_ticket())
     assert counted.updates == 1
-    await rs.update_relation(counted, rel.name, definition={"ja": "別の説明"})
+    await rs.update_relation(counted, rel.name, definition={"ja": "別の説明"}, ticket=_testing_ticket())
     assert counted.updates == 2
-    await rs.retire_relation(counted, rel.name, at=AT2)
+    await rs.retire_relation(counted, rel.name, at=AT2, ticket=_testing_ticket())
     assert counted.updates == 3
-    await rs.retire_relation(counted, rel.name, at=AT2)  # 何度呼んでも同じ（書かない）
+    await rs.retire_relation(counted, rel.name, at=AT2, ticket=_testing_ticket())  # 何度呼んでも同じ（書かない）
     assert counted.updates == 3
-    await rs.delete_relation(counted, rel.name)
+    await rs.delete_relation(counted, rel.name, ticket=_testing_ticket())
     assert counted.updates == 4
     assert await rs.read_human(c) == ([], [])
 
@@ -197,9 +198,9 @@ class _Counting:
 
 async def test_直せるのは表示名と文と説明だけ_名前と述語と性質は変わらない():
     c = _Client()
-    await rs.seed_builtin(c, at=AT)
+    await rs.seed_builtin(c, at=AT, ticket=_testing_ticket())
     rel = await _add(c, label="支える", symmetric=True, to_property_only=True)
-    new = await rs.update_relation(c, rel.name, label={"ja": "支持する", "en": "supports"}, definition={"en": "A supports B"})
+    new = await rs.update_relation(c, rel.name, label={"ja": "支持する", "en": "supports"}, definition={"en": "A supports B"}, ticket=_testing_ticket())
     assert new.name == rel.name and new.predicates == rel.predicates
     assert (new.symmetric_pair, new.to_property_only, new.added_at) == (True, True, AT)
     assert new.label == {"ja": "支持する", "en": "supports"} and new.definition == {"en": "A supports B"}
@@ -208,16 +209,16 @@ async def test_直せるのは表示名と文と説明だけ_名前と述語と�
     (back,), (pred,) = await rs.read_human(c)
     assert back == new and pred.own.label == new.label and pred.own.definition == "A supports B"
     # exact_match は渡せば変わり None で消える
-    assert (await rs.update_relation(c, rel.name, exact_match="https://example.org/x")).exact_match == "https://example.org/x"
-    assert (await rs.update_relation(c, rel.name, exact_match=None)).exact_match is None
+    assert (await rs.update_relation(c, rel.name, exact_match="https://example.org/x", ticket=_testing_ticket())).exact_match == "https://example.org/x"
+    assert (await rs.update_relation(c, rel.name, exact_match=None, ticket=_testing_ticket())).exact_match is None
     # 並びは変わらない
     other = await _add(c, label="受ける")
     assert [r.name for r in rc.human_relations()] == [rel.name, other.name]
-    await rs.update_relation(c, rel.name, label={"ja": "支持する 2"})
+    await rs.update_relation(c, rel.name, label={"ja": "支持する 2"}, ticket=_testing_ticket())
     await rs.refresh_human(c)
     assert [r.name for r in rc.human_relations()] == [rel.name, other.name]
     with pytest.raises(rs.RelationExists):  # 別の関係の名前にはできない
-        await rs.update_relation(c, rel.name, label={"ja": "受ける"})
+        await rs.update_relation(c, rel.name, label={"ja": "受ける"}, ticket=_testing_ticket())
 
 
 async def test_retired_は選べる集合から外れ_読める集合には残る():
@@ -225,14 +226,14 @@ async def test_retired_は選べる集合から外れ_読める集合には残�
     rel = await _add(c)
     pred = rel.predicates[0].name
     assert rel.name in rc.assignable_relation_kinds() and pred in rc.assignable_predicates()
-    out = await rs.retire_relation(c, rel.name, at=AT2)
+    out = await rs.retire_relation(c, rel.name, at=AT2, ticket=_testing_ticket())
     await rs.refresh_human(c)
     assert (out.retired, out.retired_at) == (True, AT2)
     assert rel.name not in rc.assignable_relation_kinds() and pred not in rc.assignable_predicates()
     assert rel.name in rc.relation_kinds() and rc.pred_to_rel()[pred] == rel.name  # 読み戻しに残る
     assert rel.name in rc.rel_sentence()["ja"] and pred in rc.align_relations()
     assert rc.is_retired(rel.name) and not rc.is_retired("sub")
-    again = await rs.retire_relation(c, rel.name, at="2027-01-01T00:00:00+00:00")
+    again = await rs.retire_relation(c, rel.name, at="2027-01-01T00:00:00+00:00", ticket=_testing_ticket())
     assert again.retired_at == AT2  # 何度呼んでも同じ
     # 新しくは付けられない（assign）
     led = pr.empty_ledger("lab")
@@ -247,7 +248,7 @@ async def test_retired_は選べる集合から外れ_読める集合には残�
 
 async def test_使われているかの_3_種と削除の可否(tmp_path: Path):
     c = _Client()
-    await rs.seed_builtin(c, at=AT)
+    await rs.seed_builtin(c, at=AT, ticket=_testing_ticket())
     root = tmp_path / "registry"
     (root / "vocab-shared" / "knowledge").mkdir(parents=True)
     rel = await _add(c)
@@ -259,7 +260,7 @@ async def test_使われているかの_3_種と削除の可否(tmp_path: Path):
     )
     assert (await rs.usage(c, rel.name, registry_root=root))["lines"] == 1
     with pytest.raises(rs.RelationInUse) as ei:
-        await rs.delete_relation(c, rel.name, registry_root=root)
+        await rs.delete_relation(c, rel.name, registry_root=root, ticket=_testing_ticket())
     assert ei.value.usage == {"lines": 1, "ledger": 0, "drafts": 0}
     c.store.update(f"DELETE WHERE {{ GRAPH <{cr.ALIGNMENT_GRAPH}> {{ ?s <{pred.iri}> ?o }} }}")
     # (b) 台帳
@@ -273,11 +274,11 @@ async def test_使われているかの_3_種と削除の可否(tmp_path: Path):
     (root / "vocab-shared" / "dismissed.json").write_text(json.dumps([{"subject": "s", "term": "t", "relation": pred.name}]))
     assert (await rs.usage(c, rel.name, registry_root=root))["drafts"] == 2
     with pytest.raises(rs.RelationInUse):
-        await rs.delete_relation(c, rel.name, registry_root=root)
+        await rs.delete_relation(c, rel.name, registry_root=root, ticket=_testing_ticket())
     for f in ("themes.json", "dismissed.json"):
         (root / "vocab-shared" / f).unlink()
     # 全部 0 → 消せる。目録の項目だけが消える
-    await rs.delete_relation(c, rel.name, registry_root=root)
+    await rs.delete_relation(c, rel.name, registry_root=root, ticket=_testing_ticket())
     assert await rs.read_human(c) == ([], [])
     assert await rs.read_catalog(c, builtin_only=True) == rc.catalog_to_json()
     assert not [q for q in c.store if rel.name in str(q.subject) or pred.name in str(q.subject)]
@@ -329,7 +330,7 @@ def _pair(a: str, b: str) -> dict:
 
 async def test_足した関係で_付ける_確定する_読み戻す(tmp_path: Path):
     c, root = _Client(), tmp_path / "registry"
-    await rs.seed_builtin(c, at=AT)
+    await rs.seed_builtin(c, at=AT, ticket=_testing_ticket())
     await _claims_world(c, root)
     rel = await _add(c, label="支える", to_property_only=True)
     pred = rel.predicates[0].name
@@ -351,7 +352,7 @@ async def test_足した関係で_付ける_確定する_読み戻す(tmp_path: 
     # C: 確定してストアに線が置ける
     from asterism import confirmed_store as cs
 
-    _new, rep = await cs.sync(c, root, led, copy, claim_graph="https://example.org/graph/lab-copy", now=AT2)
+    _new, rep = await cs.sync(c, root, led, copy, claim_graph="https://example.org/graph/lab-copy", now=AT2, ticket=_testing_ticket())
     assert rep.summary()["placed"] == 1 and rep.summary()["failed"] == []
     lines = await sv._alignment_lines(c)  # D: 読み戻しで関係の名前（述語）に戻る
     assert [ln[1] for ln in lines] == [pred]
@@ -360,7 +361,7 @@ async def test_足した関係で_付ける_確定する_読み戻す(tmp_path: 
     assert len(counts) == 2 and set(counts.values()) == {1}
     assert (await rs.usage(c, rel.name, registry_root=root))["lines"] == 1  # 使われている→消せない
     with pytest.raises(rs.RelationInUse):
-        await rs.delete_relation(c, rel.name, registry_root=root)
+        await rs.delete_relation(c, rel.name, registry_root=root, ticket=_testing_ticket())
 
 
 async def test_足した関係の端の検査は_cr_assert_alignment_でも効く():
@@ -371,11 +372,11 @@ async def test_足した関係の端の検査は_cr_assert_alignment_でも効�
     g = f"INSERT DATA {{ GRAPH <{sv.SHARED_VOCAB_GRAPH}> {{ <{a}> a <http://www.w3.org/2000/01/rdf-schema#Class> . <{b}> a <http://www.w3.org/2000/01/rdf-schema#Class> . <{k}> a <http://www.w3.org/1999/02/22-rdf-syntax-ns#Property> }} }}"
     c.store.update(g)
     with pytest.raises(ValueError, match="kind mismatch"):
-        await cr.assert_alignment(c, a, b, pred, at=AT)  # 相手が種類
-    out = await cr.assert_alignment(c, a, k, pred, at=AT)
+        await cr.assert_alignment(c, a, b, pred, at=AT, ticket=_testing_ticket())  # 相手が種類
+    out = await cr.assert_alignment(c, a, k, pred, at=AT, ticket=_testing_ticket())
     assert out["relation"] == pred
     with pytest.raises(ValueError, match="relation must be one of"):
-        await cr.assert_alignment(c, a, k, "u00000000", at=AT)
+        await cr.assert_alignment(c, a, k, "u00000000", at=AT, ticket=_testing_ticket())
 
 
 async def test_向きの無い関係は逆向きを同じとして扱う():
@@ -430,14 +431,14 @@ async def test_やめた関係は新しく置けないが_既にある線は読�
     )
     rel = await _add(c)
     pred = rel.predicates[0].name
-    await cr.assert_alignment(c, a, b, pred, at=AT)
-    await rs.retire_relation(c, rel.name, at=AT2)
+    await cr.assert_alignment(c, a, b, pred, at=AT, ticket=_testing_ticket())
+    await rs.retire_relation(c, rel.name, at=AT2, ticket=_testing_ticket())
     await rs.refresh_human(c)
     with pytest.raises(ValueError, match="retired relation"):
-        await cr.assert_alignment(c, b, a, pred, at=AT)  # 新しい線は置けない
+        await cr.assert_alignment(c, b, a, pred, at=AT, ticket=_testing_ticket())  # 新しい線は置けない
     assert [ln[1] for ln in await sv._alignment_lines(c)] == [pred]  # 読み戻せる
-    assert await cr.add_evidence(c, a, b, pred, ["https://x.test/s1"]) == 1  # 根拠の付け直し
-    await cr.remove_alignment(c, a, b, pred)  # 取り消し
+    assert await cr.add_evidence(c, a, b, pred, ["https://x.test/s1"], ticket=_testing_ticket()) == 1  # 根拠の付け直し
+    await cr.remove_alignment(c, a, b, pred, ticket=_testing_ticket())  # 取り消し
     assert await sv._alignment_lines(c) == []
     assert pred not in rc.assignable_predicates()
 
@@ -456,13 +457,13 @@ async def test_やめた関係は話の下書きの確定と差分の検査で�
         [_r("m", rel.name, "p")],
     )
     rc.set_human([rel], [pred])
-    out = await themes.commit_theme(_ThemeClient(), tmp_path / "a", body, at=AT)
+    out = await themes.commit_theme(_ThemeClient(), tmp_path / "a", body, at=AT, ticket=_testing_ticket())
     assert out["lines"] == 1  # やめていなければ確定できる
     import dataclasses
 
     rc.set_human([dataclasses.replace(rel, retired=True)], [pred])
     with pytest.raises(themes.ThemeError):
-        await themes.commit_theme(_ThemeClient(), tmp_path / "b", body, at=AT)
+        await themes.commit_theme(_ThemeClient(), tmp_path / "b", body, at=AT, ticket=_testing_ticket())
     got = graph_diff._Applier.check_relation(
         None, {"key": "m", "kind": "class"}, rel.name, {"key": "p", "kind": "property"}, None
     )
@@ -478,7 +479,7 @@ def _wipe(c, where: str) -> None:
 
 async def test_述語の記述が消えた項目は捨てて警告_ほかは生きる_削除できる(caplog):
     c = _Client()
-    await rs.seed_builtin(c, at=AT)
+    await rs.seed_builtin(c, at=AT, ticket=_testing_ticket())
     ok = await _add(c, label="受ける")
     bad = await _add(c, label="支える")
     _wipe(c, f"<{rs.predicate_iri('u' + bad.name[2:])}> ?p ?o")
@@ -487,7 +488,7 @@ async def test_述語の記述が消えた項目は捨てて警告_ほかは生�
     assert [r.name for r in rc.human_relations()] == [ok.name] and "u_" in caplog.text
     assert [r["name"] for r in rc.overlay_catalog_to_json()["relations"]][-1] == ok.name
     assert (await rs.usage(c, bad.name)) == {"lines": 0, "ledger": 0, "drafts": 0}  # 壊れていても数えられる
-    await rs.delete_relation(c, bad.name)  # 壊れた項目でも消せる
+    await rs.delete_relation(c, bad.name, ticket=_testing_ticket())  # 壊れた項目でも消せる
     assert not [q for q in c.store if bad.name in str(q.subject)]
     assert [r.name for r in (await rs.read_human(c))[0]] == [ok.name]
 
@@ -512,7 +513,7 @@ async def test_壊れた項目を_API_相当の_usage_と_delete_が通る(tmp_p
     await rs.refresh_human(c)
     assert rc.human_relations() == ()
     assert await rs.usage(c, rel.name, registry_root=tmp_path) == {"lines": 0, "ledger": 0, "drafts": 0}
-    await rs.delete_relation(c, rel.name, registry_root=tmp_path)
+    await rs.delete_relation(c, rel.name, registry_root=tmp_path, ticket=_testing_ticket())
     assert not [q for q in c.store if rel.name in str(q.subject)]
 
 
@@ -525,21 +526,21 @@ async def test_壊れた項目を_API_相当の_usage_と_delete_が通る(tmp_p
 )
 async def test_表示名の規則の表(label):
     with pytest.raises((rs.RelationInputError, rs.RelationExists)):
-        await rs.add_relation(_Client(), _spec(label), at=AT)
+        await rs.add_relation(_Client(), _spec(label), at=AT, ticket=_testing_ticket())
 
 
 @pytest.mark.parametrize("key", ["https://x.test", "SELECT y", "none", "12", "[a](b)", "a\u0007b"])
 async def test_unstated_key_の規則(key):
     with pytest.raises(rs.RelationInputError):
-        await rs.add_relation(_Client(), _spec(unstated_key=key), at=AT)
+        await rs.add_relation(_Client(), _spec(unstated_key=key), at=AT, ticket=_testing_ticket())
 
 
 async def test_説明は自然文なので_SQL_語や_none_は通る_URL_は断る():
     c = _Client()
-    rel = await rs.add_relation(c, _spec(definition={"ja": "A が none でない B を select する"}), at=AT)
+    rel = await rs.add_relation(c, _spec(definition={"ja": "A が none でない B を select する"}), at=AT, ticket=_testing_ticket())
     assert "select" in rel.definition["ja"]
     with pytest.raises(rs.RelationInputError):
-        await rs.add_relation(c, _spec("別", definition={"ja": "[a](b)"}), at=AT)
+        await rs.add_relation(c, _spec("別", definition={"ja": "[a](b)"}), at=AT, ticket=_testing_ticket())
 
 
 async def test_足せる数は上限まで(monkeypatch):
@@ -548,7 +549,7 @@ async def test_足せる数は上限まで(monkeypatch):
     await _add(c, label="あいう")
     await _add(c, label="かきく")
     with pytest.raises(rs.RelationLimit):
-        await rs.add_relation(c, _spec("さしす"), at=AT)
+        await rs.add_relation(c, _spec("さしす"), at=AT, ticket=_testing_ticket())
     assert issubclass(rs.RelationLimit, rs.RelationExists)  # 口では 409
 
 
@@ -568,7 +569,7 @@ async def test_同時に同じ名前を足しても_1_件だけ():
 
     y = _Yielding()
     out = await asyncio.gather(
-        rs.add_relation(y, _spec("同時"), at=AT), rs.add_relation(y, _spec("同時"), at=AT), return_exceptions=True
+        rs.add_relation(y, _spec("同時"), at=AT, ticket=_testing_ticket()), rs.add_relation(y, _spec("同時"), at=AT, ticket=_testing_ticket()), return_exceptions=True
     )
     assert sum(isinstance(o, rs.RelationExists) for o in out) == 1
     assert len((await rs.read_human(c))[0]) == 1
@@ -587,7 +588,7 @@ async def test_ALIGN_RELATIONS_は差分で足し消しする_実体は同じ():
 
 async def test_英語だけで足す_直す_表示名は_ja_か_en_のどちらかで足りる():
     c = _Client()
-    await rs.seed_builtin(c, at=AT)
+    await rs.seed_builtin(c, at=AT, ticket=_testing_ticket())
     rel = await _add(c, label={"en": "Condition"}, definition={"en": "B is a condition of A"})
     assert rel.label == {"en": "Condition"}
     # 読み戻しでは ja が埋まり、文は両言語がそろう（落ちない）
@@ -595,56 +596,56 @@ async def test_英語だけで足す_直す_表示名は_ja_か_en_のどちら�
     assert back.label["en"] == "Condition" and back.label["ja"] and back.sentence["en"] == "{s} → {o} (Condition)"
     assert rc.own_relations()[pred.name]["label_ja"] and rc.own_relations()[pred.name]["label_en"] == "Condition"
     # 英語だけの直し（画面の言語の欄だけ）
-    new = await rs.update_relation(c, rel.name, label={"en": "Condition 2"}, definition={"en": "B conditions A"})
+    new = await rs.update_relation(c, rel.name, label={"en": "Condition 2"}, definition={"en": "B conditions A"}, ticket=_testing_ticket())
     assert new.label == {"en": "Condition 2"} and new.definition == {"en": "B conditions A"}
     await rs.refresh_human(c)
     assert [r.label["en"] for r in rc.human_relations()] == ["Condition 2"]
     # 同じ名前の検査は英語の表示名でも効く
     with pytest.raises(rs.RelationExists):
-        await rs.add_relation(c, _spec(label={"en": "condition 2"}), at=AT)
+        await rs.add_relation(c, _spec(label={"en": "condition 2"}), at=AT, ticket=_testing_ticket())
     # 表示名が空なら断る
     with pytest.raises(rs.RelationInputError, match="label"):
-        await rs.add_relation(c, _spec(label={}), at=AT)
+        await rs.add_relation(c, _spec(label={}), at=AT, ticket=_testing_ticket())
     with pytest.raises(rs.RelationInputError, match="label"):
-        await rs.update_relation(c, rel.name, label={"ja": " "})
+        await rs.update_relation(c, rel.name, label={"ja": " "}, ticket=_testing_ticket())
 
 
 async def test_画面が送る形が_検査を通る_足す_直す_英語だけ_元の言語を残す():
     """ui（relationFormModel の buildAdd／buildPatch）が送る形をそのまま通す往復。"""
     c = _Client()
-    await rs.seed_builtin(c, at=AT)
+    await rs.seed_builtin(c, at=AT, ticket=_testing_ticket())
     rel = await rs.add_relation(
-        c, {"label": {"en": "Condition"}, "definition": {"en": "B is a condition of A"}, "symmetric": False, "to_property_only": True, "unstated_key": "条件"}, at=AT
+        c, {"label": {"en": "Condition"}, "definition": {"en": "B is a condition of A"}, "symmetric": False, "to_property_only": True, "unstated_key": "条件"}, at=AT, ticket=_testing_ticket()
     )
     # ja の画面で直す: ja は入力値・en は元の値をそのまま
-    new = await rs.update_relation(c, rel.name, label={"en": "Condition", "ja": "条件"}, definition={"en": "B is a condition of A", "ja": "B は A の条件"}, exact_match=None)
+    new = await rs.update_relation(c, rel.name, label={"en": "Condition", "ja": "条件"}, definition={"en": "B is a condition of A", "ja": "B は A の条件"}, exact_match=None, ticket=_testing_ticket())
     assert new.label == {"en": "Condition", "ja": "条件"} and new.definition["ja"] == "B は A の条件"
     # 画面の言語の欄だけを送る形（ui の buildPatch）も通り、渡さない言語は元のまま残る
-    again = await rs.update_relation(c, rel.name, label={"ja": "条件 2"}, definition={"ja": "B は A の条件", "en": "B is a condition of A"}, exact_match=None)
+    again = await rs.update_relation(c, rel.name, label={"ja": "条件 2"}, definition={"ja": "B は A の条件", "en": "B is a condition of A"}, exact_match=None, ticket=_testing_ticket())
     assert again.label == {"en": "Condition", "ja": "条件 2"}
 
 
 async def test_直しは渡した言語の欄だけ置き換える_渡さない言語は生の値のまま():
     c = _Client()
-    await rs.seed_builtin(c, at=AT)
+    await rs.seed_builtin(c, at=AT, ticket=_testing_ticket())
     # en だけで足す → en だけを直す: 読み出しで埋まる ja の写しが本物の ja として保存されない
     rel = await _add(c, label={"en": "Condition"}, definition={"en": "B conditions A"})
-    await rs.update_relation(c, rel.name, label={"en": "Condition 2"})
+    await rs.update_relation(c, rel.name, label={"en": "Condition 2"}, ticket=_testing_ticket())
     (raw,) = (await rs._read_human_raw(c))[0]
     assert raw.label == {"en": "Condition 2"}  # ja は無いまま
     assert raw.sentence["en"] == "{s} → {o} (Condition 2)"
     # ja と en の両方がある関係で en を直すと ja は変わらない（文の既定も ja は元の表示名のまま）
     both = await _add(c, label={"ja": "支える", "en": "supports"})
-    await rs.update_relation(c, both.name, label={"en": "holds up"})
+    await rs.update_relation(c, both.name, label={"en": "holds up"}, ticket=_testing_ticket())
     (_, raw2) = (await rs._read_human_raw(c))[0]
     assert raw2.label == {"ja": "支える", "en": "holds up"}
     assert raw2.sentence == {"ja": "{s} → {o}（支える）", "en": "{s} → {o} (holds up)"}
     # 書かれた文は渡さない言語のまま残る
-    await rs.update_relation(c, both.name, sentence={"en": "{s} holds up {o}"})
-    await rs.update_relation(c, both.name, label={"ja": "支持する"})
+    await rs.update_relation(c, both.name, sentence={"en": "{s} holds up {o}"}, ticket=_testing_ticket())
+    await rs.update_relation(c, both.name, label={"ja": "支持する"}, ticket=_testing_ticket())
     (_, raw3) = (await rs._read_human_raw(c))[0]
     assert raw3.sentence["en"] == "{s} holds up {o}" and raw3.sentence["ja"] == "{s} → {o}（支持する）"
     # 衝突の判定は直した後の値で行う（渡していない言語の既存の値は衝突させない）
     with pytest.raises(rs.RelationExists):
-        await rs.update_relation(c, both.name, label={"en": "Condition 2"})
-    await rs.update_relation(c, both.name, label={"en": "holds up"})  # 自分自身とは衝突しない
+        await rs.update_relation(c, both.name, label={"en": "Condition 2"}, ticket=_testing_ticket())
+    await rs.update_relation(c, both.name, label={"en": "holds up"}, ticket=_testing_ticket())  # 自分自身とは衝突しない

@@ -26,12 +26,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from asterism import crosswalk_runtime, shared_vocab, suggested_lines
+from asterism import crosswalk_runtime, records, shared_vocab, suggested_lines
 from asterism.class_schema import class_labels
 from asterism.sky_view import _published_datasets
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
+
+from asterism_api import record_tickets
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
     from asterism.oxigraph_client import OxigraphClient
@@ -83,6 +85,14 @@ def register_sky_suggestions(
 ) -> None:
     """Register the ``/api/sky/suggestions*`` routes on ``app`` (called once from ``build_app``)."""
     lock = asyncio.Lock()
+
+    def _ticket(request: Request) -> Any:
+        """人の操作の記録の札（結べそうな線の確定）。"""
+        return record_tickets.person(
+            request,
+            records.ENTRY_SUGGESTED_LINES,
+            single_user=bool(getattr(cfg, "single_user", True)),
+        )
 
     def _client() -> OxigraphClient:
         return app.state.client
@@ -148,13 +158,13 @@ def register_sky_suggestions(
         return JSONResponse({"suggestions": out})
 
     @app.post("/api/sky/suggestions/apply", dependencies=list(write_auth))
-    async def apply_suggestions(body: ApplyBody) -> JSONResponse:
+    async def apply_suggestions(body: ApplyBody, request: Request) -> JSONResponse:
         """人の「まとめて確定」「1 件ずつ」。いまの候補にあるものだけを線にする。返し
         ``{applied, dropped[{index, reason}], batch}``（``reason`` = ``not_found``
         〔候補に無い・種類や項目がもう無い〕・
         ``cycle`` / ``mixed`` / ``invalid``〔閉じた規則で断られた〕）。"""
         batch = (body.batch or "").strip() or f"suggest-{datetime.now(UTC):%Y%m%dT%H%M%S}"
-        async with lock:
+        async with lock, _ticket(request) as ticket:
             rows, terms = await _pending()
             by_key = {(r["subject"], r["term"], r["relation"]): r for r in rows}
             term_label = {t.iri: t.label for t in terms}
@@ -178,6 +188,7 @@ def register_sky_suggestions(
                         drafted_by="machine",
                         batch=batch,
                         reason=reason,
+                        ticket=ticket,
                     )
                     applied.append(
                         {"subject": it.subject, "term": it.term, "relation": it.relation}

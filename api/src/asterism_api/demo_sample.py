@@ -47,7 +47,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from asterism import dataset_summary, substrate
+from asterism import dataset_summary, record_store, records, substrate
+from asterism.record_ticket import RecordTicket
 
 from . import exchange, registry
 
@@ -1123,6 +1124,7 @@ async def _swap_data(
     *,
     last_update: Mapping[str, Any] | None = None,
     backups: Sequence[Mapping[str, Any]] | None = None,
+    ticket: RecordTicket,
 ) -> tuple[dict[str, Any], str]:
     """データが変わる版の群を入れ替える。``(新しい meta, 新しい live の graph)``。
 
@@ -1238,7 +1240,7 @@ async def _swap_data(
         raise RuntimeError("cannot write the sample's meta.json")
 
     # 5. 公開の切り替え（旧は pendingDrop に積まれる）
-    await substrate.promote_to_canonical(client, key, new_live)
+    await substrate.promote_to_canonical(client, key, new_live, ticket=ticket)
     return new_meta, new_live
 
 
@@ -1298,7 +1300,13 @@ async def _run_derivations(
 
 
 async def _recover(
-    cfg: Any, client: Any, bundled: Bundled, meta: dict[str, Any], key: str
+    cfg: Any,
+    client: Any,
+    bundled: Bundled,
+    meta: dict[str, Any],
+    key: str,
+    *,
+    ticket: RecordTicket,
 ) -> dict[str, Any]:
     """前の起動でデータの入れ替えの途中で落ちていたら、収束させる（判定より前）。
 
@@ -1324,7 +1332,7 @@ async def _recover(
         if await client.graph_triple_count(live) <= 0:
             logger.warning("refresh_bundled_sample: %s holds no triples — not promoting it", live)
             return meta
-        await substrate.promote_to_canonical(client, key, live)
+        await substrate.promote_to_canonical(client, key, live, ticket=ticket)
     if not pending:
         return meta
     remaining = await _run_derivations(cfg, client, bundled.dataset_id, live, pending)
@@ -1492,6 +1500,26 @@ async def _refresh(
     override: frozenset[str] = frozenset(),
     action: str | None = JOB_STARTUP,
 ) -> dict[str, Any] | None:
+    """見本の入れ替え（記録の札を開いて :func:`_refresh_with_ticket` を呼ぶ）。
+
+    同梱の見本の入れ替えは機械の処理（人の確認ではない）。``rec:origin`` は ``built-in``。"""
+    async with record_store.machine_ticket(
+        client, records.ENTRY_SEED, origin=records.ORIGIN_BUILT_IN
+    ) as ticket:
+        return await _refresh_with_ticket(
+            cfg, client, snapshot_path, override=override, action=action, ticket=ticket
+        )
+
+
+async def _refresh_with_ticket(
+    cfg: Any,
+    client: Any,
+    snapshot_path: Path | None,
+    *,
+    override: frozenset[str] = frozenset(),
+    action: str | None = JOB_STARTUP,
+    ticket: RecordTicket,
+) -> dict[str, Any] | None:
     """1 回の突き合わせと入れ替え。何もしなかった（対象でない・すでに最新）ときは ``None``、
     したときは ``{"units": 入れ替えた単位, "held": 保留}``。
 
@@ -1543,7 +1571,7 @@ async def _refresh(
 
     key = _graph_key(meta, bundled.dataset_id)
     # 前の起動の入れ替えが途中で落ちていたら、判定より前に収束させる。
-    meta = await _recover(cfg, client, bundled, meta, key)
+    meta = await _recover(cfg, client, bundled, meta, key, ticket=ticket)
 
     data_env: DataEnv | None = None
     if bundled.canonical_sha256 != (meta.get("imported") or {}).get("canonical_sha256"):
@@ -1592,7 +1620,15 @@ async def _refresh(
     live_graph: str | None = None
     if plan.swap_data:
         meta, live_graph = await _swap_data(
-            cfg, client, bundled, plan, meta, key, last_update=last_update, backups=backups
+            cfg,
+            client,
+            bundled,
+            plan,
+            meta,
+            key,
+            last_update=last_update,
+            backups=backups,
+            ticket=ticket,
         )
     elif plan.replace:
         registry.replace_artifact_bytes(root, bundled.dataset_id, plan.replace)

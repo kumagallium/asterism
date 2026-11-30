@@ -53,10 +53,11 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
+from asterism import record_store, records, substrate
 from asterism import subjects as subjects_mod
-from asterism import substrate
 from asterism.dataset_summary import DEMO_DATASET_ID
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+from asterism.record_ticket import RecordTicket
 from asterism.store_role import verify_stores
 from fastapi import APIRouter, Request
 from starlette.exceptions import HTTPException
@@ -827,6 +828,15 @@ async def _seed_demo_subjects(cfg: Settings, client: Any, graph_iri: str) -> Non
 
 
 async def seed_demo_dataset(home: Path, cfg: Settings, client: Any) -> None:
+    """種まき（記録の札を開いて :func:`_seed_demo_dataset` を呼ぶ）。同梱の見本は機械の処理で、
+    ``rec:origin`` は ``built-in``。"""
+    async with record_store.machine_ticket(
+        client, records.ENTRY_SEED, origin=records.ORIGIN_BUILT_IN
+    ) as ticket:
+        await _seed_demo_dataset(home, cfg, client, ticket)
+
+
+async def _seed_demo_dataset(home: Path, cfg: Settings, client: Any, ticket: RecordTicket) -> None:
     """初回起動で見本データセット「世界の国」を自動で載せる（契約メモ §2）。
 
     ``asterism-local`` の起動後（oxigraph ready・app 構築後）、ブラウザを開く前に
@@ -889,7 +899,7 @@ async def seed_demo_dataset(home: Path, cfg: Settings, client: Any) -> None:
         )
         return
 
-    await _publish_seeded_sample(home, cfg, client, dataset_id, staged_iri, payload)
+    await _publish_seeded_sample(home, cfg, client, dataset_id, staged_iri, payload, ticket)
 
 
 # 取り込みが見本に振る版の番号。新しいフォルダでは registry.reserve_data_seq が 1 を
@@ -986,7 +996,13 @@ async def _interrupted_seed(cfg: Settings, client: Any, payload: bytes) -> tuple
 
 
 async def _publish_seeded_sample(
-    home: Path, cfg: Settings, client: Any, dataset_id: str, staged_iri: str, payload: bytes
+    home: Path,
+    cfg: Settings,
+    client: Any,
+    dataset_id: str,
+    staged_iri: str,
+    payload: bytes,
+    ticket: RecordTicket,
 ) -> None:
     """種まきの後半: 取り込んだ見本を公開し、投影 2 つ・スターター主語・印を書く。
 
@@ -1013,7 +1029,7 @@ async def _publish_seeded_sample(
         data = registry.load_dataset(cfg.registry_root, dataset_id) or {}
         dataset_key = substrate.canonical_graph_iri(dataset_id)
         alignment = await substrate.alignment_report(client, staged_iri)
-        await substrate.promote_to_canonical(client, dataset_key, staged_iri)
+        await substrate.promote_to_canonical(client, dataset_key, staged_iri, ticket=ticket)
         triples_promoted = int(data.get("meta", {}).get("triple_count") or 0)
         registry.mark_promoted(
             cfg.registry_root,
@@ -1210,6 +1226,11 @@ async def run_startup_sample(home: Path, settings: Settings, client: Any) -> Non
     ``build_local_app`` の中で registry を読んで 1 回だけ登録されるので、種まき・
     入れ替えの後の registry を読ませるため。
     """
+    # 記録: 最初の写し（前から在る物に pre-model）。**どの札よりも先**に行う
+    try:
+        await record_store.first_copy(client)
+    except Exception:
+        logger.warning("record first copy failed (continuing)", exc_info=True)
     try:
         await seed_demo_dataset(home, settings, client)
     except Exception:

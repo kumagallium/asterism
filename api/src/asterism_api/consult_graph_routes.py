@@ -48,6 +48,7 @@ from asterism import (
     graph_diff,
     paper_sections,
     question_suggest,
+    records,
     relation_catalog,
     shared_vocab,
     sky_view,
@@ -66,7 +67,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
-from asterism_api import chat_turns, registry
+from asterism_api import chat_turns, record_tickets, registry
 from asterism_api.converse_routes import _llm_coords, _llm_max_tokens, _record_usage
 from asterism_api.upper_routes import (
     dump_upper,
@@ -749,7 +750,7 @@ def register_consult_graph(
         return proposal_id if own == proposal_id else f"{proposal_id}:{own}"
 
     @app.post("/api/consult/graph/apply", dependencies=list(write_auth))
-    async def consult_graph_apply(body: ApplyBody) -> JSONResponse:
+    async def consult_graph_apply(body: ApplyBody, request: Request) -> JSONResponse:
         """人の「そう」— 差分を当てる。検査に通らない操作は**落として**理由を返す（残りは当てる）。
         返し ``{applied, dropped[{index, op, reason, ref}], unlinked[], draft?, duplicate?}``
         （home は ``lines[{action, source, target, relation}]`` も — 書いた・外した線の端の IRI）。
@@ -763,7 +764,12 @@ def register_consult_graph(
         if body.screen == "theme":
             return await _apply_theme(body)
         if body.screen == "home":
-            return await _apply_home(body)
+            async with record_tickets.person(
+                request,
+                records.ENTRY_CONSULT,
+                single_user=bool(getattr(cfg, "single_user", True)),
+            ) as ticket:
+                return await _apply_home(body, ticket)
         return await _apply_dataset(body)
 
     def _all_duplicate(dropped: list[dict]) -> bool:
@@ -811,7 +817,7 @@ def register_consult_graph(
                 raise HTTPException(exc.status, str(exc)) from exc
         return JSONResponse({**report, "draft": saved})
 
-    async def _apply_home(body: ApplyBody) -> JSONResponse:
+    async def _apply_home(body: ApplyBody, ticket: Any) -> JSONResponse:
         if any(o.get("op") == "add_concept" for o in body.ops):
             raise HTTPException(422, "知りたいことで作ってください（ホームでは概念を足せません）")
         terms = await _terms()
@@ -873,11 +879,14 @@ def register_consult_graph(
                         drafted_by=body.drafted_by,
                         batch=batch,
                         reason=plan["reason"] or None,
+                        ticket=ticket,
                     )
                     have.add((plan["source"], plan["relation"], plan["target"]))
                 else:
                     assert here is not None
-                    await crosswalk_runtime.remove_alignment(client, here[0], here[2], here[1])
+                    await crosswalk_runtime.remove_alignment(
+                        client, here[0], here[2], here[1], ticket=ticket
+                    )
                     have.discard(here)
                 applied += 1
                 written.append(

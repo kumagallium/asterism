@@ -28,14 +28,14 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from asterism import grounding, shared_vocab, substrate
+from asterism import grounding, records, shared_vocab, substrate
 from asterism.query_tools import read_registry_raw_tools, upsert_registry_query_tools_by_name
 from asterism.shared_vocab import CQSpec, SharedTerm
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from asterism_api import registry
+from asterism_api import record_tickets, registry
 from asterism_api.questions_routes import load_questions
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
@@ -137,6 +137,12 @@ def register_vocab(
     def _now() -> str:
         return datetime.now(UTC).isoformat()
 
+    def _ticket(request: Request) -> Any:
+        """人の操作の記録の札（用語）。"""
+        return record_tickets.person(
+            request, records.ENTRY_VOCAB, single_user=bool(getattr(cfg, "single_user", True))
+        )
+
     @app.get("/api/vocab/shared")
     async def vocab_shared_list() -> JSONResponse:
         try:
@@ -147,25 +153,31 @@ def register_vocab(
         return JSONResponse({"terms": terms})
 
     @app.post("/api/vocab/shared", dependencies=list(write_auth))
-    async def vocab_shared_mint(body: SharedTermBody) -> JSONResponse:
+    async def vocab_shared_mint(body: SharedTermBody, request: Request) -> JSONResponse:
         """語と最初の問いを**1 操作で**作る。問いが空なら 422（語だけ作って「何も答えない
         語」にしない）、同じ slug は 409、slug / kind の形が不正なら 422。"""
         try:
-            term = await shared_vocab.mint_term(
-                _client(),
-                cfg.registry_root,
-                slug=body.slug,
-                kind=body.kind,
-                label=body.label_ja,
-                label_en=body.label_en,
-                comment=body.comment,
-                aliases=body.aliases,
-                declined_standard=body.declined_standard.iri if body.declined_standard else None,
-                declined_reason=body.declined_standard.reason if body.declined_standard else None,
-                cqs=[CQSpec(title=c.title, op=c.op) for c in body.cqs],
-                at=_now(),
-                role=body.role,
-            )
+            async with _ticket(request) as ticket:
+                term = await shared_vocab.mint_term(
+                    _client(),
+                    cfg.registry_root,
+                    slug=body.slug,
+                    kind=body.kind,
+                    label=body.label_ja,
+                    label_en=body.label_en,
+                    comment=body.comment,
+                    aliases=body.aliases,
+                    declined_standard=(
+                        body.declined_standard.iri if body.declined_standard else None
+                    ),
+                    declined_reason=(
+                        body.declined_standard.reason if body.declined_standard else None
+                    ),
+                    cqs=[CQSpec(title=c.title, op=c.op) for c in body.cqs],
+                    at=_now(),
+                    role=body.role,
+                    ticket=ticket,
+                )
         except shared_vocab.TermExists as exc:
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:  # TermError も含む（問い無し・op 不一致・slug/kind 不正）
@@ -176,13 +188,14 @@ def register_vocab(
         return JSONResponse({"term": term}, status_code=201)
 
     @app.put("/api/vocab/terms/{slug}/role", dependencies=list(write_auth))
-    async def vocab_term_role(slug: str, body: RoleBody) -> JSONResponse:
+    async def vocab_term_role(slug: str, body: RoleBody, request: Request) -> JSONResponse:
         """語の役割の札を置き換える（``role: null`` で外す）。無い語は 404・項目の語や
         ROLES に無い値は 422。札を変えても既にある線は調べ直さない。更新後の語を返す。"""
         try:
-            term = await shared_vocab.set_term_role(
-                _client(), slug, body.role, at=_now(), by="human"
-            )
+            async with _ticket(request) as ticket:
+                term = await shared_vocab.set_term_role(
+                    _client(), slug, body.role, at=_now(), by="human", ticket=ticket
+                )
         except shared_vocab.TermNotFound as exc:
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
@@ -193,10 +206,11 @@ def register_vocab(
         return JSONResponse({"term": term})
 
     @app.delete("/api/vocab/shared/{slug}", dependencies=list(write_auth))
-    async def vocab_shared_remove(slug: str) -> Response:
+    async def vocab_shared_remove(slug: str, request: Request) -> Response:
         """語を外す。線（alignment）が 1 本でも残っていれば 409（先に線を外す）。"""
         try:
-            await shared_vocab.remove_term(_client(), cfg.registry_root, slug)
+            async with _ticket(request) as ticket:
+                await shared_vocab.remove_term(_client(), cfg.registry_root, slug, ticket=ticket)
         except shared_vocab.TermNotFound as exc:
             raise HTTPException(404, str(exc)) from exc
         except shared_vocab.TermHasLines as exc:

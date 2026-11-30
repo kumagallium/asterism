@@ -10,6 +10,7 @@ import pytest
 from asterism import operation_catalog as oc
 from asterism import operation_store as ost
 from asterism import relation_catalog, relation_store, substrate
+from asterism.records_testing import testing_ticket as _testing_ticket
 
 AT = "2026-11-30T00:00:00+00:00"
 
@@ -138,14 +139,14 @@ async def test_a_changed_catalog_replaces_the_builtin_rows(monkeypatch) -> None:
 
 async def test_the_two_catalogs_do_not_mix() -> None:
     client = _Store()
-    await relation_store.seed_builtin(client, at=AT)
+    await relation_store.seed_builtin(client, at=AT, ticket=_testing_ticket())
     before = await relation_store.read_catalog(client)
     await ost.seed_builtin(client, at=AT)
     assert await relation_store.read_catalog(client) == before == relation_catalog.catalog_to_json()
     assert await ost.read_catalog(client) == oc.catalog_to_json()
     assert substrate.OPERATION_CATALOG_GRAPH != substrate.RELATION_CATALOG_GRAPH
     # 関係の種まきをやり直しても、操作の目録は残る
-    await relation_store.seed_builtin(client, at=AT)
+    await relation_store.seed_builtin(client, at=AT, ticket=_testing_ticket())
     assert await ost.read_catalog(client) == oc.catalog_to_json()
 
 

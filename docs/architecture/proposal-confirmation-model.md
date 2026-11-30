@@ -1,6 +1,6 @@
 # ADR: 提案と確かめの型 — 記録の形と、2 つのストアの持ち方
 
-状態: **採択（最初の段）** — 記録の形（語彙・ID・畳み方）と、内側・外側の 2 つのストア（クライアントの型・つないだ先の印・3 つの配布の形で 2 つ目の Oxigraph が起きる）までを入れる。**記録の書き込み・移行・外側へ写す役・外側の口の付け替えは後の段**（§9）。
+状態: **採択（最初の段＋記録を書く土台）** — 記録の形（語彙・ID・畳み方）と、内側・外側の 2 つのストア（クライアントの型・つないだ先の印・3 つの配布の形で 2 つ目の Oxigraph が起きる）、**記録の札・置かれているかの写し・起動時の順・引く口（§11）**までを入れる。**人の確かめを各入口で書く段・移行・外側へ写す役・外側の口の付け替えは後の段**（§9）。
 
 関連: [`store-mcp-split.md`](store-mcp-split.md)（ストアの置き場と生の SPARQL の露出。§7 に対応を書く）／[`relation-catalog.md`](relation-catalog.md)（向きの無い関係の判定の出どころ）。
 
@@ -164,7 +164,7 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | 事実 `rec:Fact` | `rec:factKind`（`line`・`term`・`design`・`question`・`ledger-pair`・`catalog-item`。決めておく名前: `row`・`no-relation`・`operation`）・`rec:factKey`・鍵の部品（線＝`rec:source`・`rec:relation`・`rec:target`／用語＝`rec:term`／設計＝`rec:dataset`・`rec:version`／問い＝`rec:question`／台帳の組＝`rec:source`（取り込み元）・`rec:pairKey`・`rec:relation`／目録の項目＝`rec:catalogItem`）。台帳の組には橋の印 `rec:bridge true` |
 | 誰が `rec:Agent` | `rec:agentKind`（`person`／`ai`／`machine`／`home`／`unknown`）・`rec:agentName`・`rec:selfReported` |
 
-`rec:entry` の値: `table`（表）・`knowledge`（知識の束）・`chat`（話）・`paper`（論文）・`manual-line`（つながりを人が作る）・`consult`（設計の相談の図）・`suggested-lines`（結べそうな線）・`publish-apply`（公開のときの当てはめ）・`watch`（置き場の見張り）・`outside`（外の送り手）・`migration`（移行）・`unknown`。
+`rec:entry` の値: `table`（表）・`knowledge`（知識の束）・`chat`（話）・`paper`（論文）・`manual-line`（つながりを人が作る）・`consult`（設計の相談の図）・`suggested-lines`（結べそうな線）・`publish-apply`（公開のときの当てはめ）・`watch`（置き場の見張り）・`outside`（外の送り手）・`migration`（移行）・`unknown`。足した値: `vocab`（用語を人が作る・消す・役割の札）・`relation-catalog`（関係の目録）・機械の処理の入口 `startup`・`seed`・`script`・`hub-rebuild`。
 
 `rec:says` の値: `term`・`relation`・`same-as`・`no-relation`・`evidence-added`・`design`・`ingest-round`・`question`・`catalog-item`・`operation`・`ruling`。
 
@@ -357,7 +357,8 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | 段 | 中身 | 状態 |
 |---|---|---|
 | 記録の形と 2 つのストアの持ち方（この ADR） | 型・語彙・ID・畳み方・クライアントの型・つないだ先の印・3 つの配布の形で 2 つ目の Oxigraph が起きる | 入れた |
-| 記録を書く | 各入口が、その場で提案と確かめを書く（置き換えで書く） | 後 |
+| 記録を書く土台（§11） | 記録の札・置かれているかの写し・最初の写し・起動時の順・引く口。確かめの軸は空のまま | 入れた |
+| 人の確かめを書く | 各入口が、その場で提案と確かめを書く（置き換えで書く）・片づけ | 後 |
 | 移行 | 今ある確認済みに「型の前からある」の確かめを付ける | 後 |
 | 外側を作る・写す役 | 外側のストアを内側から写して作る・公開と取り下げで写す・外す向きは外側が先 | 後 |
 | 外側の口の付け替え | 外側の部品が外側だけを読む・読むだけの戸口・`oxigraph_client` の import の禁止 | 後。**ここまで入るまでリリースしない** |
@@ -369,8 +370,60 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | `ingest/src/asterism/store_role.py` | 印の定数・検査・書き込み・回復の更新・`verify_clients`／`verify_stores`・`ReadableStore` |
 | `ingest/src/asterism/store_inner.py`／`store_outer.py`／`store_copy.py` | `InnerStore`／`OuterStore`／`OuterStoreWriter` |
 | `ingest/src/asterism/records.py` | 語彙の定数・ID・時刻の正規化・指紋・`fold`（書き込みは持たない） |
+| `ingest/src/asterism/record_ticket.py` | 記録の札 `RecordTicket`・低い関数が呼ぶ口・内部の呼びが札を運ぶ合言葉つきヘッダ |
+| `ingest/src/asterism/record_store.py` | 札を開く・閉じる（`person_ticket`・`machine_ticket`）・`begin`／`settle`／`abort`・置かれているかの写し・最初の写し・読む関数・検査 |
+| `ingest/src/asterism/records_testing.py` | テスト用の札の補助（製品のコードは import しない） |
+| `api/src/asterism_api/record_tickets.py`・`records_routes.py` | 入口で札を開く・運ぶ／引く口 |
 | `api/src/asterism_api/main.py` | `Settings`（2 つの URL）・起動時の印の検査・`/health` の `outer_store` |
 | `api/src/asterism_api/local.py` | 2 つ目の Oxigraph の子・`--outer-store-url`・種まきの前の印の検査 |
 | `compose.yaml`・`compose.prod.yaml`・`compose.demo.yaml`・`compose.mcp-front.yaml` | 2 つのサービス・名前・網 |
 | `ingest/src/asterism/watcher.py`・`metadata_cli.py` | 取り込みの CLI の最初の印の検査 |
 | `mcp/tests/test_no_store_write_imports.py` | `asterism_mcp` が内側・写す役のクライアントを import しない検査 |
+
+## 11. 記録の札と、置かれているかの写し
+
+### 11.1 記録の札
+
+確定の置き場へ書く低い関数は、呼び手から**記録の札**（`RecordTicket`）を必須の引数（キーワード専用・既定なし）で受け取る。札が無い（`None`・別の型）と、**何も書かずに失敗**する（`TicketRequired`）。
+
+| 種類 | 低い関数 |
+|---|---|
+| 線 | `crosswalk_runtime.assert_alignment`・`add_evidence`・`remove_alignment`・`move_provenance`・`remove_evidence`・`drop_evidence_in_graphs` |
+| 用語 | `shared_vocab.mint_term`・`remove_term`・`set_term_role` |
+| 版 | `substrate.promote_to_canonical`・`mark_graph_promoted`・`retract_canonical`・`reinstate_canonical`・`tombstone_deleted`。**版の事実になるのはデータセットの鍵だけ**（線のグラフ・ハブの旗は版ではない） |
+| 目録の項目 | `relation_store.add_relation`・`update_relation`・`retire_relation`・`delete_relation`・`seed_builtin` |
+
+- 札は 1 回の呼び（1 つの HTTP の要求・1 回の同期・1 回の起動時の処理）に 1 つ。**札を開くのは、操作を始めた入口**（`person_ticket`＝人の操作・確かめを運べる／`machine_ticket`＝機械の処理・確かめを持たない）。`scripts/` などアプリの外から呼ぶ物は機械の札（入口 `script`）
+- 札の役目: ①人の確かめを運ぶ（人の札だけ・宣言 `declare`・何を新しく書く／外すつもりかの控え `intend`）②低い関数が、置いた・外した事実と理由を札に知らせる（メモリの中だけ）③触った種類を覚える（写しの範囲）
+- 札の `rec:origin`: 宣言があれば `declared`／`origin_as` の中で置かれた物（公開の副作用・標準との接地の線）はその値／機械の札の既定／人の札で宣言も無ければ `observed`
+- **内部の呼び**（アプリの中から自分のルートを叩く: 知識の束の写し・上げ直し・話に添えた表と論文の公開）は、開いている札の ID を、**起動ごとの乱数の合言葉**つきのヘッダ（`X-Asterism-Record-Ticket`）で運ぶ。ルートは、合言葉が合えばその札に乗り（新しい札を開かず・閉じない）、合わなければ人の札を開く。外から来た要求は合言葉を知らない。置き場からの公開（`place_routes`）は関数を直に呼ぶ（札を引数で渡す）
+- 巻き戻し（`themes._rollback` など）は同じ札のまま通す。テストが低い関数を直に呼ぶときは `asterism.records_testing.testing_ticket()`（製品のコードは import しない・検査で固定）
+
+### 11.2 書く順と失敗の扱い
+
+①`begin`（確かめを `pending` で、1 回の更新）→ ②今の正を書く（今のコードのまま）→ ③`settle`（確かめを `settled` に＋置いた記録を足す、1 回の更新）。②が失敗したら `abort`（①で書いた確かめを消し、置かれているかの写しだけ行う）。**③の失敗は操作を失敗にしない**（今の正は書けている。起動時の写しが追いつく）。②の一部だけ書けて札を書きかけで残すとき（`leave_pending`）も、写しは行う。機械の札は①が無い。この段では、人の操作の入口はまだ①を書かない（確かめの軸は空）。
+
+### 11.3 置かれているかの写し
+
+札を閉じるとき・起動時に、札が触った種類（起動時は 4 種類）について、**読みから書きまでを、プロセスに 1 つの錠の中で**行う（錠の外で読んだ古い姿を書かない）。
+
+1. ストアを読む（種類ごとに問い 1 回）: 線＝線のグラフの来歴ノード（両端・関係）／用語＝共通の語彙／版＝旗のグラフの公開中のデータセットの鍵（版のグラフの IRI つき）／目録の項目＝関係の目録
+2. その種類の事実ごとの、最新の置いた記録を読む
+3. **差だけ**を置いた記録として足す: ストアにあり最新が「置かれた」でない → `placed`／ストアに無く最新が「置かれた」 → `removed`／同じ → 何も足さない
+
+置いた記録の欄は §5.2。写しは**確かめの記録を読まず・作らず・変えない**。台帳の組は、知識の同期の札が、結び先の線を結び（`rec:Resolution`）に・置けないと断った理由を `refused` の置いた記録に足す（変わったときだけ）。
+
+**最初の写し**: 記録のグラフに「最初の写しが済んだ・時刻 T0」の印（`…/record/resource/state/first-copy`）が無いとき、前から在る線・用語・版・目録の項目の全部に「置かれた・`pre-model`」を足す（小分けの更新・途中で止めても続きから足りる）。済んだら印を書く。**印が無い間は、写しが足す「置かれた」は全部 `pre-model`**。
+
+### 11.4 起動時の順
+
+最初の写し（印が無いときだけ・どの札よりも先。`asterism-local` の種まきの前にも走らせる）→ 旗の立て直し（機械の札）→ 種まき（機械の札・`built-in`）→ 書きかけ（`pending`）の片づけ（この段では枠だけ）→ 4 種類の写し。どれも失敗しても起動は止めない。
+
+### 11.5 引く口（内側・鍵が要る・読むだけ・MCP の道具にしない）
+
+| 口 | 返す物 |
+|---|---|
+| `GET /api/records` | 確かめの行（どの入口でも同じ形）。絞り方: 事実・入口・まとまり・言葉・種類・いつ・ページ |
+| `GET /api/records/placements` | 置いた記録の行 `{at, fact, outcome, by, reason, origin}` |
+| `GET /api/records/facts/{id}` | その事実の提案・確かめ・置いた記録・結びと、2 つの軸の今の状態 |
+| `GET /api/records/check` | X1（ストアと置いた記録の集合が合う）・X2（書きかけが無い）・R2（置かれているが確かめが無い・`origin` ごと）。X3・R1・R3 は確かめを書く入口が入ったときに埋める（今は形だけ） |

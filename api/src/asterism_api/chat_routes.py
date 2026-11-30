@@ -38,10 +38,12 @@ from asterism import (
     crosswalk_runtime,
     evidence,
     ledger_answer,
+    records,
     shared_vocab,
     sky_view,
     themes,
 )
+from asterism.record_ticket import RecordTicket
 from asterism.subjects import valid_dataset_id
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -58,6 +60,7 @@ from asterism_api import (
     chat_tables,
     chat_turns,
     llm_roles,
+    record_tickets,
     registry,
     source_push,
 )
@@ -978,6 +981,7 @@ def register_chat(
     async def chat_confirm(
         session_id: str,
         turn_id: str,
+        request: Request,
         body: ConfirmBody | None = None,
         x_api_key: str | None = Header(default=None),
         x_llm_provider: str | None = Header(default=None),
@@ -991,53 +995,62 @@ def register_chat(
         async with lock:
             session = _session_or_404(session_id)
             target = next((t for t in session["turns"] if t.get("id") == turn_id), None)
-            if target is not None and target.get("state") == "proposed":
-                if (target.get("reply") or {}).get("suggestions"):
-                    return await _confirm_suggestion(session, target, lang)
-                if (target.get("attachment") or target.get("attach_run")) and not (
-                    target.get("paper") and body is not None and body.only is not None
-                ):  # 論文の手番の 1 行の承認（11o）は下書きの道
-                    llm_headers = {
-                        k: v
-                        for k, v in {
-                            "x-api-key": x_api_key,
-                            "x-llm-provider": x_llm_provider,
-                            "x-llm-model": x_llm_model,
-                            "x-llm-api-base": x_llm_api_base,
-                            "x-llm-max-tokens": x_llm_max_tokens,
-                        }.items()
-                        if v
-                    }
-                    listed = (body.bindings if body else None) or []
-                    decisions = {d.column: d.decided for d in listed}
-                    attach_out = await _confirm_attach(
-                        session, target, lang, decisions, llm_headers
-                    )
-            if attach_out is None:
-                was = {t["id"] for t in session["turns"] if t.get("state") == "proposed"}
-                try:
-                    if body is not None and body.only is not None:
-                        only = {
-                            "relations": [
-                                {"from": r.from_, "rel": r.rel, "to": r.to}
-                                for r in body.only.relations
-                            ],
-                            "concepts": list(body.only.concepts),
+            entry = records.ENTRY_PAPER if (target or {}).get("paper") else records.ENTRY_CHAT
+            async with record_tickets.person(
+                request,
+                entry,
+                single_user=cfg.single_user,
+                batch_key=(target or {}).get("batch"),
+            ) as ticket:
+                if target is not None and target.get("state") == "proposed":
+                    if (target.get("reply") or {}).get("suggestions"):
+                        return await _confirm_suggestion(session, target, lang, ticket)
+                    if (target.get("attachment") or target.get("attach_run")) and not (
+                        target.get("paper") and body is not None and body.only is not None
+                    ):  # 論文の手番の 1 行の承認（11o）は下書きの道
+                        llm_headers = {
+                            k: v
+                            for k, v in {
+                                "x-api-key": x_api_key,
+                                "x-llm-provider": x_llm_provider,
+                                "x-llm-model": x_llm_model,
+                                "x-llm-api-base": x_llm_api_base,
+                                "x-llm-max-tokens": x_llm_max_tokens,
+                            }.items()
+                            if v
                         }
-                        turn, commit = await chat_turns.confirm_only(
-                            session, turn_id, only, client=_client(), lang=lang, root=root,
-                            existing=await _terms(), fetch_terms=_terms, at=_now(),
-                        )  # fmt: skip
-                    else:
-                        turn, commit = await chat_turns.confirm(
-                            session, turn_id, client=_client(), lang=lang, root=root, at=_now()
+                        listed = (body.bindings if body else None) or []
+                        decisions = {d.column: d.decided for d in listed}
+                        attach_out = await _confirm_attach(
+                            session, target, lang, decisions, llm_headers, ticket
                         )
-                except chat_turns.TurnRefused as exc:
-                    raise _refused(exc) from exc
-                except Exception as exc:  # 書き込みの失敗（commit_theme は巻き戻し済み）
-                    logger.warning("chat confirm failed", exc_info=True)
-                    raise HTTPException(502, f"theme write failed: {exc}") from exc
-                saved = _save_after_confirm(session, commit, lang)
+                if attach_out is None:
+                    was = {t["id"] for t in session["turns"] if t.get("state") == "proposed"}
+                    try:
+                        if body is not None and body.only is not None:
+                            only = {
+                                "relations": [
+                                    {"from": r.from_, "rel": r.rel, "to": r.to}
+                                    for r in body.only.relations
+                                ],
+                                "concepts": list(body.only.concepts),
+                            }
+                            turn, commit = await chat_turns.confirm_only(
+                                session, turn_id, only, client=_client(), lang=lang, root=root,
+                                existing=await _terms(), fetch_terms=_terms, at=_now(),
+                                ticket=ticket,
+                            )  # fmt: skip
+                        else:
+                            turn, commit = await chat_turns.confirm(
+                                session, turn_id, client=_client(), lang=lang, root=root,
+                                at=_now(), ticket=ticket,
+                            )  # fmt: skip
+                    except chat_turns.TurnRefused as exc:
+                        raise _refused(exc) from exc
+                    except Exception as exc:  # 書き込みの失敗（commit_theme は巻き戻し済み）
+                        logger.warning("chat confirm failed", exc_info=True)
+                        raise HTTPException(502, f"theme write failed: {exc}") from exc
+                    saved = _save_after_confirm(session, commit, lang)
         if attach_out is not None:
             return await _finish_attach(session_id, turn_id, lang, llm_headers, attach_out)
         confirmed = [
@@ -1048,12 +1061,17 @@ def register_chat(
         )
 
     async def _confirm_attach(
-        session: dict, turn: dict, lang: str, decisions: dict[str, str], llm_headers: dict[str, str]
+        session: dict,
+        turn: dict,
+        lang: str,
+        decisions: dict[str, str],
+        llm_headers: dict[str, str],
+        ticket: RecordTicket,
     ) -> tuple[dict, dict | None, dict | None, dict]:
         """📎 の表の ✓ ＝ 公開の機械の手番まで（呼び手が ``lock`` を持っている）。
         問いの提案は AI の往復が長いので、ロックの外で :func:`_finish_attach` が足す。"""
         if turn.get("paper"):  # 12b: 論文の提案を持つ手番は、公開のあとに下書きも確定する
-            return await _confirm_paper(session, turn, lang, decisions, llm_headers)
+            return await _confirm_paper(session, turn, lang, decisions, llm_headers, ticket)
         try:
             turn, commit, followup = await chat_attach.confirm_attach(
                 app,
@@ -1065,6 +1083,7 @@ def register_chat(
                 llm_headers=llm_headers,
                 token=cfg.api_token,
                 at=_now(),
+                ticket=ticket,
             )
         except chat_turns.TurnRefused as exc:
             raise _refused(exc) from exc
@@ -1072,7 +1091,12 @@ def register_chat(
         return turn, commit, followup, saved
 
     async def _confirm_paper(
-        session: dict, turn: dict, lang: str, decisions: dict[str, str], llm_headers: dict[str, str]
+        session: dict,
+        turn: dict,
+        lang: str,
+        decisions: dict[str, str],
+        llm_headers: dict[str, str],
+        ticket: RecordTicket,
     ) -> tuple[dict, dict | None, dict | None, dict]:
         """論文の手番の ✓（12b）＝ ① 公開（``confirm_attach``）→ ② その話の下書きの確定
         （``chat_turns.confirm`` と同じ）。②が落ちたら論文は公開のまま、注記を付けて手番は
@@ -1098,7 +1122,7 @@ def register_chat(
             try:
                 turn, commit, _ = await chat_attach.confirm_attach(
                     app, cfg, session, turn, lang=lang, decisions=decisions,
-                    llm_headers=llm_headers, token=cfg.api_token, at=_now(),
+                    llm_headers=llm_headers, token=cfg.api_token, at=_now(), ticket=ticket,
                 )  # fmt: skip
             except chat_turns.TurnRefused as exc:
                 raise _refused(exc) from exc
@@ -1116,7 +1140,7 @@ def register_chat(
             try:
                 _, theme_commit = await chat_turns.confirm(
                     session, turn["id"], client=_client(), lang=lang, root=root, at=_now(),
-                    paper_turn=turn,
+                    paper_turn=turn, ticket=ticket,
                 )  # fmt: skip
             except Exception:  # 断られた（ThemeError）は commit=None。書き込みの失敗もここへ
                 logger.warning("paper confirm: draft not confirmed", exc_info=True)
@@ -1186,11 +1210,13 @@ def register_chat(
             }
         )
 
-    async def _confirm_suggestion(session: dict, turn: dict, lang: str) -> JSONResponse:
+    async def _confirm_suggestion(
+        session: dict, turn: dict, lang: str, ticket: RecordTicket
+    ) -> JSONResponse:
         """機械の手番（名前が一致した関係）の ✓ ＝ ``/api/sky/suggestions/apply``。"""
         try:
             commit = await chat_attach.confirm_suggestion(
-                app, cfg, turn, lang=lang, token=cfg.api_token
+                app, cfg, turn, lang=lang, token=cfg.api_token, ticket=ticket
             )
         except chat_turns.TurnRefused as exc:
             raise _refused(exc) from exc
@@ -1229,7 +1255,9 @@ def register_chat(
             status_code=409,
         )
 
-    async def _revert_confirmed(session: dict, target: dict, lang: str) -> JSONResponse:
+    async def _revert_confirmed(
+        session: dict, target: dict, lang: str, ticket: RecordTicket
+    ) -> JSONResponse:
         """確認済みの手番の戻す（呼び手が ``lock`` を持っている）。公開したデータは戻せない（409）。
         機械の手番（名前が一致した関係）は、足した関係を外して次から出さない。テーマの手番は
         ``commit`` の記録から取り消す。"""
@@ -1242,7 +1270,7 @@ def register_chat(
             for item in suggestions:
                 try:
                     await crosswalk_runtime.remove_alignment(
-                        _client(), item["subject"], item["term"], item["relation"]
+                        _client(), item["subject"], item["term"], item["relation"], ticket=ticket
                     )
                 except Exception:
                     logger.warning("chat revert: suggestion line not removed", exc_info=True)
@@ -1272,7 +1300,8 @@ def register_chat(
             )
         try:
             turn, undone, reverted = await chat_turns.revert_confirmed(
-                session, target["id"], client=_client(), root=root, at=_now(), lang=lang
+                session, target["id"], client=_client(), root=root, at=_now(), lang=lang,
+                ticket=ticket,
             )
         except chat_turns.TurnRefused as exc:
             raise _refused(exc) from exc
@@ -1293,7 +1322,9 @@ def register_chat(
         )
 
     @app.post("/api/chat/sessions/{session_id}/turns/{turn_id}/revert", dependencies=deps)
-    async def chat_revert(session_id: str, turn_id: str, lang: str = "ja") -> JSONResponse:
+    async def chat_revert(
+        session_id: str, turn_id: str, request: Request, lang: str = "ja"
+    ) -> JSONResponse:
         async with lock:
             session = _session_or_404(session_id)
             target = next((t for t in session["turns"] if t.get("id") == turn_id), None)
@@ -1359,7 +1390,13 @@ def register_chat(
                         }
                     )
             if target is not None and target.get("state") == "confirmed":
-                return await _revert_confirmed(session, target, lang)
+                async with record_tickets.person(
+                    request,
+                    records.ENTRY_CHAT,
+                    single_user=cfg.single_user,
+                    batch_key=target.get("batch"),
+                ) as ticket:
+                    return await _revert_confirmed(session, target, lang, ticket)
             try:
                 turn, undone = chat_turns.revert(
                     session, turn_id, root=root, at=_now(), lang=lang

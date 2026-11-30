@@ -39,6 +39,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from asterism import record_ticket as _rt
+from asterism import records as _records
 from asterism import relation_catalog
 from asterism import shared_vocab as sv
 from asterism.crosswalk_runtime import (
@@ -1396,6 +1398,8 @@ class _Line:
     ai: bool = False
     #: 根拠の文の IRI（12b・論文の ``doco:Sentence``）。来歴ノードに ``prov:wasDerivedFrom`` で残す
     evidence: tuple[str, ...] = ()
+    #: 機械が足した線（標準との同じ意味の接地の線）。人は見ていない（置いた記録の origin に出る）
+    machine: bool = False
 
 
 @dataclass
@@ -1646,11 +1650,12 @@ async def _plan_commit(client: Any, root: Path | str, body: dict, *, at: str) ->
         reason: str | None = None,
         ai: bool = False,
         evidence: tuple[str, ...] = (),
+        machine: bool = False,
     ) -> None:
         t = (source, relation, target)
         if t not in seen_lines:
             seen_lines.add(t)
-            lines.append(_Line(source, target, relation, reason, ai, evidence))
+            lines.append(_Line(source, target, relation, reason, ai, evidence, machine))
 
     for row in rows:  # the machine's own "same as the standard" lines
         if row.std is not None:
@@ -1659,7 +1664,7 @@ async def _plan_commit(client: Any, root: Path | str, body: dict, *, at: str) ->
                 if row.std.kind == "quantity"
                 else relation_predicate("eq", row.kind)
             )
-            add_line(row.iri, row.std.iri, pred, ai=row.ai)
+            add_line(row.iri, row.std.iri, pred, ai=row.ai, machine=True)
     std_ends: dict[str, StdRef] = {}
     for i, raw in enumerate(body.get("relations") or []):
         if not isinstance(raw, dict):
@@ -2031,7 +2036,9 @@ async def _require_live_evidence(client: Any, lines: list[_Line]) -> None:
         )
 
 
-async def commit_theme(client: Any, root: Path | str, body: dict, *, at: str) -> dict:
+async def commit_theme(
+    client: Any, root: Path | str, body: dict, *, at: str, ticket: _rt.RecordTicket
+) -> dict:
     """Turn a confirmed draft into stored terms, lines, CQs and a theme record — as ONE
     operation. Returns ``{"theme", "minted": [slug], "lines": n, "questions": [name],
     "memo": n, "batch": id}``.
@@ -2043,7 +2050,10 @@ async def commit_theme(client: Any, root: Path | str, body: dict, *, at: str) ->
     taken back in the reverse order (lines → CQs → terms → ``themes.json`` → the two
     counts): a mint is never left without its lines. A knowledge question writes no tool;
     it is kept in the theme record only. Raises :class:`ThemeError` (nothing written) or
-    re-raises the write failure (after the rollback)."""
+    re-raises the write failure (after the rollback).
+
+    ``ticket`` (必須) — 記録の札。低い関数へ同じ札を渡す（巻き戻しも同じ札のまま）。"""
+    ticket = _rt.require_ticket(ticket, "commit_theme")
     plan = await _plan_commit(client, root, body, at=at)
     await _require_live_evidence(client, plan.lines)
     prior_themes_text = read_themes_text(root)
@@ -2071,6 +2081,7 @@ async def commit_theme(client: Any, root: Path | str, body: dict, *, at: str) ->
                 theme_id=plan.theme["id"],
                 at=at,
                 role=row.role,
+                ticket=ticket,
             )
         for row in plan.rows:
             if row.mint or row.key not in plan.cq_tools:
@@ -2085,7 +2096,12 @@ async def commit_theme(client: Any, root: Path | str, body: dict, *, at: str) ->
                     # 既にある線を別の論文も支える: 来歴は変えず、根拠の文だけ足す（13a）
                     before = await _evidence_of(client, ln)
                     n = await add_evidence(
-                        client, ln.source, ln.target, ln.relation, list(ln.evidence)
+                        client,
+                        ln.source,
+                        ln.target,
+                        ln.relation,
+                        list(ln.evidence),
+                        ticket=ticket,
                     )
                     if n:
                         new = [e for e in ln.evidence if e not in before]
@@ -2102,17 +2118,23 @@ async def commit_theme(client: Any, root: Path | str, body: dict, *, at: str) ->
                 if trip in plan.shared_lines:  # another theme's line this one relies on too
                     owned.append(_line_record(ln))
                 continue
-            await assert_alignment(
-                client,
-                ln.source,
-                ln.target,
-                ln.relation,
-                at=at,
-                drafted_by="ai" if ln.ai else "human",
-                batch=plan.batch,
-                reason=ln.reason,
-                evidence=list(ln.evidence) or None,
-            )
+            with (
+                ticket.origin_as(_records.ORIGIN_MACHINE_ADDED)
+                if ln.machine
+                else contextlib.nullcontext()
+            ):
+                await assert_alignment(
+                    client,
+                    ln.source,
+                    ln.target,
+                    ln.relation,
+                    at=at,
+                    drafted_by="ai" if ln.ai else "human",
+                    batch=plan.batch,
+                    reason=ln.reason,
+                    evidence=list(ln.evidence) or None,
+                    ticket=ticket,
+                )
             added_lines.append(ln)
             owned.append(_line_record(ln))
         plan.theme["relations"] = _dedupe_records(owned)
@@ -2125,12 +2147,24 @@ async def commit_theme(client: Any, root: Path | str, body: dict, *, at: str) ->
         for sp in reversed(supported):
             try:
                 await remove_evidence(
-                    client, sp["source"], sp["target"], sp["relation"], sp["evidence"]
+                    client,
+                    sp["source"],
+                    sp["target"],
+                    sp["relation"],
+                    sp["evidence"],
+                    ticket=ticket,
                 )
             except Exception:
                 logger.warning("themes: rollback of evidence failed", exc_info=True)
         await _rollback(
-            client, root, minted, added_lines, added_tools, prior_themes_text, prior_counts
+            client,
+            root,
+            minted,
+            added_lines,
+            added_tools,
+            prior_themes_text,
+            prior_counts,
+            ticket=ticket,
         )
         raise
     if plan.draft_id:
@@ -2201,6 +2235,8 @@ async def _rollback(
     added_tools: list[str],
     prior_themes_text: str | None,
     prior_counts: tuple[str | None, str | None],
+    *,
+    ticket: _rt.RecordTicket,
 ) -> None:
     """Take back what a failed commit wrote: lines, then CQs, then terms (a term cannot be
     withdrawn while a line touches it), then ``themes.json`` and the two counts
@@ -2208,7 +2244,7 @@ async def _rollback(
     failure is what the caller must see."""
     for ln in reversed(added_lines):
         try:
-            await remove_alignment(client, ln.source, ln.target, ln.relation)
+            await remove_alignment(client, ln.source, ln.target, ln.relation, ticket=ticket)
         except Exception:
             logger.warning("themes: rollback of a line failed", exc_info=True)
     if added_tools:
@@ -2218,7 +2254,7 @@ async def _rollback(
             logger.warning("themes: rollback of CQs failed", exc_info=True)
     for slug in reversed(minted):
         try:
-            await sv.remove_term(client, root, slug)
+            await sv.remove_term(client, root, slug, ticket=ticket)
         except sv.TermNotFound:  # 鋳造の前に落ちた: 無い語は消さなくてよい
             pass
         except Exception:
@@ -2237,7 +2273,9 @@ async def _rollback(
 # ---------------------------------------------------------------------------
 
 
-async def remove_theme_cascade(client: Any, root: Path | str, theme_id: str) -> dict:
+async def remove_theme_cascade(
+    client: Any, root: Path | str, theme_id: str, *, ticket: _rt.RecordTicket
+) -> dict:
     """Take a theme away AND what only it needed (テーマ単位の取り消し・design.md §15.2).
 
     The theme record goes (:func:`remove_theme`: its unfinished draft too). Then, of what
@@ -2252,7 +2290,10 @@ async def remove_theme_cascade(client: Any, root: Path | str, theme_id: str) -> 
     ``{"removed_concepts": [{slug, label}], "kept_concepts": [{slug, label, reason}],
     "removed_relations": [{from, relation, to}], "kept_relations": [...]}``
     (``reason`` = ``other_theme`` / ``other_question`` / ``has_lines``). Raises
-    :class:`ThemeError` 404 for an unknown theme."""
+    :class:`ThemeError` 404 for an unknown theme.
+
+    ``ticket`` (必須) — 記録の札。"""
+    ticket = _rt.require_ticket(ticket, "remove_theme_cascade")
     data = ensure_migrated(root)
     theme = next((t for t in data["themes"] if t["id"] == theme_id), None)
     if theme is None:
@@ -2280,7 +2321,9 @@ async def remove_theme_cascade(client: Any, root: Path | str, theme_id: str) -> 
             kept_rel.append(rec)
             continue
         try:
-            await remove_alignment(client, str(rec["from"]), str(rec["to"]), str(rec["relation"]))
+            await remove_alignment(
+                client, str(rec["from"]), str(rec["to"]), str(rec["relation"]), ticket=ticket
+            )
             removed_rel.append(rec)
         except Exception:
             logger.warning("themes: removing a line of a theme failed", exc_info=True)
@@ -2321,7 +2364,7 @@ async def remove_theme_cascade(client: Any, root: Path | str, theme_id: str) -> 
             kept_c.append({**row, "reason": "other_question"})
             continue
         try:
-            await sv.remove_term(client, root, slug)
+            await sv.remove_term(client, root, slug, ticket=ticket)
             removed_c.append(row)
         except sv.TermHasLines:
             kept_c.append({**row, "reason": "has_lines"})

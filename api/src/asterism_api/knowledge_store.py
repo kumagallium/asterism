@@ -19,6 +19,7 @@ from pathlib import Path
 from asterism import confirmed_store as cs
 from asterism import knowledge_bundle as kb
 from asterism import pair_relations as pr
+from asterism import record_store, records
 from fastapi import FastAPI
 
 from asterism_api import registry
@@ -86,10 +87,15 @@ async def sync_ledger(
             await asyncio.to_thread(pr.save_ledger, root, new, at=datetime.now(UTC).isoformat())
 
     try:
-        async with _lock(app):
+        # 記録の札: 知識の同期は機械の処理（置く線と ``kt_`` の語は人が見ていない）。
+        # 札はここで開いて閉じる（置かれているかの写しは閉じるときに行う）
+        async with _lock(app), record_store.machine_ticket(
+            client, records.ENTRY_KNOWLEDGE, origin=records.ORIGIN_MACHINE_ADDED
+        ) as ticket:
             new, rep = await cs.sync(
                 client, root, ledger, copy, claim_graph=graph, focus=focus_keys,
                 title=(meta.get("knowledge_source") or {}).get("title"), save=_save,
+                ticket=ticket,
             )
         out = rep.summary()
         mine = [f for f in out["failed"] if f["key"] in set(focus_keys)]

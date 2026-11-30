@@ -24,6 +24,7 @@ import rdflib
 from asterism import relation_catalog as rc
 from asterism import relation_store as rs
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+from asterism.records_testing import testing_ticket as _testing_ticket
 
 pyoxigraph = pytest.importorskip("pyoxigraph")
 
@@ -183,7 +184,7 @@ def test_reserved_field_names_are_rejected() -> None:
 async def test_human_predicate_is_not_marked_builtin_and_survives_reseed(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await rs.seed_builtin(client, at=AT)
+    await rs.seed_builtin(client, at=AT, ticket=_testing_ticket())
     p = copy.deepcopy(rc.catalog_to_json()["predicates"][0])
     p["name"] = "humanPred"
     p["iri"] = "http://example.org/humanPred"
@@ -197,7 +198,7 @@ async def test_human_predicate_is_not_marked_builtin_and_survives_reseed(
         c["relations"][0]["label"]["ja"] = "変えた"
 
     _fake(monkeypatch, change)
-    assert await rs.seed_builtin(client, at=AT2) is True
+    assert await rs.seed_builtin(client, at=AT2, ticket=_testing_ticket()) is True
     names = [x["name"] for x in (await rs.read_catalog(client))["predicates"]]
     assert "humanPred" in names
     assert "humanPred" not in [x["name"] for x in (await rs.read_catalog(client, builtin_only=True))["predicates"]]
@@ -210,7 +211,7 @@ async def test_human_predicate_is_not_marked_builtin_and_survives_reseed(
 
 
 async def test_seed_and_read_back_equals_code(client: Any) -> None:
-    assert await rs.seed_builtin(client, at=AT) is True
+    assert await rs.seed_builtin(client, at=AT, ticket=_testing_ticket()) is True
     got = await rs.read_catalog(client)
     assert got == rc.catalog_to_json()
     # 並び（関係・述語・規則・searched）が同じ
@@ -226,17 +227,17 @@ async def test_seed_and_read_back_equals_code(client: Any) -> None:
 
 
 async def test_seed_is_idempotent_and_second_run_writes_nothing(client: Any) -> None:
-    assert await rs.seed_builtin(client, at=AT) is True
+    assert await rs.seed_builtin(client, at=AT, ticket=_testing_ticket()) is True
     n = client.updates
-    assert await rs.seed_builtin(client, at=AT2) is False
+    assert await rs.seed_builtin(client, at=AT2, ticket=_testing_ticket()) is False
     assert client.updates == n
 
 
 async def test_time_is_kept_when_unchanged_and_renewed_when_changed(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await rs.seed_builtin(client, at=AT)
-    await rs.seed_builtin(client, at=AT2)
+    await rs.seed_builtin(client, at=AT, ticket=_testing_ticket())
+    await rs.seed_builtin(client, at=AT2, ticket=_testing_ticket())
     q = (
         f"SELECT ?t WHERE {{ GRAPH <{rs.CATALOG_GRAPH}> {{ <{rs.CATALOG_NS}sub> "
         "<http://www.w3.org/ns/prov#generatedAtTime> ?t } }"
@@ -248,7 +249,7 @@ async def test_time_is_kept_when_unchanged_and_renewed_when_changed(
         c["relations"][0]["label"]["ja"] = "種類の一つ"
 
     base = _fake(monkeypatch, change)
-    assert await rs.seed_builtin(client, at=AT2) is True
+    assert await rs.seed_builtin(client, at=AT2, ticket=_testing_ticket()) is True
     times = [b["t"]["value"].replace("+00:00", "Z") for b in (await client.sparql_select(q))["results"]["bindings"]]
     assert times == [AT2]
     assert await rs.read_catalog(client) == base
@@ -257,7 +258,7 @@ async def test_time_is_kept_when_unchanged_and_renewed_when_changed(
 async def test_change_replaces_only_builtin_and_keeps_human_entries(
     client: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await rs.seed_builtin(client, at=AT)
+    await rs.seed_builtin(client, at=AT, ticket=_testing_ticket())
     # 人が足した関係（xw:builtin が無い）
     await client.sparql_update(
         f"INSERT DATA {{ GRAPH <{rs.CATALOG_GRAPH}> {{ "
@@ -271,7 +272,7 @@ async def test_change_replaces_only_builtin_and_keeps_human_entries(
         c["relations"] = [r for r in c["relations"] if r["name"] != "affects"]
 
     base = _fake(monkeypatch, change)
-    assert await rs.seed_builtin(client, at=AT2) is True
+    assert await rs.seed_builtin(client, at=AT2, ticket=_testing_ticket()) is True
     # 組み込みだけを読むとコードの目録と一致・消えた関係は残らない
     assert await rs.read_catalog(client, builtin_only=True) == base
     allrel = [r["name"] for r in (await rs.read_catalog(client))["relations"]]
@@ -294,12 +295,12 @@ async def test_new_field_in_catalog_round_trips(
             r["tags"] = ["b", "a"] if i % 2 else ["a"]
 
     base = _fake(monkeypatch, change)
-    await rs.seed_builtin(client, at=AT)
+    await rs.seed_builtin(client, at=AT, ticket=_testing_ticket())
     assert await rs.read_catalog(client) == base
 
 
 async def test_only_catalog_graph_is_written(client: Any) -> None:
-    await rs.seed_builtin(client, at=AT)
+    await rs.seed_builtin(client, at=AT, ticket=_testing_ticket())
     if isinstance(client, _Client):
         graphs = {q.graph_name.value for q in client.store}
     else:
@@ -311,7 +312,7 @@ def test_bad_time_is_rejected() -> None:
     import asyncio
 
     with pytest.raises(ValueError):
-        asyncio.run(rs.seed_builtin(_Client(), at="yesterday"))
+        asyncio.run(rs.seed_builtin(_Client(), at="yesterday", ticket=_testing_ticket()))
 
 
 # --- 本物の Oxigraph -----------------------------------------------------------
@@ -352,9 +353,9 @@ async def test_real_oxigraph_round_trip(tmp_path: Path) -> None:
             except httpx.HTTPError:
                 assert time.monotonic() < deadline, "oxigraph did not start"
                 time.sleep(0.1)
-        assert await rs.seed_builtin(client, at=AT) is True
+        assert await rs.seed_builtin(client, at=AT, ticket=_testing_ticket()) is True
         assert await rs.read_catalog(client) == rc.catalog_to_json()
-        assert await rs.seed_builtin(client, at=AT2) is False
+        assert await rs.seed_builtin(client, at=AT2, ticket=_testing_ticket()) is False
     finally:
         await client.aclose()
         proc.terminate()

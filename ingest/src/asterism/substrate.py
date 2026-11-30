@@ -37,6 +37,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
+from asterism import record_ticket as _rt
 from asterism.dialect import (
     DEFAULT_DIALECT,
     ENCODING_ATTEMPTS,
@@ -1269,23 +1270,73 @@ async def clear_staged_graph(client: SupportsSparql, dataset_key: str) -> None:
     await _clear_control_predicate(client, dataset_key, STAGED_GRAPH_PREDICATE)
 
 
+def dataset_id_of_key(key: str) -> str | None:
+    """旗のグラフの主語がデータセットの鍵（``canonical/{id}``）ならその ID。
+
+    線のグラフ（``canonical/crosswalk/alignment``）・ハブ（``canonical/crosswalk[/…]``）は
+    データセットではない（版の事実にならない）ので ``None``。"""
+    if not key.startswith(CANONICAL_GRAPH_BASE):
+        return None
+    rest = key[len(CANONICAL_GRAPH_BASE) :]
+    if not rest or "/" in rest or rest == "crosswalk":
+        return None
+    return rest
+
+
+async def _note_version(
+    client: SupportsSparql,
+    ticket: _rt.RecordTicket,
+    dataset_key: str,
+    *,
+    placed: bool,
+    live_graph: str | None,
+    reason: str,
+) -> None:
+    """版の事実（データセットの鍵だけ）の置いた・外したを札に知らせる。失敗しても本体の書き込みは
+    成功している（札には「版を触った」とだけ知らせ、写しが差を拾う）。"""
+    did = dataset_id_of_key(dataset_key)
+    if did is None:
+        return
+    ticket.touch(_rt.KIND_VERSIONS)
+    try:
+        graph = live_graph or await live_graph_of(client, dataset_key) or dataset_key
+    except Exception:
+        return
+    fact = _rt.design_fact(did, graph)
+    if placed:
+        ticket.note_placed(fact, reason)
+    else:
+        ticket.note_removed(fact, reason)
+
+
 async def mark_graph_promoted(
-    client: SupportsSparql, dataset_key: str, *, live_graph: str | None = None
+    client: SupportsSparql,
+    dataset_key: str,
+    *,
+    live_graph: str | None = None,
+    ticket: _rt.RecordTicket,
 ) -> None:
     """Flag ``dataset_key`` ``promoted`` in the control graph; set its live graph.
 
     Surgical (preserves other control triples). Used by the startup backfill to
     restore citability after upgrade — ``live_graph`` points it at the version graph
     holding the data (omit for a pre-part5 dataset whose data is in the key graph).
+
+    ``ticket`` (必須) — 記録の札。版の事実になるのはデータセットの鍵だけ（線のグラフ・ハブの
+    旗は版ではないので、札は触った種類に数えない）。
     """
+    ticket = _rt.require_ticket(ticket, "mark_graph_promoted")
     await _set_control_literal(client, dataset_key, STATUS_PREDICATE, STATUS_PROMOTED)
     await _clear_control_predicate(client, dataset_key, INVALIDATED_PREDICATE)
     if live_graph:
         await _set_control_iri(client, dataset_key, LIVE_GRAPH_PREDICATE, live_graph)
+    await _note_version(
+        client, ticket, dataset_key, placed=True, live_graph=live_graph, reason="flag"
+    )
 
 
 async def promote_to_canonical(
-    client: SupportsSparql, dataset_key: str, staged_graph: str
+    client: SupportsSparql, dataset_key: str, staged_graph: str, *, ticket: _rt.RecordTicket
 ) -> str | None:
     """Promote: make ``dataset_key`` citable and point its live graph at ``staged_graph``.
 
@@ -1294,7 +1345,10 @@ async def promote_to_canonical(
     ``liveGraph = staged_graph`` and clears the staged pointer. If a *prior* live
     graph is being superseded, it is enqueued for a background drop (off the request
     path) and returned; otherwise None.
+
+    ``ticket`` (必須) — 記録の札。新しい版を置いた・前の版を外した事実を知らせる。
     """
+    ticket = _rt.require_ticket(ticket, "promote_to_canonical")
     prior = await live_graph_of(client, dataset_key)
     # No live pointer: a dataset promoted before part5 holds its data in the key graph
     # itself. Orphan it (only if it actually has data) so a re-promote does not leak
@@ -1311,6 +1365,13 @@ async def promote_to_canonical(
     await _clear_control_predicate(client, dataset_key, STAGED_GRAPH_PREDICATE)
     if prior and prior != staged_graph:
         await mark_pending_drop(client, prior)
+    await _note_version(
+        client, ticket, dataset_key, placed=True, live_graph=staged_graph, reason="promote"
+    )
+    if prior and prior != staged_graph:
+        did = dataset_id_of_key(dataset_key)
+        if did is not None:
+            ticket.note_removed(_rt.design_fact(did, prior), "replaced by a new version")
         return prior
     return None
 
@@ -1488,13 +1549,16 @@ _XSD_DATETIME: str = "http://www.w3.org/2001/XMLSchema#dateTime"
 
 
 async def retract_canonical(
-    client: SupportsSparql, dataset_key: str, *, invalidated_at: str
+    client: SupportsSparql, dataset_key: str, *, invalidated_at: str, ticket: _rt.RecordTicket
 ) -> None:
     """Tombstone ``dataset_key`` as retracted (excluded from Ask, data + IRIs kept).
 
     Surgical: only the status + invalidatedAt change; the ``liveGraph`` pointer is
     preserved so reinstate brings back the same data.
+
+    ``ticket`` (必須) — 記録の札。
     """
+    ticket = _rt.require_ticket(ticket, "retract_canonical")
     await client.sparql_update(
         f"DELETE WHERE {{ GRAPH <{CONTROL_GRAPH_IRI}> {{ "
         f"<{dataset_key}> <{STATUS_PREDICATE}> ?s }} }} ;"
@@ -1504,15 +1568,26 @@ async def retract_canonical(
         f'<{dataset_key}> <{STATUS_PREDICATE}> "{STATUS_RETRACTED}" ; '
         f'<{INVALIDATED_PREDICATE}> "{invalidated_at}"^^<{_XSD_DATETIME}> }} }}'
     )
+    await _note_version(
+        client, ticket, dataset_key, placed=False, live_graph=None, reason="retracted"
+    )
 
 
-async def reinstate_canonical(client: SupportsSparql, dataset_key: str) -> None:
+async def reinstate_canonical(
+    client: SupportsSparql, dataset_key: str, *, ticket: _rt.RecordTicket
+) -> None:
     """Undo a retract: flip the status back to ``promoted`` (citable again), keeping
     the same ``liveGraph``. Citability requires the promoted flag, so reinstate must
     set it (not merely clear the retracted marker); the live pointer is untouched.
+
+    ``ticket`` (必須) — 記録の札。
     """
+    ticket = _rt.require_ticket(ticket, "reinstate_canonical")
     await _set_control_literal(client, dataset_key, STATUS_PREDICATE, STATUS_PROMOTED)
     await _clear_control_predicate(client, dataset_key, INVALIDATED_PREDICATE)
+    await _note_version(
+        client, ticket, dataset_key, placed=True, live_graph=None, reason="reinstated"
+    )
 
 
 # ----------------------------------------------------------------------------
@@ -1570,20 +1645,35 @@ async def chunked_drop_graph(
 
 
 async def tombstone_deleted(
-    client: SupportsSparql, canonical_iri: str, *, deleted_at: str
+    client: SupportsSparql, canonical_iri: str, *, deleted_at: str, ticket: _rt.RecordTicket
 ) -> None:
     """Leave a ``deleted`` marker in the control graph after a canonical DROP.
 
     The triples are gone, but the marker lets a dangling citation get a clear
     "this was deleted" answer instead of silence (ADR §3.1). Replaces any prior
     control triples (e.g. a retract marker) for the graph.
+
+    ``ticket`` (必須) — 記録の札。
     """
+    ticket = _rt.require_ticket(ticket, "tombstone_deleted")
+    # 版のグラフの IRI は、旗を消す前に読む（消えたあとは分からない）
+    did = dataset_id_of_key(canonical_iri)
+    deleted_graph: str | None = None
+    if did is not None:
+        try:
+            deleted_graph = await live_graph_of(client, canonical_iri) or canonical_iri
+        except Exception:
+            deleted_graph = None
     await client.sparql_update(
         f"DELETE WHERE {{ GRAPH <{CONTROL_GRAPH_IRI}> {{ <{canonical_iri}> ?p ?o }} }} ;"
         f"INSERT DATA {{ GRAPH <{CONTROL_GRAPH_IRI}> {{ "
         f'<{canonical_iri}> <{STATUS_PREDICATE}> "{STATUS_DELETED}" ; '
         f'<{INVALIDATED_PREDICATE}> "{deleted_at}"^^<{_XSD_DATETIME}> }} }}'
     )
+    if did is not None:
+        ticket.touch(_rt.KIND_VERSIONS)
+        if deleted_graph is not None:
+            ticket.note_removed(_rt.design_fact(did, deleted_graph), "deleted")
 
 
 # ----------------------------------------------------------------------------

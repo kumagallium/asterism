@@ -15,6 +15,7 @@ from asterism import pair_relations as pr
 from asterism import shared_vocab as sv
 from asterism.crosswalk_runtime import assert_alignment
 from asterism.knowledge_bundle import KnowledgeCopy
+from asterism.records_testing import testing_ticket as _testing_ticket
 
 _AT = "2026-11-18T00:00:00+00:00"
 _RELS = ["sub", "part", "lowers", "raises", "affects", "makes", "measures", "becomes",
@@ -42,7 +43,7 @@ async def _trial(seed: int, root: Path) -> list[tuple]:
     store = _Store()
     for t in terms:
         await sv.mint_term(store, root, slug=t["id"], kind=t["kind"], label=t["name"], cqs=[],
-                           theme_id="x", at=_AT)
+                           theme_id="x", at=_AT, ticket=_testing_ticket())
     kind = {t["id"]: t["kind"] for t in terms}
     pairs: dict[str, dict] = {}
     for _ in range(rnd.randint(3, 16)):
@@ -54,7 +55,7 @@ async def _trial(seed: int, root: Path) -> list[tuple]:
         try:
             pred = themes.relation_predicate(rel, kind[a], kind[b])
             await assert_alignment(store, sv.term_iri(a), sv.term_iri(b), pred, at=_AT,
-                                   drafted_by="ai", batch="b")
+                                   drafted_by="ai", batch="b", ticket=_testing_ticket())
         except Exception:  # 検査に通らない組み合わせは置かない
             continue
         x, y = sorted((a, b))

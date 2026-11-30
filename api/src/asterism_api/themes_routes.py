@@ -39,17 +39,17 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from asterism import chat_sessions, knowledge, shared_vocab, themes
+from asterism import chat_sessions, knowledge, records, shared_vocab, themes
 from asterism_step0.theme_propose import (
     ThemeDraftError,
     propose_theme_draft,
     propose_theme_expand,
 )
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from asterism_api import chat_seed, registry
+from asterism_api import chat_seed, record_tickets, registry
 from asterism_api.converse_routes import _llm_coords, _llm_max_tokens, _record_usage
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only
@@ -695,15 +695,17 @@ def register_themes(
     # ---- 確定・足す・外す ------------------------------------------------------------
 
     @app.post("/api/themes/{theme_id}/commit", dependencies=list(write_auth))
-    async def theme_commit(theme_id: str, body: CommitBody) -> JSONResponse:
+    async def theme_commit(theme_id: str, body: CommitBody, request: Request) -> JSONResponse:
         """下書きの最終形を 1 操作で置く。先に全部検査し（失敗は 422／409・何も書かない）、
         書いている途中で失敗したら書いたものを取り消す（鋳造だけ残さない）。"""
         payload = body.model_dump()
         payload["id"] = theme_id
         try:
-            async with lock:
+            async with lock, record_tickets.person(
+                request, records.ENTRY_CHAT, single_user=cfg.single_user
+            ) as ticket:
                 out = await themes.commit_theme(
-                    _client(), cfg.registry_root, payload, at=_now()
+                    _client(), cfg.registry_root, payload, at=_now(), ticket=ticket
                 )
         except themes.ThemeError as exc:
             raise _fail(exc) from exc
@@ -831,14 +833,18 @@ def register_themes(
         return JSONResponse({"theme": theme})
 
     @app.delete("/api/themes/{theme_id}", dependencies=list(write_auth))
-    async def theme_delete(theme_id: str) -> JSONResponse:
+    async def theme_delete(theme_id: str, request: Request) -> JSONResponse:
         """テーマ単位の取り消し。テーマと、**ほかのテーマの問いにもデータの線にも使われていない**
         概念・関係を消す。返し: ``{removed_concepts, kept_concepts[{slug, label, reason}],
         removed_relations, kept_relations}``（``reason`` = ``other_theme`` / ``other_question``
         / ``has_lines``）。"""
         try:
-            async with lock:
-                result = await themes.remove_theme_cascade(_client(), cfg.registry_root, theme_id)
+            async with lock, record_tickets.person(
+                request, records.ENTRY_CHAT, single_user=cfg.single_user
+            ) as ticket:
+                result = await themes.remove_theme_cascade(
+                    _client(), cfg.registry_root, theme_id, ticket=ticket
+                )
         except themes.ThemeError as exc:
             raise _fail(exc) from exc
         except Exception as exc:

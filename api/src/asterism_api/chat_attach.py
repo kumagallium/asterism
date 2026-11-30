@@ -42,6 +42,7 @@ import httpx
 from asterism import chat_sessions, documents, shared_vocab
 from asterism.class_schema import class_labels
 from asterism.mapping_ir_read import read_mapping_ir
+from asterism.record_ticket import RecordTicket, carry_headers
 
 from asterism_api import chat_paper, chat_turns, registry
 from asterism_api.upper_routes import dump_upper, load_upper, merge_upper, resolve_property_ref
@@ -397,11 +398,22 @@ def llm_headers_of(headers: Any) -> dict[str, str]:
     return {k: v for k, v in ((h, headers.get(h)) for h in _LLM_HEADERS) if v}
 
 
-def make_http(app: FastAPI, token: str | None, llm_headers: dict[str, str]) -> httpx.AsyncClient:
-    """自分のルートを叩く client。Host は loopback の名前にする（local.py の門を通る）。"""
+def make_http(
+    app: FastAPI,
+    token: str | None,
+    llm_headers: dict[str, str],
+    *,
+    ticket: RecordTicket | None = None,
+) -> httpx.AsyncClient:
+    """自分のルートを叩く client。Host は loopback の名前にする（local.py の門を通る）。
+
+    ``ticket`` があれば、開いている記録の札の ID を、プロセスの中だけの合言葉つきで運ぶ
+    （ルートは新しい札を開かず、この札に乗る）。"""
     headers = dict(llm_headers)
     if token:
         headers["X-Asterism-Token"] = token
+    if ticket is not None:
+        headers.update(carry_headers(ticket))
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://127.0.0.1",
@@ -1332,6 +1344,7 @@ async def confirm_attach(
     llm_headers: dict[str, str],
     token: str | None,
     at: str,
+    ticket: RecordTicket,
 ) -> tuple[dict, dict | None, dict | None]:
     """✓ — 結ぶ列を ``upper.json`` に・``promote``・機械の手番。呼び手が ``themes_lock`` を持つ
     （問いの提案は AI の往復が長いのでここに含めない — :func:`suggest_questions`）。
@@ -1349,7 +1362,7 @@ async def confirm_attach(
         d = (decisions or {}).get(b["column"])
         if d in ("bind", "skip"):
             b["decided"] = d
-    http = make_http(app, token, llm_headers)
+    http = make_http(app, token, llm_headers, ticket=ticket)
     ctx = _Ctx(app, cfg, http, lang, lambda **_: None)
     try:
         is_paper = att.get("kind") == "document"
@@ -1496,11 +1509,12 @@ async def confirm_suggestion(
     *,
     lang: str,
     token: str | None,
+    ticket: RecordTicket,
 ) -> dict | None:
     """機械の手番の ✓ — ``/api/sky/suggestions/apply``。結べたら ``confirmed``、
     結べなければ一言を残して閉じる。"""
     lang = _lg(lang)
-    http = make_http(app, token, {})
+    http = make_http(app, token, {}, ticket=ticket)
     try:
         res = await http.post(
             "/api/sky/suggestions/apply",

@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Tests for asterism.kind_counts — 種類ごとの件数をデータセット単位で返す読み手。
 
 実物の pyoxigraph.Store で動かす（``test_prov_graph`` の ``_pyoxi_client`` と同じ約束:
@@ -10,6 +11,7 @@ import pytest
 
 from asterism.crosswalk_runtime import ALIGNMENT_GRAPH, assert_alignment
 from asterism.kind_counts import kind_counts
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.substrate import (
     CANONICAL_GRAPH_BASE,
     CONTROL_GRAPH_IRI,
@@ -185,7 +187,7 @@ async def test_literal_class_is_ignored_only_iri_kinds() -> None:
 async def _draw_line(client) -> None:
     """実物の assert_alignment で線を 1 本引く（線の graph が promoted になる）。"""
     await assert_alignment(
-        client, ONLY_W, ONLY_L, "subClassOf", at="2026-10-13T00:00:00+00:00"
+        client, ONLY_W, ONLY_L, "subClassOf", at="2026-10-13T00:00:00+00:00", ticket=_testing_ticket()
     )
 
 

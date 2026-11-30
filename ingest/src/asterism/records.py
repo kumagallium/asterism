@@ -145,8 +145,21 @@ ENTRY_WATCH: Final[str] = "watch"
 ENTRY_OUTSIDE: Final[str] = "outside"
 ENTRY_MIGRATION: Final[str] = "migration"
 ENTRY_UNKNOWN: Final[str] = "unknown"
+ENTRY_VOCAB: Final[str] = "vocab"  # 用語を人が作る・消す・役割の札
+ENTRY_RELATION_CATALOG: Final[str] = "relation-catalog"  # 関係の目録を人が足す・直す・やめる・消す
+# 機械の処理の入口（札に書く名前）
+ENTRY_STARTUP: Final[str] = "startup"
+ENTRY_SEED: Final[str] = "seed"
+ENTRY_SCRIPT: Final[str] = "script"
+ENTRY_HUB_REBUILD: Final[str] = "hub-rebuild"
 ENTRIES: Final[frozenset[str]] = frozenset(
     {
+        ENTRY_VOCAB,
+        ENTRY_RELATION_CATALOG,
+        ENTRY_STARTUP,
+        ENTRY_SEED,
+        ENTRY_SCRIPT,
+        ENTRY_HUB_REBUILD,
         ENTRY_TABLE,
         ENTRY_KNOWLEDGE,
         ENTRY_CHAT,
