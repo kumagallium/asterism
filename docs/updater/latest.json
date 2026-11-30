@@ -1,11 +1,11 @@
 {
-  "version": "0.77.0",
-  "notes": "<!-- Release notes generated using configuration in .github/release.yml at 491db6ce351d217a824bae5f019b63d416452a0c -->\n\n## What's Changed\n* docs: LP を濃紺と金・3 つの場所・未確認と確認に合わせる by @kumagallium in https://github.com/kumagallium/asterism/pull/872\n* docs: LP のヒーローをコンセプトの題「データに、意味の線を引く。」に替える by @kumagallium in https://github.com/kumagallium/asterism/pull/875\n* feat: 装置が出力したテキスト（.txt・.dat・.asc）を「取り込み」と 📎 で添えられるようにする by @kumagallium in https://github.com/kumagallium/asterism/pull/874\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.76.0...v0.77.0",
-  "pub_date": "2026-11-30T11:48:13Z",
+  "version": "0.77.1",
+  "notes": "<!-- Release notes generated using configuration in .github/release.yml at 23834afd5c1cdf803ca031cbb9778772e4e7c84f -->\n\n## What's Changed\n* docs(manual): v0.76.0・v0.77.0 の節目（一覧で探して選べる・装置のテキストを添えられる） by @kumagallium in https://github.com/kumagallium/asterism/pull/877\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.77.0...v0.77.1",
+  "pub_date": "2026-11-30T14:32:08Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcVZZQmNwd2RHOCtQNGp4THRNWUVBMUovRHJmMXV1eVFpSE9QTXdpcll5dUwvQjV4ZHc1Ym0zVFI0aGVTSXNzRTZTWUdhczN4NG41ejl3ZTVKMmltT3d3PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDM5MjkyCWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6CndIVE9ibzhYNXJGNVZtUEd3d1RqWXdxUVFoWno0TFhobGZzTG53ZStuTWZVczJtN1IvbzRPQ0tQQXdPMlpvNWdxQVNmZFdFZlladjJERWliSk5MTUNBPT0K",
-      "url": "https://github.com/kumagallium/asterism/releases/download/v0.77.0/Asterism_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcWRQVXVmdVhtQk5iZzRVemhISHV0MTVzQjRHUHJQL09WaHFPTzNILzA1SS9XbnlZZk80NTJwMlpUUVRNSGlYNmsxdmM5b1NYVUFpbnZXMWQzK1R2ZVFVPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDQ5MTI4CWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6ClBxZUJINHJLMnY0cHhoeTlYbUVHSjM1eGpSOEFFOHFsOGhvVXJzTmM4cE1HVzZMZHF5WTE1eWFiOTdvY0lRQkx2Sithd0p6L3pLQ044SHJqZFhHZUR3PT0K",
+      "url": "https://github.com/kumagallium/asterism/releases/download/v0.77.1/Asterism_aarch64.app.tar.gz"
     }
   }
 }
