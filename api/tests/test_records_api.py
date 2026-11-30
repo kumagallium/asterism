@@ -387,8 +387,9 @@ def test_the_fact_route_returns_both_axes_and_404s_for_an_unknown_fact(tmp_path:
         r = client.get(f"/api/records/facts/{fid}")
         assert r.status_code == 200
         out = r.json()
+        # つながりを人が作る入口は「人が決めた・画面なし」を書くので、確かめは効く
         assert out["axes"] == {
-            "checked": False,
+            "checked": True,
             "placed": True,
             "denied": False,
             "retracted": False,
