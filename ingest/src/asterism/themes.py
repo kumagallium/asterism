@@ -34,7 +34,7 @@ import json
 import logging
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -2037,7 +2037,13 @@ async def _require_live_evidence(client: Any, lines: list[_Line]) -> None:
 
 
 async def commit_theme(
-    client: Any, root: Path | str, body: dict, *, at: str, ticket: _rt.RecordTicket
+    client: Any,
+    root: Path | str,
+    body: dict,
+    *,
+    at: str,
+    ticket: _rt.RecordTicket,
+    before_write: Callable[[_Plan], Awaitable[None]] | None = None,
 ) -> dict:
     """Turn a confirmed draft into stored terms, lines, CQs and a theme record — as ONE
     operation. Returns ``{"theme", "minted": [slug], "lines": n, "questions": [name],
@@ -2052,10 +2058,14 @@ async def commit_theme(
     it is kept in the theme record only. Raises :class:`ThemeError` (nothing written) or
     re-raises the write failure (after the rollback).
 
-    ``ticket`` (必須) — 記録の札。低い関数へ同じ札を渡す（巻き戻しも同じ札のまま）。"""
+    ``ticket`` (必須) — 記録の札。低い関数へ同じ札を渡す（巻き戻しも同じ札のまま）。
+    ``before_write(plan)`` — 確定する物が決まったあと・最初の書き込みの前に呼ぶ（確かめの①。
+    失敗は上へ上げる＝何も書かずに失敗）。"""
     ticket = _rt.require_ticket(ticket, "commit_theme")
     plan = await _plan_commit(client, root, body, at=at)
     await _require_live_evidence(client, plan.lines)
+    if before_write is not None:
+        await before_write(plan)
     prior_themes_text = read_themes_text(root)
     prior_counts = (_read_wired_text(root), _read_knowledge_text(root))
     minted: list[str] = []

@@ -37,10 +37,13 @@ from asterism import (
     crosswalk_runtime,
     graph_diff,
     query_tools,
+    record_store,
     relation_catalog,
     shared_vocab,
     themes,
 )
+from asterism import record_ticket as rt
+from asterism import records as rec
 from asterism.record_ticket import RecordTicket
 from asterism.shared_vocab import SharedTerm, normalize_label
 from asterism_step0.graph_propose import (
@@ -56,13 +59,16 @@ from asterism_api import chat_intent, chat_seed
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "SENTENCE_LIMIT",
     "PreparedTurn",
+    "RecordWriteFailed",
     "TurnRefused",
     "ai_text_turn",
     "apply_text_turn",
     "ask_history",
     "ask_remote",
     "blank_answer",
+    "classify_rows",
     "commit_body",
     "confirm",
     "confirm_only",
@@ -459,6 +465,101 @@ def _rel_short(rel: str) -> str:
     """関係名の正規化 — 述語の IRI／局所名 → 図の短い関係名（短い名はそのまま）。"""
     local = re.split(r"[/#]", rel.strip())[-1]
     return graph_diff.PRED_TO_REL.get(local) or rel
+
+
+class RecordWriteFailed(RuntimeError):
+    """確かめの記録（①）を書けなかった。操作は何も書かずに失敗する（今の正は変わらない）。"""
+
+
+#: 返事のカードが最初に見せる文の数（残りは折りたたみ。``ui/src/chat/ReplyCard.tsx`` と同じ）。
+SENTENCE_LIMIT = 6
+
+#: 確定する行の見分け（確かめを書く道が足しやすいように、行ごとに返す）。
+ROW_SENTENCE_SHOWN = "sentence-shown"  # 文があった行で、先頭 6 件に入る
+ROW_SENTENCE_COLLAPSED = "sentence-collapsed"  # 文はあるが折りたたみの中
+ROW_GROUNDING = "grounding"  # 接地の線など、機械が足す物（下書きの行の相手が概念でない）
+ROW_OTHER_TURN = "other-turn"  # ほかの手番が出した行
+ROW_UNKNOWN = "unknown"  # この手番の文に対応が取れない（出どころの印が無い）
+
+
+def classify_rows(turn: dict, draft: dict | None) -> dict[tuple[str, str, str], str]:
+    """下書きの関係の行ごとに、この手番の ✓ で確定するとき「画面に出ていた行か」を見分ける。
+
+    返りは ``{themes.draft_rel_key(from, rel, to): ROW_*}``。返事全体の ✓・論文の ✓・添えた表の ✓ が
+    確かめを書くようになったとき、``seen-by-person``／``decided-by-person``（内訳）を決めるのに使う
+    （今は 1 行の ✓ だけが確かめを書き、この関数の結果は使わない）。
+
+    * 行に手番の印（``turn``）があり、この手番でなければ ``other-turn``
+    * この手番の返事の ``ops``（文と 1 対 1）に当たれば、先頭 :data:`SENTENCE_LIMIT` 件まで
+      ``sentence-shown``・それより後ろは ``sentence-collapsed``
+    * 相手が下書きの概念の鍵でなければ（標準の語など）``grounding``
+    * それ以外（印も文も無い）は ``unknown``
+    """
+    out: dict[tuple[str, str, str], str] = {}
+    if not isinstance(draft, dict):
+        return out
+    keys = {str(c.get("key")) for c in draft.get("concepts") or [] if isinstance(c, dict)}
+    ops = [o for o in ((turn.get("reply") or {}).get("ops") or []) if isinstance(o, dict)]
+    index: dict[tuple[str, str, str], int] = {}
+    for i, o in enumerate(ops):
+        if o.get("from") is not None and o.get("rel") is not None and o.get("to") is not None:
+            k = themes.draft_rel_key(
+                str(o["from"]), _rel_short(str(o["rel"])), str(o["to"])
+            )
+            index.setdefault(k, i)
+    for r in draft.get("relations") or []:
+        if not isinstance(r, dict):
+            continue
+        k = themes.draft_rel_key(
+            str(r.get("from")), _rel_short(str(r.get("rel"))), str(r.get("to"))
+        )
+        stamped = r.get("turn")
+        if stamped and stamped != turn.get("id"):
+            out[k] = ROW_OTHER_TURN
+        elif k in index:
+            out[k] = ROW_SENTENCE_SHOWN if index[k] < SENTENCE_LIMIT else ROW_SENTENCE_COLLAPSED
+        elif str(r.get("to")) not in keys or str(r.get("from")) not in keys:
+            out[k] = ROW_GROUNDING
+        else:
+            out[k] = ROW_UNKNOWN
+    return out
+
+
+def _turn_model(session: dict, turn_id: Any) -> str:
+    """AI の行を出した手番のモデル名（無ければ ``unknown-model``）。"""
+    for t in session.get("turns") or []:
+        if t.get("id") == turn_id and t.get("model"):
+            return str(t["model"])
+    return "unknown-model"
+
+
+def _stamp_rows(root: Any, before: dict | None, after: dict | None, turn_id: str, at: str) -> None:
+    """この手番で増えた・変わった AI の行に、手番の id を足す（足すだけの欄 ``turn``）。"""
+    if not isinstance(after, dict):
+        return
+
+    def rows(d: dict | None) -> dict[tuple[str, str, str], dict]:
+        out: dict[tuple[str, str, str], dict] = {}
+        for r in (d or {}).get("relations") or []:
+            if isinstance(r, dict):
+                k = (str(r.get("from")), str(r.get("rel")), str(r.get("to")))
+                out[themes.draft_rel_key(*k)] = r
+        return out
+
+    old = rows(before)
+    changed = False
+    new_rel: list[dict] = []
+    for k, r in rows(after).items():
+        prev = old.get(k)
+        if r.get("by") == "ai" and (
+            prev is None or {a: b for a, b in prev.items() if a != "turn"}
+            != {a: b for a, b in r.items() if a != "turn"}
+        ):
+            r = {**r, "turn": turn_id}
+            changed = True
+        new_rel.append(r)
+    if changed:
+        themes.save_draft(root, {**after, "relations": new_rel, "updated_at": at})
 
 
 def _scope_gone(lg: str) -> TurnRefused:
@@ -1033,8 +1134,10 @@ def apply_text_turn(
     dismissed: list[dict],
     at: str,
     lang: str,
+    model: str | None = None,
 ) -> dict:
     """AI の答えを当てる（ロックの中・``session`` と下書きは**読み直した**もの）。返り = 手番。
+    ``model`` は答えた AI のモデル名（足すだけの欄。手番の ``model``・AI の行の ``turn`` の元）。
     ``session`` を書き換える（保存は呼ぶ側）。AI を待つあいだに人が直していたら、最新に当てる。"""
     lg = _lg(lang)
     text = prepared.text
@@ -1096,6 +1199,12 @@ def apply_text_turn(
         session, prepared, ai_result, theme=theme, draft=draft, root=root, existing=existing,
         dismissed=dismissed, at=at, lg=lg,
     )  # fmt: skip
+    if model:
+        turn["model"] = model
+    try:  # 記録の足す欄（失敗しても手番は進める）
+        _stamp_rows(root, draft, _current_draft(session, root), str(turn.get("id")), at)
+    except Exception:
+        logger.warning("chat turn: could not stamp the rows", exc_info=True)
     if scope_note is not None:
         turn["reply"]["notes"] = [*(turn["reply"].get("notes") or []), scope_note]
     return turn
@@ -1999,6 +2108,84 @@ def _guard_pending_paper(
             raise TurnRefused(409, _PENDING_PAPER[lg].format(name=name))
 
 
+async def _declare_only(
+    client: Any,
+    ticket: RecordTicket,
+    plan: Any,
+    wanted: list[dict],
+    session: dict,
+    at: str,
+) -> None:
+    """1 行の ✓ の確かめを書く（①）。押した行ごとに、その行の線への確かめ。
+
+    * 事実＝その行の線。提案した誰が＝行の出どころ（``ai``＝行を出した手番のモデル名／``human``）
+    * 線が今は無い → 新しく置く（``write``）。既にある → 根拠の追加（足す根拠があれば ``evidence``・
+      無ければ根拠 0 個の ``nothing``）
+    * 接地の線・一緒に入る両端の用語・``kt_`` の語には確かめを作らない（用語は線の提案の前提）
+    * 両端が下書きの概念でない行（標準の語に直に結ぶ行など）は、線が決まらないので書かない
+    失敗は :class:`RecordWriteFailed`（何も書かずに失敗）。"""
+    from asterism import confirmed_store as cs
+
+    by_key = {r.key: r for r in plan.rows}
+    confirmer = ticket.confirmer or (rec.AGENT_PERSON, "local-user")
+    for w in wanted:
+        f, t = by_key.get(str(w.get("from"))), by_key.get(str(w.get("to")))
+        if f is None or t is None:
+            continue
+        try:
+            pred = themes.relation_predicate(_rel_short(str(w.get("rel"))), f.kind, t.kind)
+        except Exception:
+            continue
+        ends = {f.iri, t.iri}
+        ln = next(
+            (
+                x
+                for x in plan.lines
+                if not x.machine and x.relation == pred and {x.source, x.target} == ends
+            ),
+            None,
+        )
+        if ln is None:
+            continue
+        exists = await themes._line_exists(client, ln)
+        if not exists:
+            intent, says, evidence = rt.INTENT_WRITE, "relation", tuple(ln.evidence)
+        else:
+            before = await themes._evidence_of(client, ln) if ln.evidence else set()
+            fresh = tuple(e for e in ln.evidence if e not in before)
+            intent = rt.INTENT_EVIDENCE if fresh else rt.INTENT_NOTHING
+            says, evidence = "evidence-added", fresh
+        pre = tuple(
+            rt.term_fact(r.iri)
+            for r in (f, t)
+            if not cs.is_stage_slug(shared_vocab.slug_of(r.iri) or "")
+        )
+        proposer = (
+            (rec.AGENT_AI, _turn_model(session, w.get("turn")))
+            if w.get("by") == "ai"
+            else confirmer
+        )
+        ticket.declare(
+            rt.Declaration(
+                verb=rec.VERB_CONFIRM,
+                fact=rt.line_fact(ln.source, ln.relation, ln.target),
+                at=at,
+                says=says,
+                evidence=evidence,
+                evidence_text=ln.reason or "",
+                presupposes=pre,
+                proposer=proposer,
+                kind=rec.KIND_SEEN_BY_PERSON,
+                intent=intent,
+            )
+        )
+    try:
+        await record_store.begin(client, ticket)
+    except Exception as exc:
+        logger.warning("chat confirm: could not write the record", exc_info=True)
+        raise RecordWriteFailed(str(exc)) from exc
+
+
 async def confirm_only(
     session: dict,
     turn_id: str,
@@ -2098,8 +2285,14 @@ async def confirm_only(
     body["batch"] = turn["batch"]
     notes = [n for n in turn["reply"].get("notes") or [] if n.get("kind") != "commit_error"]
     snapshot = copy.deepcopy(draft)  # commit_theme は通ると下書きを消す。後段で落ちたら書き戻す
+
+    async def first_write(plan: Any) -> None:  # 確かめの①（確定する物が決まったあと・書く前）
+        await _declare_only(client, ticket, plan, wanted, session, at)
+
     try:
-        out = await themes.commit_theme(client, root, body, at=at, ticket=ticket)
+        out = await themes.commit_theme(
+            client, root, body, at=at, ticket=ticket, before_write=first_write
+        )
     except themes.ThemeError as exc:
         turn["reply"]["notes"] = [*notes, note("commit_error", str(exc))]
         return turn, None

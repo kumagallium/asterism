@@ -1082,7 +1082,15 @@ async def list_confirmations(
     s = rec.normalize_time(since) if since else ""
     u = rec.normalize_time(until) if until else ""
     out: list[dict[str, Any]] = []
+    # 同じまとまりを別の札が開き直すと開始時刻が複数になり、行が重なる。確かめごとに 1 行にし、
+    # 開始時刻は早い方を取る
+    seen_rows: dict[str, dict[str, Any]] = {}
     for b in rows:
+        cid = _v(b, "c")
+        prev = seen_rows.get(cid)
+        if prev is None or (_v(b, "bstart") and _v(b, "bstart") < _v(prev, "bstart")):
+            seen_rows[cid] = b
+    for b in seen_rows.values():
         fid = (_v(b, "pf") or _v(b, "af")).rsplit("/", 1)[-1]
         f = index.get(fid)
         at = rec.normalize_time(_v(b, "at"))
@@ -1211,6 +1219,7 @@ class PendingItem:
     kind: str = ""
     fact: rt.FactRef | None = None
     proposal: str = ""  # 提案の IRI（``on == "proposal"``）
+    evidence: tuple[str, ...] = ()  # 提案の根拠（``intent == "evidence"`` の片づけが使う）
 
 
 #: 片づけの判定。``settle``（閉じる）／``abort``（消す）／``keep``（判断できない・書きかけのまま）。
@@ -1228,6 +1237,22 @@ async def proposal_ids_of_fact(client: Any, fact_id: str) -> list[str]:
         f"SELECT DISTINCT ?p WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
         f"?p a <{rec.rec('Proposal')}> ; "
         f"<{rec.rec('fact')}> <{_iri(rec.RESOURCE_FACT, fact_id)}> }} }}",
+    )
+    return sorted(_v(b, "p").rsplit("/", 1)[-1] for b in rows)
+
+
+async def confirmed_proposals_in_batch_key(client: Any, batch_key: str) -> list[str]:
+    """そのまとまりの鍵（入口は問わない）の提案のうち、確かめ（``confirm``）がある物の ID。
+    話の確認済みの手番の取り消しが相手にする（提案が無ければ空＝何も書かない）。"""
+    if not batch_key:
+        return []
+    R = rec.rec
+    rows = await _rows(
+        client,
+        f"SELECT DISTINCT ?p WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?p a <{R('Proposal')}> ; <{R('batch')}> ?b . ?b <{R('batchKey')}> {_lit(batch_key)} . "
+        f"?c <{R('of')}> ?p ; <{R('verb')}> {_lit(rec.VERB_CONFIRM)} ; "
+        f"<{R('state')}> {_lit(rec.STATE_SETTLED)} }} }}",
     )
     return sorted(_v(b, "p").rsplit("/", 1)[-1] for b in rows)
 
@@ -1258,6 +1283,14 @@ async def pending_details(client: Any) -> list[PendingItem]:
         f"<{R('fact')}> ?f }} }}",
     )
     fact_of_proposal = {_v(b, "p"): _v(b, "f").rsplit("/", 1)[-1] for b in pf}
+    ev_rows = await _rows(
+        client,
+        f"SELECT ?p ?e WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ ?p a <{R('Proposal')}> ; "
+        f"<{R('evidence')}> ?e }} }}",
+    )
+    evidence_of: dict[str, list[str]] = defaultdict(list)
+    for b in ev_rows:
+        evidence_of[_v(b, "p")].append(_v(b, "e"))
     out: list[PendingItem] = []
     for b in rows:
         iri = _v(b, "c")
@@ -1287,6 +1320,7 @@ async def pending_details(client: Any) -> list[PendingItem]:
                 kind=_v(b, "kd"),
                 fact=fact,
                 proposal=_v(b, "of"),
+                evidence=tuple(sorted(evidence_of.get(_v(b, "of"), []))),
             )
         )
     return sorted(out, key=lambda i: i.id)

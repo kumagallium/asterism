@@ -38,11 +38,13 @@ from asterism import (
     crosswalk_runtime,
     evidence,
     ledger_answer,
+    record_store,
     records,
     shared_vocab,
     sky_view,
     themes,
 )
+from asterism import record_ticket as rt
 from asterism.record_ticket import RecordTicket
 from asterism.subjects import valid_dataset_id
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
@@ -263,6 +265,47 @@ def register_chat(
 
     def _client() -> OxigraphClient:
         return app.state.client
+
+    async def _sweep(client: Any, items: list[record_store.PendingItem]) -> dict[str, str]:
+        """起動時の片づけの決まり（契約 §3.3「話・論文の ✓」「話の取り消し」）。
+
+        * ✓ で新しく置くつもりだった線（``write``）: 線がストアにあれば閉じ・無ければ消す
+        * 根拠の追加（``evidence``）: 足すはずだった根拠のどれかが線にあれば閉じ・無ければ消す
+        * 何も足さない（``nothing``）・取り消し（``revert``）: 話の手番が確認済み／取り消し済みに
+          なっていれば閉じ・なっていなければ消す（話が読めなければ書きかけのまま）"""
+        from asterism.crosswalk_runtime import ALIGNMENT_GRAPH, _alignment_iri
+
+        lines = await record_store.read_store_facts(client, rt.KIND_LINES)
+        out: dict[str, str] = {}
+        for it in items:
+            ok: bool | None
+            if it.intent == rt.INTENT_WRITE and it.fact is not None:
+                ok = it.fact.id in lines
+            elif it.intent == rt.INTENT_EVIDENCE and it.fact is not None:
+                s, t, r = it.fact.parts
+                res = await client.sparql_select(
+                    f"SELECT ?e WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{_alignment_iri(s, r, t)}> "
+                    f"<http://www.w3.org/ns/prov#wasDerivedFrom> ?e }} }}"
+                )
+                have = {b["e"]["value"] for b in res.get("results", {}).get("bindings", [])}
+                ok = bool(have & set(it.evidence))
+            elif it.intent in (rt.INTENT_NOTHING, "revert"):
+                found = chat_sessions.turn_of_batch(root, it.batch_key)
+                if found is None:
+                    continue  # 話が無い・読めない。書きかけのまま
+                sess = chat_sessions.load_session(root, found["session_id"]) or {}
+                turns = sess.get("turns") or []
+                st = next((t.get("state") for t in turns if t.get("id") == found["turn_id"]), None)
+                ok = st == ("confirmed" if it.intent == rt.INTENT_NOTHING else "reverted")
+            else:
+                continue
+            out[it.id] = record_store.SWEEP_SETTLE if ok else record_store.SWEEP_ABORT
+        return out
+
+    if not hasattr(app.state, "record_sweepers"):
+        app.state.record_sweepers = {}
+    app.state.record_sweepers[records.ENTRY_CHAT] = _sweep
+    app.state.record_sweepers[records.ENTRY_PAPER] = _sweep
 
     def _now() -> str:
         return datetime.now(UTC).isoformat()
@@ -932,6 +975,7 @@ def register_chat(
                         dismissed=dismissed,
                         at=_now(),
                         lang=body.lang,
+                        model=model or None,
                     )
                 except chat_turns.TurnRefused as exc:
                     raise _refused(exc) from exc
@@ -1047,6 +1091,8 @@ def register_chat(
                             )  # fmt: skip
                     except chat_turns.TurnRefused as exc:
                         raise _refused(exc) from exc
+                    except chat_turns.RecordWriteFailed as exc:  # ①（何も書いていない）
+                        raise HTTPException(503, "確かめの記録を書けませんでした") from exc
                     except Exception as exc:  # 書き込みの失敗（commit_theme は巻き戻し済み）
                         logger.warning("chat confirm failed", exc_info=True)
                         raise HTTPException(502, f"theme write failed: {exc}") from exc
@@ -1298,13 +1344,37 @@ def register_chat(
                     "reverted": [target["id"]],
                 }
             )
+        at = _now()
         try:
+            # その手番のまとまりの提案に確かめがある行だけ、取り消す（提案が無い＝前から在る物は
+            # 何も書かない）。①は書き換えの前
+            for pid in await record_store.confirmed_proposals_in_batch_key(
+                _client(), str(target.get("batch") or "")
+            ):
+                ticket.declare(
+                    rt.Declaration(
+                        verb=records.VERB_UNCONFIRM,
+                        fact=None,
+                        at=at,
+                        proposal_id=pid,
+                        kind=records.KIND_DECIDED_BY_PERSON,
+                        basis=records.BASIS_NO_FINGERPRINT,
+                        intent="revert",
+                    )
+                )
+            try:
+                await record_store.begin(_client(), ticket)
+            except Exception as exc:
+                logger.warning("chat revert: could not write the record", exc_info=True)
+                raise HTTPException(503, "確かめの記録を書けませんでした") from exc
             turn, undone, reverted = await chat_turns.revert_confirmed(
-                session, target["id"], client=_client(), root=root, at=_now(), lang=lang,
+                session, target["id"], client=_client(), root=root, at=at, lang=lang,
                 ticket=ticket,
             )
         except chat_turns.TurnRefused as exc:
             raise _refused(exc) from exc
+        except HTTPException:
+            raise
         except Exception as exc:  # ストアの書き込みの失敗
             logger.warning("chat revert confirmed failed", exc_info=True)
             raise HTTPException(502, f"revert failed: {exc}") from exc

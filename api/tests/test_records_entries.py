@@ -3,7 +3,6 @@
 本物の ``pyoxigraph.Store`` を差し込んで、``GET /api/records`` の行・検査を見る。例は作り物。
 """
 
-# ruff: noqa: RUF001, E501
 from __future__ import annotations
 
 from pathlib import Path
@@ -17,7 +16,7 @@ from fastapi.testclient import TestClient
 from asterism_api.main import build_app
 
 from .test_ingest import _AUTH, _settings
-from .test_knowledge_relations import _Env, _StubAI, _terms_bundle
+from .test_knowledge_relations import _Env, _StubAI
 from .test_upper_questions import _OxClient
 
 ox = pytest.importorskip("pyoxigraph")
@@ -55,7 +54,9 @@ def _rows(client: TestClient) -> dict[str, dict]:
 
 
 def _live(client: TestClient) -> dict:
-    return next(r for r in _rows(client).values() if r["state"] == "relation" and r["rel"] == "makes")
+    return next(
+        r for r in _rows(client).values() if r["state"] == "relation" and r["rel"] == "makes"
+    )
 
 
 def _shown(row: dict) -> dict:
@@ -244,7 +245,10 @@ def test_the_sweep_removes_a_write_whose_ledger_never_changed(tmp_path: Path) ->
         out = asyncio.run(record_store.sweep_pending(c, env.app.state.record_sweepers))
         assert out["aborted"] == 1
         assert _records(client, entry="knowledge") == []
-        assert asyncio.run(record_store.sweep_pending(c, env.app.state.record_sweepers))["pending"] == 0
+        assert (
+            asyncio.run(record_store.sweep_pending(c, env.app.state.record_sweepers))["pending"]
+            == 0
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -268,3 +272,115 @@ def test_removing_an_import_retracts_under_a_machine_ticket(tmp_path: Path) -> N
         assert removed and all(x["by"].startswith("machine:") for x in removed)
         assert not any(x["by"].startswith("person:") for x in rows if x["outcome"] == "removed")
         assert _check(client)["mismatches"]["X1"]["count"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 話の 1 行の ✓
+
+
+def _chat_env(tmp_path: Path):
+    """本物の Oxigraph を差し込んだ話の環境（``test_chat_scope`` の AI の台本を使う）。"""
+    from tests.test_chat_scope import _ScopeLLM
+    from tests.test_themes_api import KEY
+    from tests.test_themes_api import _settings as theme_settings
+
+    store = ox.Store()
+    llm = _ScopeLLM()
+    app = build_app(
+        theme_settings(tmp_path),
+        oxigraph_client=_OxClient(store),
+        start_watcher=False,
+        llm_factory=lambda key: llm,
+    )
+    return TestClient(app, headers={**_AUTH, **KEY}), store
+
+
+def _one_row_confirm(tmp_path: Path):
+    from asterism import themes
+
+    from tests.test_chat_api import _say
+    from tests.test_chat_scope import _approved_session
+
+    client, store = _chat_env(tmp_path)
+    root = tmp_path / "registry"
+    client.__enter__()
+    sid, iris = _approved_session(client)
+    out = _say(client, sid, "ナノ析出物を足して", scope={"node": "t|" + iris["格子熱伝導率"]})
+    turn = out["turn"]
+    draft = themes.load_draft(root, out["session"]["draft_id"])
+    lattice = next(c["key"] for c in draft["concepts"] if c["label_ja"] == "格子熱伝導率")
+    only = {"relations": [{"from": "n1", "rel": "lowers", "to": lattice}], "concepts": []}
+    return client, sid, turn, only
+
+
+def test_one_row_confirm_writes_a_seen_by_person_record_for_the_line(tmp_path: Path) -> None:
+    client, sid, turn, only = _one_row_confirm(tmp_path)
+    with client:
+        r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only})
+        assert r.status_code == 200 and r.json()["commit"] is not None, r.text
+        rows = [x for x in _records(client, entry="chat") if x["fact"]["kind"] == "line"]
+        assert len(rows) == 1
+        got = rows[0]
+        assert got["verb"] == "confirm" and got["kind"] == records.KIND_SEEN_BY_PERSON
+        assert got["state"] == "settled" and got["placed"] is True
+        assert got["proposal"]["says"] == "relation"
+        assert got["proposal"]["by"]["kind"] == "ai"
+        # 確かめた時刻は手番の commit.at と同じ値
+        from asterism import chat_sessions
+
+        sess = chat_sessions.load_session(tmp_path / "registry", sid)
+        t = next(x for x in sess["turns"] if x["id"] == turn["id"])
+        assert got["when"] == records.normalize_time(t["confirmed"][0]["at"])
+        # 一緒に入る両端の用語には確かめを作らない
+        assert [x for x in _records(client) if x["fact"]["kind"] == "term"] == []
+        rep = _check(client)
+        assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+        # 用語は線の提案の前提として確認済み（R2 の前提だけ）。置かれていて確かめが無い線は無い
+        assert rep["reports"]["R1"]["count"] == 0
+
+
+def test_one_row_confirm_fails_when_the_first_write_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, sid, turn, only = _one_row_confirm(tmp_path)
+    with client:
+
+        async def boom(*a: Any, **k: Any) -> None:
+            raise RuntimeError("store down")
+
+        def n_placed() -> int:
+            return len(client.get("/api/records/placements", params={"limit": 1000}).json()["rows"])
+
+        before = n_placed()
+        monkeypatch.setattr(record_store, "begin", boom)
+        r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only})
+        assert r.status_code == 503, r.text
+        monkeypatch.undo()
+        # 今の正は変わらない: 線も用語も増えていない・手番は提案のまま
+        assert n_placed() == before
+        from asterism import chat_sessions
+
+        sess = chat_sessions.load_session(tmp_path / "registry", sid)
+        assert next(x for x in sess["turns"] if x["id"] == turn["id"])["state"] == "proposed"
+
+
+def test_revert_of_a_confirmed_turn_writes_unconfirm_only_where_a_proposal_exists(
+    tmp_path: Path,
+) -> None:
+    client, sid, turn, only = _one_row_confirm(tmp_path)
+    with client:
+        r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only})
+        assert r.status_code == 200
+        # 返事全体も確認して、確認済みの手番にしてから戻す
+        r2 = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={})
+        assert r2.status_code == 200, r2.text
+        rv = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/revert")
+        assert rv.status_code == 200, rv.text
+        rows = _records(client, entry="chat")
+        verbs = sorted(x["verb"] for x in rows)
+        assert verbs.count("unconfirm") == 1 and verbs.count("confirm") == 1
+        un = next(x for x in rows if x["verb"] == "unconfirm")
+        assert un["kind"] == records.KIND_DECIDED_BY_PERSON
+        assert un["basis"] == records.BASIS_NO_FINGERPRINT
+        rep = _check(client)
+        assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
