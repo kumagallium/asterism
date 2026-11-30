@@ -6219,7 +6219,9 @@ def build_app(
             logger.warning("human relations load failed (continuing)", exc_info=True)
         # 記録: 書きかけの片づけ（この段では枠だけ）→ 4 種類の置かれているかの写し。
         try:
-            await record_store_mod.sweep_pending(client)
+            await record_store_mod.sweep_pending(
+                client, getattr(app.state, "record_sweepers", None)
+            )
             await record_store_mod.sync_placements(client)
         except Exception:
             logger.warning("record sync at startup failed (continuing)", exc_info=True)

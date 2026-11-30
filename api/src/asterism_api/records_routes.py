@@ -6,8 +6,8 @@ ADR ``docs/architecture/proposal-confirmation-model.md`` の「引く口」。�
   いつ・言葉と種類・ページ
 * ``GET /api/records/placements`` — 置いた記録の行（事実・種類・いつ）
 * ``GET /api/records/facts/{id}`` — 1 つの事実の提案・確かめ・置いた記録・結びと、2 つの軸の今の状態
-* ``GET /api/records/check`` — 検査。X1（ストアと置いた記録）・X2（書きかけ）・R2（置かれているが
-  確かめが無い）。X3・R1・R3 は、確かめを書く入口が入ったときに埋める（形だけ返す）
+* ``GET /api/records/check`` — 検査。X1（ストアと置いた記録）・X2（書きかけ）・X3（台帳で確認済みなのに確かめが無い）・
+  R1（確かめはあるのに置かれていない）・R2（置かれているが確かめが無い）・R3（取り下げたのに公開へ戻った版）
 
 鍵は書き込みの鍵と同じ依存（``write_auth``）。デスクトップは、今の単一ユーザーの扱いのまま。
 """
@@ -115,7 +115,12 @@ def register_records(
     @app.get("/api/records/check", dependencies=list(write_auth))
     async def records_check(request: Request) -> JSONResponse:
         try:
-            out = await record_store.check(_client(request))
+            reader = None
+            if cfg is not None and getattr(cfg, "registry_root", None) is not None:
+                from asterism_api.knowledge_review import make_ledger_reader
+
+                reader = make_ledger_reader(cfg.registry_root)
+            out = await record_store.check(_client(request), ledger_reader=reader)
         except HTTPException:
             raise
         except Exception as exc:

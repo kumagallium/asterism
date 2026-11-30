@@ -20,6 +20,7 @@ from asterism import confirmed_store as cs
 from asterism import knowledge_bundle as kb
 from asterism import pair_relations as pr
 from asterism import record_store, records
+from asterism.record_ticket import RecordTicket
 from fastapi import FastAPI
 
 from asterism_api import registry
@@ -63,6 +64,7 @@ async def sync_ledger(
     *,
     focus: Iterable[str] = (),
     save: bool = True,
+    ticket: RecordTicket | None = None,
 ) -> tuple[dict, dict]:
     """1 回分（最大 50 件）を置いて、台帳に結果を写して保存する。
 
@@ -89,14 +91,25 @@ async def sync_ledger(
     try:
         # 記録の札: 知識の同期は機械の処理（置く線と ``kt_`` の語は人が見ていない）。
         # 札はここで開いて閉じる（置かれているかの写しは閉じるときに行う）
-        async with _lock(app), record_store.machine_ticket(
-            client, records.ENTRY_KNOWLEDGE, origin=records.ORIGIN_MACHINE_ADDED
-        ) as ticket:
-            new, rep = await cs.sync(
-                client, root, ledger, copy, claim_graph=graph, focus=focus_keys,
-                title=(meta.get("knowledge_source") or {}).get("title"), save=_save,
-                ticket=ticket,
-            )
+        # 人の札の中から呼ばれたとき（確認の口）は、その札の中で ``machine-added`` として置く
+        # （押した組の線は呼び手が ``declared`` に直す。同期が置くほかの組の線は ``machine-added``）
+        if ticket is not None:
+            async with _lock(app):
+                with ticket.origin_as(records.ORIGIN_MACHINE_ADDED):
+                    new, rep = await cs.sync(
+                        client, root, ledger, copy, claim_graph=graph, focus=focus_keys,
+                        title=(meta.get("knowledge_source") or {}).get("title"), save=_save,
+                        ticket=ticket,
+                    )
+        else:
+            async with _lock(app), record_store.machine_ticket(
+                client, records.ENTRY_KNOWLEDGE, origin=records.ORIGIN_MACHINE_ADDED
+            ) as own:
+                new, rep = await cs.sync(
+                    client, root, ledger, copy, claim_graph=graph, focus=focus_keys,
+                    title=(meta.get("knowledge_source") or {}).get("title"), save=_save,
+                    ticket=own,
+                )
         out = rep.summary()
         mine = [f for f in out["failed"] if f["key"] in set(focus_keys)]
         out["backlog_failed"] = len(out["failed"]) - len(mine)
