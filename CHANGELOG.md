@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.75.0](https://github.com/kumagallium/asterism/compare/v0.74.0...v0.75.0) - 2026-11-30
+
+- docs(manual): v0.74.0 の節目とバッジ（問いの入口・写し直しで増えた分） by @kumagallium in https://github.com/kumagallium/asterism/pull/864
+- feat(mcp): 指標の一覧 list_metrics を足し、動いている間に足した道具を /mcp に出す（M1） by @kumagallium in https://github.com/kumagallium/asterism/pull/862
+- feat: 操作の目録を足す — 外の MCP を呼ぶ 4 つの道を行として読めるようにする（O0・説明だけ） by @kumagallium in https://github.com/kumagallium/asterism/pull/863
+- feat: 取り込み元の目録を足す — 設定の説明の部分だけを行にし、道具の役をサーバごとに持てるようにする（S0） by @kumagallium in https://github.com/kumagallium/asterism/pull/866
+- refactor(validate): 設計の検査を今の道で働く物だけにする（T1・T3・T6・T8 を外し、T2 を生かす） by @kumagallium in https://github.com/kumagallium/asterism/pull/865
+
 ## [v0.74.0](https://github.com/kumagallium/asterism/compare/v0.73.0...v0.74.0) - 2026-11-30
 
 - feat: チャットの右の「問い」と用語のタブに、取り込み元の答えられる問いを出す（問いの入口） by @kumagallium in https://github.com/kumagallium/asterism/pull/859
