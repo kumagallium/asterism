@@ -48,6 +48,7 @@ from asterism_mcp.tools import (
     SparqlNotReadOnlyError,
     answer_knowledge_question,
     dataset_descriptions,
+    list_operations,
     list_relations,
     provenance_of,
     schema_summary,
@@ -306,6 +307,25 @@ def build_server(
     )
     async def _list_relations() -> dict[str, object]:
         return await list_relations(get_client())
+
+    @mcp.tool(
+        name="list_operations",
+        description=(
+            "Return the catalog of OPERATIONS — the calls this app makes to outside "
+            "MCP servers (its sources and its home) — as structured data. Each "
+            "operation has a sentence form, direction (read / write), the target "
+            "it reaches by ROLE (target_server: source | home, target_role: list | "
+            "get | knowledge | add), the kinds it takes and returns, how those "
+            "kinds map onto the tool's arguments and result (args, returns), who "
+            "calls it today (caller), the approval it needs and whether it can be "
+            "undone. Takes no arguments. DESCRIPTIVE ONLY: you cannot run an "
+            "operation through this server, and a row is not permission to call "
+            "anything. Returns {operations, kinds, source} where source is 'store' "
+            "or 'code' (built-in fallback)."
+        ),
+    )
+    async def _list_operations() -> dict[str, object]:
+        return await list_operations(get_client())
 
     @mcp.tool(
         name="list_metrics",

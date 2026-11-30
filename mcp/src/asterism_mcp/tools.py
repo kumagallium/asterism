@@ -1448,3 +1448,17 @@ async def list_relations(client: OxigraphClient) -> dict[str, Any]:
         "predicates": stored["predicates"],
         "source": "store",
     }
+
+
+# ----------------------------------------------------------------------------
+# list_operations — 操作の目録を構造のまま返す（説明だけ。実行の根拠ではない）
+# ----------------------------------------------------------------------------
+
+
+async def list_operations(client: OxigraphClient) -> dict[str, Any]:
+    """操作の目録 ``{"operations", "kinds", "source"}``（``GET /api/operations`` と同じ形）。
+
+    正本はストア。読めない・空・形が壊れていればコードの目録（``source`` = ``"code"``）。"""
+    from asterism import operation_store
+
+    return await operation_store.listing(client)
