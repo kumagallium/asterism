@@ -1,11 +1,11 @@
 {
-  "version": "0.73.0",
-  "notes": "<!-- Release notes generated using configuration in .github/release.yml at 132bf9884f1163e2f0fb4708d69d875c48e3ad2c -->\n\n## What's Changed\n* feat: 「言えない」に関係の種類の名前を書かせて台帳に残す（R1） by @kumagallium in https://github.com/kumagallium/asterism/pull/850\n* feat: 言えなかった関係の種類を束ね、知識グラフの候補のタブに並べる（R2） by @kumagallium in https://github.com/kumagallium/asterism/pull/852\n* feat: 人が関係を足す口をストアに作り、確認・確定・読み戻しで使えるようにする（R3a） by @kumagallium in https://github.com/kumagallium/asterism/pull/853\n* feat: 組ごとに関係を選ぶ AI に、人が足した関係を別名で渡す（R3b） by @kumagallium in https://github.com/kumagallium/asterism/pull/854\n* feat(ui): 候補のタブで、言えなかった関係の種類から関係を足し、直す・使うのをやめる・削除できるようにする（R3c） by @kumagallium in https://github.com/kumagallium/asterism/pull/855\n* feat: 足した関係で、同じ種類の言えなかった組だけをボタンで AI に判定し直す（R4） by @kumagallium in https://github.com/kumagallium/asterism/pull/856\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.72.0...v0.73.0",
-  "pub_date": "2026-11-22T13:29:34Z",
+  "version": "0.74.0",
+  "notes": "<!-- Release notes generated using configuration in .github/release.yml at 107a2e82e605830f269250fbcbbfc89b5f9a0930 -->\n\n## What's Changed\n* feat: チャットの右の「問い」と用語のタブに、取り込み元の答えられる問いを出す（問いの入口） by @kumagallium in https://github.com/kumagallium/asterism/pull/859\n* feat: 写し直しの結果に、前回から増えた分と新しい用語がつながった割合を出す（14f 育つ） by @kumagallium in https://github.com/kumagallium/asterism/pull/860\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.73.0...v0.74.0",
+  "pub_date": "2026-11-30T03:40:36Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcWJGMHEwT0NQWXZmb3BZL0NBbXI1K2pJSUhlcWNUSHRqdkZlTjdvVjhSWkQrVXhsQWZmR0k1SnBVRy9hUHhvMDg1R1lUUHdkNkNPZElaaDRMc0ZLSVFjPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1MzU0MTc0CWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6Ck9pak9VM29IWnhEMXpTUVhncjJqZzlJaDZDb0hxZVdacE1pZ3hWZVZxS284bTdlK0U4TjdHTlpvbnM2VUJYWEVjTTZ0REZ3M1dJaWdNNXBDVHpwc0FnPT0K",
-      "url": "https://github.com/kumagallium/asterism/releases/download/v0.73.0/Asterism_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcWRXMkxBK2lGYUdIcmw0NkxEZGp1dS9aYm1QYVh5MmE5dUgwYnlGRXJDaW9uZ0paUU5Nd2tHbWVWNGhjSENiY1YxcEo3MlZMYlBNRWtIVW53MlVlR3dnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MDEwMDM2CWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6CnIxeVFMeFdkeFoxa0Y1aHcwWUNVY3JPa3p4akdLV0xCRFNNYXJRRTdORjFBVXZmWExlZmdyckZWSllaUzJLWkRVZmw5NWYrN2xrNzMySnArUUIzMEJBPT0K",
+      "url": "https://github.com/kumagallium/asterism/releases/download/v0.74.0/Asterism_aarch64.app.tar.gz"
     }
   }
 }
