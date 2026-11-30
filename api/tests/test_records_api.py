@@ -74,8 +74,8 @@ def test_startup_copies_once_in_order_and_everything_matches(tmp_path: Path) -> 
     with TestClient(app, headers=_AUTH) as client:
         report = _check(client)
         assert report["ok_so_far"] is True and report["mismatches"]["X1"]["count"] == 0
-        # 未実装の項（X3・R1・R3）があるうちは、全体の合否は言わない
-        assert report["ok"] is None and report["implemented_all"] is False
+        # X3（台帳・話・論文）・R1・R3 が全部入った: 全体の合否を言う
+        assert report["ok"] is True and report["implemented_all"] is True
         rows = _placements(client, kind=records.FACT_CATALOG_ITEM)
         # 最初の写しは空のストアに対して先に走り、種まきは「同梱の見本」として置いた記録になる
         assert rows and {r["origin"] for r in rows} == {records.ORIGIN_BUILT_IN}
@@ -370,8 +370,8 @@ def test_check_reports_a_difference_made_without_a_ticket(tmp_path: Path) -> Non
         )
         report = _check(client)
         assert report["mismatches"]["X1"]["count"] == 1 and report["ok_so_far"] is False
-        assert report["ok"] is None
-        # X3 は知識（台帳）の分だけ・R1・R3 は実装済み。全体の合否は話の分が入るまで言わない
+        assert report["ok"] is False and report["implemented_all"] is True
+        # X3（台帳・話・論文）・R1・R3 は実装済み。食い違いがあれば全体の合否は落ちる
         assert report["mismatches"]["X3"]["implemented"] is True
         assert report["mismatches"]["X3"]["covers"][0] == "knowledge"
         assert report["reports"]["R1"]["implemented"] is True
