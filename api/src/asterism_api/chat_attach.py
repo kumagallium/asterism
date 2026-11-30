@@ -56,6 +56,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DOCUMENT_EXTS",
     "TABLE_EXTS",
+    "TEXT_TABLE_EXTS",
     "add_questions",
     "confirm_attach",
     "confirm_suggestion",
@@ -78,8 +79,12 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+#: 装置が出すテキストの表（区切り・文字コード・前置きの行は ``/api/inspect`` が見分ける。
+#: ``asterism.dialect.LEGACY_SUFFIXES`` と同じ）。拡張子だけでは表かどうか分からないので、
+#: 読んでみて列が 2 つ未満なら断る（:func:`refuse_text_that_is_not_a_table`）
+TEXT_TABLE_EXTS = (".txt", ".dat", ".asc")
 #: 添えられる表の拡張子
-TABLE_EXTS = (".csv", ".tsv", ".xlsx", ".xls", ".json")
+TABLE_EXTS = (".csv", ".tsv", ".xlsx", ".xls", ".json", *TEXT_TABLE_EXTS)
 #: 添えられる論文（文書）の拡張子 — ``main._DOCUMENT_SOURCE_SUFFIXES`` と同じ（ずれたら落ちる）
 DOCUMENT_EXTS = (".pdf", ".docx", ".xml")
 _DOCO = "http://purl.org/spar/doco/"
@@ -130,7 +135,16 @@ _T: dict[str, dict[str, str]] = {
         "leftover": "取り込んだデータを片づけられませんでした",
         "ingest_stop": "取り込みの途中で止まりました。表の中身を確かめて、もう一度添えてください。",
         "unsupported": (
-            "この形式は添えられません（表は CSV・Excel・JSON、論文は PDF・Word・JATS XML）"
+            "この形式は添えられません（表は CSV・Excel・JSON・装置が出力したテキスト"
+            "〔.txt / .dat / .asc〕、論文は PDF・Word・JATS XML）"
+        ),
+        "not_a_table": (
+            "「{name}」は表として読めませんでした（列の区切りを見分けられません）。"
+            "区切りがそろった表のテキストだけ添えられます。"
+        ),
+        "header_numeric": (
+            "「{name}」の見出しの行が数値に見えます（{columns}）。1 行目がデータなら、"
+            "見出しの行を足してから添え直してください。"
         ),
         "mixed": "表と論文は別々に添えてください",
         "pdf_unavailable": (
@@ -205,7 +219,16 @@ _T: dict[str, dict[str, str]] = {
         "leftover": "Could not clean up the data that was loaded",
         "ingest_stop": "Loading stopped partway. Check the table and attach it again.",
         "unsupported": (
-            "This format can't be attached (tables: CSV, Excel, JSON; papers: PDF, Word, JATS XML)"
+            "This format can't be attached (tables: CSV, Excel, JSON, instrument text exports "
+            "[.txt / .dat / .asc]; papers: PDF, Word, JATS XML)"
+        ),
+        "not_a_table": (
+            "\"{name}\" could not be read as a table (no consistent column separator was "
+            "found). Only text files that hold a table with aligned columns can be attached."
+        ),
+        "header_numeric": (
+            "The header row of \"{name}\" looks numeric ({columns}). If the first row is "
+            "data, add a header row and attach the file again."
         ),
         "mixed": "Please attach tables and papers separately",
         "pdf_unavailable": (
@@ -367,16 +390,74 @@ def column_rows(res: httpx.Response) -> list[dict]:
     return rows
 
 
+def is_text_table_name(name: str) -> bool:
+    return name.lower().endswith(TEXT_TABLE_EXTS)
+
+
+def _table_columns(rows: list[dict], source: str) -> list[str]:
+    return [r["column"] for r in rows if r["source"] == source and r["origin"] == "table"]
+
+
+def refuse_text_that_is_not_a_table(rows: list[dict], shown: dict[str, str]) -> None:
+    """装置のテキスト（.txt・.dat・.asc）で、読んでみて列が 2 つ未満のものは断る。
+
+    拡張子だけでは表かどうか分からない（メモや議事録も ``.txt``）。区切りを見分けられなかった
+    テキストは 1 行＝1 列の「表」として読まれ、そのまま進むと文章の 1 行目が列名・ID になった
+    データセットができる。ここで止めて、何が起きたかを言う。CSV・Excel の 1 列の表は今まで
+    どおり通す（そちらは人が表として作った物）。"""
+    for source, name in shown.items():
+        if is_text_table_name(source) and len(_table_columns(rows, source)) < 2:
+            raise AttachError("not_a_table", f"{source}: fewer than 2 columns", name=name)
+
+
+#: 数値の書き方（符号・小数・指数）。``float()`` は ``nan``・``inf``・``1_000`` も
+#: 数と読むので使わない
+_NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")
+
+
+def _is_number(s: str) -> bool:
+    return _NUMBER.fullmatch(s.strip()) is not None
+
+
+def numeric_headers(rows: list[dict], shown: dict[str, str]) -> list[tuple[str, list[str]]]:
+    """装置のテキストで、見出しが全部数値に見える表（``[(人が付けた名前, 列名)]``）。
+
+    見出しの無い測定ファイルは、1 行目のデータが見出しとして読まれる（1 行ぶんのデータが
+    消え、列名が ``300.0`` のようになる）。機械には見出しかデータか決められないので、
+    止めずに 1 行で知らせる（公開するのは人）。CSV・Excel には出さない（年を列名にした
+    横持ちの表 ``2020,2021,2022`` は見出しが数値で正しい）。"""
+    out: list[tuple[str, list[str]]] = []
+    for source, name in shown.items():
+        if not is_text_table_name(source):
+            continue
+        columns = _table_columns(rows, source)
+        if columns and all(_is_number(c) for c in columns):
+            out.append((name, columns))
+    return out
+
+
+def _header_notes(lang: str, rows: list[dict], shown: dict[str, str]) -> list[dict]:
+    return [
+        chat_turns.note(
+            "shape",
+            text(lang, "header_numeric", name=name, columns="・".join(columns[:5])),
+        )
+        for name, columns in numeric_headers(rows, shown)
+    ]
+
+
 # ---- scripted client ---------------------------------------------------------------------------
 
 
 class AttachError(Exception):
-    """走者が止まった理由（``kind``: ``failed`` | ``ingest_stop``）。``detail`` はログだけ。"""
+    """走者が止まった理由（``kind``: ``failed`` | ``ingest_stop`` | ``ai_failed`` |
+    ``not_a_table``）。``detail`` はログだけ。``name`` は ``not_a_table`` の文に出すファイル名。"""
 
-    def __init__(self, kind: str, detail: str = "") -> None:
+    def __init__(self, kind: str, detail: str = "", *, name: str = "") -> None:
         super().__init__(detail or kind)
         self.kind = kind
         self.detail = detail
+        self.name = name
 
 
 class _Ctx:
@@ -507,8 +588,20 @@ async def _stage_place_and_read(
     st["shown"] = {s: placed.get(s) or only or s for s in st["sources"]}
 
     ctx.stage(2)
-    res = await _req(ctx, "POST", "/api/inspect", data={"staging_id": st["staging_id"]})
+    try:
+        res = await _req(ctx, "POST", "/api/inspect", data={"staging_id": st["staging_id"]})
+    except AttachError as exc:
+        # 装置のテキストだけを添えていて「読めない」（422）と返ったときは、何が読めなかったかを
+        # 名前で言う（文字コードも区切りも見分けられなかったテキスト）。422 以外（サーバの
+        # 不具合など）と CSV・Excel は今までどおりの文
+        unreadable = "-> 422:" in exc.detail
+        if unreadable and st["sources"] and all(is_text_table_name(s) for s in st["sources"]):
+            first = st["sources"][0]
+            raise AttachError("not_a_table", exc.detail, name=st["shown"][first]) from exc
+        raise
     st["rows"] = column_rows(res)
+    refuse_text_that_is_not_a_table(st["rows"], st["shown"])
+    st["header_notes"] = _header_notes(ctx.lang, st["rows"], st["shown"])
 
     ctx.stage(3)
     res = await _req(
@@ -1011,6 +1104,7 @@ async def run_attach(
                 registry.update_meta_atomic(root, st["dataset_id"], {"source_paper": source_paper})
             st["bindings_resolved"] = _resolve_bindings(st, root)
             summary = await _summary(ctx, st)
+            shape = [*(st.pop("header_notes", None) or []), *shape][:_MAX_SHAPE_NOTES]
             reply, attachment = _final_reply(ctx, st, summary, shape)
             if source_paper:
                 attachment["source_paper"] = source_paper
@@ -1020,6 +1114,8 @@ async def run_attach(
         logger.warning("attach stopped (%s): %s", exc.kind, exc.detail)
         if exc.kind == "ai_failed":
             note = chat_turns.note("ai_failed", text(lang, "ai_failed"))
+        elif exc.kind == "not_a_table":
+            note = chat_turns.note("attach_failed", text(lang, "not_a_table", name=exc.name))
         else:
             stop = "ingest_stop" if exc.kind == "ingest_stop" else "attach_failed"
             note = chat_turns.note(stop, text(lang, stop))
