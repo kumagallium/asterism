@@ -392,3 +392,132 @@ def test_knowledge_unconfirm_reads_the_records_once_however_many_keys(tmp_path: 
             assert _review(client, "unconfirm", keys[1:]).status_code == 200
         assert one["reads"] > 0
         assert many["reads"] == one["reads"], (one, many)
+
+
+# ---------------------------------------------------------------------------
+# 12. 記録のグラフへの更新の回数は、行・鍵の数で増えない
+
+
+def _count_record_updates(app: Any):
+    import contextlib
+
+    from asterism import records as rc
+
+    @contextlib.contextmanager
+    def cm():
+        c = app.state.client
+        real = c.sparql_update
+        n = {"updates": 0}
+
+        async def counting(update: str, *a: Any, **k: Any) -> Any:
+            if rc.RECORDS_GRAPH in update:
+                n["updates"] += 1
+            return await real(update, *a, **k)
+
+        c.sparql_update = counting
+        try:
+            yield n
+        finally:
+            c.sparql_update = real
+
+    return cm()
+
+
+def _chain_reply(n: int) -> str:
+    import json
+
+    from tests.test_themes_api import Q_LOWER
+
+    concepts = [
+        {
+            "key": f"c{i}",
+            "label_ja": f"概念{i}",
+            "label_en": f"concept {i}",
+            "aliases": [],
+            "kind": "property",
+            "use": "new",
+            "reason": "",
+        }
+        for i in range(1, n + 2)
+    ]
+    relations = [
+        {"from": f"c{i}", "rel": "part", "to": f"c{i + 1}", "reason": ""} for i in range(1, n + 1)
+    ]
+    return json.dumps(
+        {
+            "theme_label": "鎖",
+            "concepts": concepts,
+            "relations": relations,
+            "answers": [
+                {
+                    "question": Q_LOWER,
+                    "mode": "knowledge",
+                    "op": "factors",
+                    "target": "c1",
+                    "direction": "lowers",
+                    "kind": None,
+                    "property": None,
+                    "wanted_data": "表",
+                    "reason": "",
+                }
+            ],
+            "suggested_questions": [],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _whole_reply_updates(tmp_path: Path, rows: int) -> tuple[int, int]:
+    from tests.test_chat_api import _say
+    from tests.test_themes_api import _LLM, Q_LOWER, KEY
+    from tests.test_themes_api import _app as theme_app
+
+    app, _ = theme_app(tmp_path, _LLM(_chain_reply(rows)))
+    with TestClient(app, headers={**_AUTH, **KEY}) as client:
+        sid = _new(client)
+        turn = _say(client, sid, Q_LOWER)["turn"]
+        with _count_record_updates(app) as n:
+            r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={})
+        assert r.status_code == 200 and r.json()["commit"] is not None, r.text
+        got = [x for x in _recs(client, entry="chat") if x["fact"]["kind"] == "line"]
+        return n["updates"], len(got)
+
+
+def test_whole_reply_confirm_updates_the_records_the_same_number_of_times_for_20_rows(
+    tmp_path: Path,
+) -> None:
+    few, n_few = _whole_reply_updates(tmp_path / "a", 3)
+    many, n_many = _whole_reply_updates(tmp_path / "b", 20)
+    assert n_few == 3 and n_many == 20  # 20 行の確かめが書かれている
+    assert few == many, (few, many)  # 行の数で更新の回数は増えない
+    assert many <= 3  # ①（確かめ）と③（閉じる＋置いた記録）。写しの読みは更新ではない
+
+
+def test_knowledge_confirm_updates_the_records_the_same_number_of_times_for_any_keys(
+    tmp_path: Path,
+) -> None:
+    from tests.test_records_entries import _ready, _review, _rows
+
+    env, client = _ready(tmp_path)
+    with client:
+        keys = [k for k, v in _rows(client).items() if v["state"] == "relation"]
+        assert len(keys) >= 3
+        with _count_record_updates(env.app) as one:
+            assert _review(client, "confirm", keys[:1]).status_code == 200
+        with _count_record_updates(env.app) as many:
+            assert _review(client, "confirm", keys[1:]).status_code == 200
+        assert one["updates"] == many["updates"] and many["updates"] <= 3
+
+
+def test_paper_confirm_updates_the_records_three_times(tmp_path: Path) -> None:
+    """論文の ✓ は、版の①・行の①・③の計 3 回（行・鍵の数では増えない。ADR §11.6）。"""
+    from tests.test_chat_paper import _confirm, _paper, _TwoStep
+
+    app, _ = _app(tmp_path, _TwoStep())
+    with TestClient(app, headers=_AUTH) as client:
+        sid = _new(client)
+        turn = _paper(client, sid)
+        with _count_record_updates(app) as n:
+            r = _confirm(client, sid, turn["id"])
+        assert r.status_code == 200, r.text
+        assert n["updates"] == 3
