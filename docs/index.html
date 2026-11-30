@@ -200,6 +200,9 @@
   html[lang="en"] body{line-height:1.7}
   html[lang="en"] .hero h1{letter-spacing:-.02em; max-width:none; word-break:normal}
   @media (min-width:700px){ html[lang="en"] .hero h1 em{white-space:nowrap} }
+  /* 英語の h1: 狭い幅では <br> を効かせず、均等に折って 1 語だけの行を作らない */
+  html[lang="en"] .hero h1{text-wrap:balance}
+  @media (max-width:699px){ html[lang="en"] .hero h1 br{display:none} }
 </style>
 <script>
   // 言語の初期値: ?lang= → 前回の選択 → ブラウザの言語。本文が描かれる前に決めて、ちらつきを抑える。
