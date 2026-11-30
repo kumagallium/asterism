@@ -281,6 +281,29 @@ class CopyResult:
         self.updates = 0
 
 
+def _owner_of(
+    fid: str,
+    ticket: rt.RecordTicket | None,
+    note_of: Any,
+) -> tuple[rt.RecordTicket | None, Any]:
+    """差の持ち主の札と知らせ。自分の札に知らせが無ければ、開いているほかの札を引く。
+
+    ほかの札が先に閉じて写しを走らせたとき、まだ開いている札が置いた物を ``observed`` に
+    しないため。どの札にも無いときだけ ``(None, None)``（呼び手が ``observed`` にする）。
+    """
+    if ticket is not None:
+        note = note_of(ticket, fid)
+        if note is not None:
+            return ticket, note
+    for other in rt.open_tickets():
+        if other is ticket:
+            continue
+        note = note_of(other, fid)
+        if note is not None:
+            return other, note
+    return None, None
+
+
 async def sync_placements(
     client: Any,
     ticket: rt.RecordTicket | None = None,
@@ -313,18 +336,18 @@ async def sync_placements(
                 cur = last.get(fid)
                 if cur is not None and cur[0] == rec.PLACED:
                     continue
-                note = ticket.placed.get(fid) if ticket else None
+                owner, note = _owner_of(fid, ticket, rt.RecordTicket.placed_note)
                 if pre_model:
                     origin = rec.ORIGIN_PRE_MODEL
-                elif ticket is not None and note is not None:
-                    origin = ticket.origin_for(fid)
+                elif owner is not None and note is not None:
+                    origin = owner.origin_for(fid)
                 else:
                     origin = rec.ORIGIN_OBSERVED
                 _, body = _placement_triples(
                     f,
                     rec.PLACED,
                     at,
-                    by=by_ticket if note is not None else "observed",
+                    by=owner.by_label() if owner is not None else "observed",
                     reason=note.reason if note is not None else "",
                     origin=origin,
                 )
@@ -341,12 +364,12 @@ async def sync_placements(
                 f = known.get(fid)
                 if f is None:
                     continue
-                note = ticket.removed.get(fid) if ticket else None
+                owner, note = _owner_of(fid, ticket, rt.RecordTicket.removed_note)
                 _, body = _placement_triples(
                     f,
                     rec.REMOVED,
                     at,
-                    by=by_ticket if note is not None else "observed",
+                    by=owner.by_label() if owner is not None else "observed",
                     reason=note.reason if note is not None else "",
                     origin="",
                 )
@@ -702,6 +725,20 @@ async def _close(client: Any, ticket: rt.RecordTicket, *, ok: bool) -> None:
         rt.unregister(ticket)
 
 
+async def _close_shielded(client: Any, ticket: rt.RecordTicket, *, ok: bool) -> None:
+    """閉じる処理を、取り消し（スコープの取り消し・タスクの取り消し）から守って走らせる。
+
+    取り消された操作の札を閉じ損ねると、途中まで書かれた物が置いた記録に写らない。
+    """
+    try:
+        import anyio
+    except ImportError:  # anyio が無い環境は asyncio の盾に落とす
+        await asyncio.shield(_close(client, ticket, ok=ok))
+        return
+    with anyio.CancelScope(shield=True):
+        await _close(client, ticket, ok=ok)
+
+
 @contextlib.asynccontextmanager
 async def _open(
     client: Any, ticket: rt.RecordTicket, *, do_begin: bool
@@ -714,10 +751,10 @@ async def _open(
             # ①を書かずに宣言だけして閉じた（呼び手の誤り）。確かめは書かない
             logger.warning("record ticket %s: declarations were never begun", ticket.id)
     except BaseException:
-        await _close(client, ticket, ok=False)
+        await _close_shielded(client, ticket, ok=False)
         raise
     else:
-        await _close(client, ticket, ok=True)
+        await _close_shielded(client, ticket, ok=True)
 
 
 def person_ticket(
@@ -765,10 +802,13 @@ async def adopt_or_open(
 ) -> AsyncIterator[rt.RecordTicket]:
     """ルートの入口。合言葉つきの札の ID が合えば、その札に乗る（新しい札を開かず、閉じもしない）。
     無ければ ``open_new()``（``person_ticket`` か ``machine_ticket`` の結果）で開く。"""
-    carried = rt.adopt_from_header(header_value)
+    matched, carried = rt.parse_header(header_value)
     if carried is not None:
         yield carried
         return
+    if matched:
+        # 合言葉は合うが札が閉じている・登録に無い。新しい札を開かず失敗する
+        raise rt.TicketClosed("合言葉の合う記録の札は、もう閉じています")
     async with open_new() as t:
         yield t
 
@@ -1123,6 +1163,12 @@ async def check(client: Any) -> dict[str, Any]:
         r2[kind][origin] += 1
         if len(examples[origin]) < 3:
             examples[origin].append({"fact": index.get(fid), "origin": origin})
+    # 前提としてだけ確認済みで置かれている事実を、最新の「置かれた」の origin ごとに数える
+    premise_origins: dict[str, int] = defaultdict(int)
+    for fid in folded.premise_only & folded.placed:
+        premise_origins[folded.placed_origin.get(fid, "")] += 1
+    ok_so_far = total_diff == 0 and not pending
+    implemented_all = False  # X3・R1・R3 は確かめを書く入口が入るまで未実装
     return {
         "mismatches": {
             "X1": {"count": total_diff, "by_kind": x1},
@@ -1135,8 +1181,15 @@ async def check(client: Any) -> dict[str, Any]:
                 "count": len(folded.placed_not_checked),
                 "by_kind": {k: dict(v) for k, v in r2.items()},
                 "examples": {k: v for k, v in examples.items()},
+                "premise_only": {
+                    "count": sum(premise_origins.values()),
+                    "by_origin": dict(premise_origins),
+                },
             },
             "R3": {"count": None, "implemented": False},
         },
-        "ok": total_diff == 0 and not pending,
+        # 未実装の項があるうちは全体の合否を言わない（X1・X2 だけの合否は ok_so_far）
+        "ok": ok_so_far if implemented_all else None,
+        "ok_so_far": ok_so_far,
+        "implemented_all": implemented_all,
     }

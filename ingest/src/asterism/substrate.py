@@ -1283,6 +1283,13 @@ def dataset_id_of_key(key: str) -> str | None:
     return rest
 
 
+def _touch_version(ticket: _rt.RecordTicket, dataset_key: str) -> None:
+    """版の事実になる鍵（データセットの鍵だけ）なら、**最初の書き込みの前に**札へ知らせる。
+    書いたあとの更新（版の読み・札への知らせ）が落ちても、写しが差を拾えるように。"""
+    if dataset_id_of_key(dataset_key) is not None:
+        ticket.touch(_rt.KIND_VERSIONS)
+
+
 async def _note_version(
     client: SupportsSparql,
     ticket: _rt.RecordTicket,
@@ -1326,6 +1333,7 @@ async def mark_graph_promoted(
     旗は版ではないので、札は触った種類に数えない）。
     """
     ticket = _rt.require_ticket(ticket, "mark_graph_promoted")
+    _touch_version(ticket, dataset_key)
     await _set_control_literal(client, dataset_key, STATUS_PREDICATE, STATUS_PROMOTED)
     await _clear_control_predicate(client, dataset_key, INVALIDATED_PREDICATE)
     if live_graph:
@@ -1349,6 +1357,7 @@ async def promote_to_canonical(
     ``ticket`` (必須) — 記録の札。新しい版を置いた・前の版を外した事実を知らせる。
     """
     ticket = _rt.require_ticket(ticket, "promote_to_canonical")
+    _touch_version(ticket, dataset_key)
     prior = await live_graph_of(client, dataset_key)
     # No live pointer: a dataset promoted before part5 holds its data in the key graph
     # itself. Orphan it (only if it actually has data) so a re-promote does not leak
@@ -1559,6 +1568,7 @@ async def retract_canonical(
     ``ticket`` (必須) — 記録の札。
     """
     ticket = _rt.require_ticket(ticket, "retract_canonical")
+    _touch_version(ticket, dataset_key)
     await client.sparql_update(
         f"DELETE WHERE {{ GRAPH <{CONTROL_GRAPH_IRI}> {{ "
         f"<{dataset_key}> <{STATUS_PREDICATE}> ?s }} }} ;"
@@ -1583,6 +1593,7 @@ async def reinstate_canonical(
     ``ticket`` (必須) — 記録の札。
     """
     ticket = _rt.require_ticket(ticket, "reinstate_canonical")
+    _touch_version(ticket, dataset_key)
     await _set_control_literal(client, dataset_key, STATUS_PREDICATE, STATUS_PROMOTED)
     await _clear_control_predicate(client, dataset_key, INVALIDATED_PREDICATE)
     await _note_version(
@@ -1656,6 +1667,7 @@ async def tombstone_deleted(
     ``ticket`` (必須) — 記録の札。
     """
     ticket = _rt.require_ticket(ticket, "tombstone_deleted")
+    _touch_version(ticket, canonical_iri)
     # 版のグラフの IRI は、旗を消す前に読む（消えたあとは分からない）
     did = dataset_id_of_key(canonical_iri)
     deleted_graph: str | None = None

@@ -26,7 +26,7 @@ from asterism import records as rec
 from asterism import relation_store, substrate
 from asterism import shared_vocab as sv
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
-from asterism.records_testing import testing_ticket
+from asterism.records_testing import testing_ticket as _testing_ticket
 
 pyoxigraph = pytest.importorskip("pyoxigraph")
 
@@ -271,7 +271,16 @@ async def test_a_call_with_the_ticket_left_out_is_a_type_error(client: Any) -> N
 def test_the_test_helper_is_not_imported_by_product_code() -> None:
     root = Path(__file__).resolve().parents[2]
     offenders = []
-    for base in ("ingest/src", "api/src", "mcp/src", "step0/src", "demo-agent"):
+    for base in (
+        "ingest/src",
+        "api/src",
+        "mcp/src",
+        "step0/src",
+        "demo-agent",
+        "scripts",
+        "experiments",
+        "desktop",
+    ):
         for path in (root / base).rglob("*.py") if (root / base).exists() else []:
             if path.name == "records_testing.py":
                 continue
@@ -292,7 +301,7 @@ async def test_a_line_placed_and_removed_in_tickets_is_copied(client: Any) -> No
     assert last["outcome"] == rec.PLACED
     assert last["by"].startswith("person:manual-line:")
     assert last["reason"] == "because"
-    assert last["origin"] == rec.ORIGIN_OBSERVED  # この段では確かめを宣言しない
+    assert last["origin"] == rec.ORIGIN_UNDECLARED  # 人の札だが、確かめを宣言していない
     async with rs.person_ticket(client, "manual-line") as t:
         await cw.remove_alignment(client, A, B, REL, ticket=t)
     last = await _last(client, _line_id())
@@ -317,13 +326,13 @@ async def test_origin_scope_marks_what_a_machine_placed_inside_a_person_ticket(c
         await cw.assert_alignment(client, A, B, REL, at=AT, ticket=t)
         with t.origin_as(rec.ORIGIN_MACHINE_ADDED):
             await cw.assert_alignment(client, A, C, REL, at=AT, ticket=t)
-    assert (await _last(client, _line_id()))["origin"] == rec.ORIGIN_OBSERVED
+    assert (await _last(client, _line_id()))["origin"] == rec.ORIGIN_UNDECLARED
     assert (await _last(client, _line_id(A, C)))["origin"] == rec.ORIGIN_MACHINE_ADDED
 
 
 async def test_a_difference_the_ticket_did_not_report_is_observed(client: Any) -> None:
     await rs.first_copy(client)  # 印を書いてから（印が無い間は全部 pre-model）
-    await cw.assert_alignment(client, A, B, REL, at=AT, ticket=testing_ticket())  # 札を通さない
+    await cw.assert_alignment(client, A, B, REL, at=AT, ticket=_testing_ticket())  # 札を通さない
     async with rs.machine_ticket(client, "x") as t:
         t.touch(rt.KIND_LINES)
     last = await _last(client, _line_id())
@@ -438,13 +447,13 @@ async def _seed_without_records(client: Any, n: int) -> None:
             f"https://example.org/t{i}",
             REL,
             at=AT,
-            ticket=testing_ticket(),
+            ticket=_testing_ticket(),
         )
     await substrate.promote_to_canonical(
         client,
         substrate.canonical_graph_iri("old"),
         substrate.versioned_graph_iri("old", 1),
-        ticket=testing_ticket(),
+        ticket=_testing_ticket(),
     )
 
 
@@ -799,11 +808,12 @@ async def test_a_closed_ticket_cannot_be_adopted(client: Any) -> None:
 
 async def test_check_reports_a_store_difference_and_pending(client: Any) -> None:
     await rs.first_copy(client)
-    await cw.assert_alignment(client, A, B, REL, at=AT, ticket=testing_ticket())  # 札を通さない
+    await cw.assert_alignment(client, A, B, REL, at=AT, ticket=_testing_ticket())  # 札を通さない
     report = await rs.check(client)
     assert report["mismatches"]["X1"]["count"] == 1
     assert report["mismatches"]["X1"]["by_kind"][rt.KIND_LINES]["store_only"] == 1
-    assert report["ok"] is False
+    assert report["ok_so_far"] is False and report["ok"] is None
+    assert report["implemented_all"] is False
     await rs.sync_placements(client)
     assert (await rs.check(client))["mismatches"]["X1"]["count"] == 0
     r2 = (await rs.check(client))["reports"]["R2"]
@@ -820,3 +830,170 @@ async def test_fact_detail_shows_both_axes(client: Any) -> None:
     assert d["axes"]["checked"] is True and d["axes"]["placed"] is True
     assert d["fact"]["kind"] == rec.FACT_LINE
     assert [p["outcome"] for p in d["placements"]] == [rec.PLACED]
+
+
+# ---------------------------------------------------------------------------
+# 写しの帰属（開いているほかの札）・origin の既定・ヘッダ・閉じた札・取り消し・検査の合否
+
+
+async def test_a_difference_is_credited_to_the_other_open_ticket_that_reported_it(
+    client: Any,
+) -> None:
+    """T1 が置く → T2 が別の線を置いて先に閉じる → T1 が閉じる。T1 の線は T1 の物として残る。"""
+    await rs.first_copy(client)
+    ctx1 = rs.machine_ticket(client, "knowledge", origin=rec.ORIGIN_UNREVIEWED_SOURCE)
+    t1 = await ctx1.__aenter__()
+    await cw.assert_alignment(client, A, B, REL, at=AT, ticket=t1)
+    async with rs.person_ticket(client, "manual-line") as t2:
+        await cw.assert_alignment(client, A, C, REL, at=AT, ticket=t2)
+    # T2 が閉じた時点で、T1 の線も写っている（T1 の物として）
+    mine = await _last(client, _line_id(A, B))
+    assert mine["by"].startswith("machine:knowledge:") and mine["by"].endswith(t1.id)
+    assert mine["origin"] == rec.ORIGIN_UNREVIEWED_SOURCE
+    theirs = await _last(client, _line_id(A, C))
+    assert theirs["by"].startswith("person:manual-line:")
+    assert theirs["origin"] == rec.ORIGIN_UNDECLARED
+    await ctx1.__aexit__(None, None, None)
+    assert (await _last(client, _line_id(A, B)))["by"] == mine["by"]  # 二重には写らない
+    assert (await rs.check(client))["mismatches"]["X1"]["count"] == 0
+
+
+async def test_a_removal_is_credited_to_the_other_open_ticket_too(client: Any) -> None:
+    await rs.first_copy(client)
+    async with rs.machine_ticket(client, "seed") as t0:
+        await cw.assert_alignment(client, A, B, REL, at=AT, ticket=t0)
+    ctx1 = rs.person_ticket(client, "manual-line")
+    t1 = await ctx1.__aenter__()
+    await cw.remove_alignment(client, A, B, REL, ticket=t1)
+    async with rs.machine_ticket(client, "x") as t2:
+        t2.touch(rt.KIND_LINES)
+    last = await _last(client, _line_id(A, B))
+    assert last["outcome"] == rec.REMOVED and last["by"].endswith(t1.id)
+    await ctx1.__aexit__(None, None, None)
+
+
+async def test_a_difference_no_open_ticket_reported_is_still_observed(client: Any) -> None:
+    await rs.first_copy(client)
+    ctx1 = rs.machine_ticket(client, "knowledge")
+    await ctx1.__aenter__()  # 開いているが、何も知らせていない札
+    await cw.assert_alignment(client, A, B, REL, at=AT, ticket=_testing_ticket())
+    async with rs.machine_ticket(client, "x") as t:
+        t.touch(rt.KIND_LINES)
+    last = await _last(client, _line_id())
+    assert last["by"] == "observed" and last["origin"] == rec.ORIGIN_OBSERVED
+    await ctx1.__aexit__(None, None, None)
+
+
+def test_origin_for_the_last_branch_depends_on_the_kind_of_ticket() -> None:
+    person = rt.RecordTicket(kind=rt.TICKET_PERSON, entry="x", confirmer=("person", "local-user"))
+    machine = rt.RecordTicket(kind=rt.TICKET_MACHINE, entry="x", default_origin=rec.ORIGIN_BUILT_IN)
+    bare_machine = rt.RecordTicket(kind=rt.TICKET_MACHINE, entry="x")
+    assert person.origin_for("f") == rec.ORIGIN_UNDECLARED
+    assert machine.origin_for("f") == rec.ORIGIN_BUILT_IN
+    assert bare_machine.origin_for("f") == rec.ORIGIN_OBSERVED  # 札の無い差だけが observed
+    with person.origin_as(rec.ORIGIN_MACHINE_ADDED):
+        person.note_placed(rt.line_fact(A, REL, B))
+    assert person.origin_for(rt.line_fact(A, REL, B).id) == rec.ORIGIN_MACHINE_ADDED
+
+
+def test_a_non_ascii_or_broken_header_value_is_not_an_error() -> None:
+    for value in ("é.abc", "\udcff.x", ".", "..", "a." + "é" * 10, "x" * 5000):
+        assert rt.adopt_from_header(value) is None
+        assert rt.parse_header(value) == (False, None)
+
+
+async def test_a_matching_secret_for_a_closed_ticket_fails_without_opening_a_ticket(
+    client: Any,
+) -> None:
+    async with rs.machine_ticket(client, "x") as owner:
+        header = rt.carry_headers(owner)[rt.TICKET_HEADER]
+    opened: list[int] = []
+
+    def _open_new() -> Any:
+        opened.append(1)
+        return rs.person_ticket(client, "table")
+
+    with pytest.raises(rt.TicketClosed):
+        async with rs.adopt_or_open(client, header, _open_new):
+            pass
+    assert opened == []
+    # 登録に無い ID でも同じ
+    ghost = rt.carry_headers(rt.RecordTicket(kind=rt.TICKET_MACHINE, entry="x"))[rt.TICKET_HEADER]
+    with pytest.raises(rt.TicketClosed):
+        async with rs.adopt_or_open(client, ghost, _open_new):
+            pass
+    assert opened == []
+    # 合言葉が合わない・ヘッダが無いときは今までどおり新しい札
+    for header in (None, "bad.abc"):
+        async with rs.adopt_or_open(client, header, _open_new) as t:
+            assert t.is_person
+    assert len(opened) == 2
+
+
+async def test_closing_is_shielded_from_a_cancelled_scope(client: Any) -> None:
+    """anyio のスコープの取り消しが、操作の途中で来ても、札は閉じて写しが走る（X1 が 0）。"""
+    anyio = pytest.importorskip("anyio")
+
+    class _Yielding:
+        """実 HTTP のように、読みと書きの前に中断点がある（取り消しが届く場所）。"""
+
+        def __init__(self, inner: Any) -> None:
+            self.inner = inner
+
+        async def sparql_select(self, query: str) -> dict:
+            await anyio.sleep(0)
+            return await self.inner.sparql_select(query)
+
+        async def sparql_update(self, update: str) -> None:
+            await anyio.sleep(0)
+            await self.inner.sparql_update(update)
+
+        async def sparql_ask(self, query: str) -> bool:
+            await anyio.sleep(0)
+            return await self.inner.sparql_ask(query)
+
+    raw = client
+    client = _Yielding(raw)
+    await rs.first_copy(client)
+
+    async def body() -> None:
+        async with rs.person_ticket(client, "manual-line") as t:
+            await cw.assert_alignment(client, A, B, REL, at=AT, ticket=t)
+            await anyio.sleep(10)  # ここで取り消される
+
+    with anyio.CancelScope() as scope:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(body)
+            await anyio.sleep(0.2)
+            scope.cancel()
+    assert (await _last(raw, _line_id()))["outcome"] == rec.PLACED
+    assert (await rs.check(raw))["mismatches"]["X1"]["count"] == 0
+
+
+async def test_check_does_not_say_ok_while_parts_are_unimplemented(client: Any) -> None:
+    await rs.first_copy(client)
+    report = await rs.check(client)
+    assert report["implemented_all"] is False
+    assert report["ok"] is None  # X3・R1・R3 が未実装のうちは、全体の合否を言わない
+    assert report["ok_so_far"] is True  # X1・X2 だけの合否
+    assert report["reports"]["R2"]["premise_only"] == {"count": 0, "by_origin": {}}
+
+
+async def test_r2_counts_premise_only_facts_by_the_origin_of_their_latest_placement(
+    client: Any, tmp_path: Path
+) -> None:
+    """前提としてだけ確認済みで置かれている語を、最新の「置かれた」の origin ごとに数える。"""
+    await rs.first_copy(client)
+    async with rs.machine_ticket(client, "knowledge", origin=rec.ORIGIN_UNREVIEWED_SOURCE) as t:
+        await sv.mint_term(
+            client, tmp_path, slug="pt", kind="class", label="あ", cqs=[], at=AT,
+            theme_id="th", ticket=t,
+        )  # fmt: skip
+    term = rt.term_fact(sv.term_iri("pt"))
+    line = rt.line_fact(A, REL, B)
+    async with rs.person_ticket(client, "consult") as t:
+        t.declare(_decl(line, presupposes=(term,)))  # 語は前提としてだけ入る
+        await rs.begin(client, t)
+        await cw.assert_alignment(client, A, B, REL, at=AT, ticket=t)
+    r2 = (await rs.check(client))["reports"]["R2"]
+    assert r2["premise_only"] == {"count": 1, "by_origin": {rec.ORIGIN_UNREVIEWED_SOURCE: 1}}

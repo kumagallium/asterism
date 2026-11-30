@@ -1778,3 +1778,20 @@ async def test_check_commit_runs_the_checks_without_writing(tmp_path: Path) -> N
     with pytest.raises(themes.ThemeError):
         await themes.check_commit(c, tmp_path, bad, at=AT)
     assert _snapshot(c, tmp_path) == snap
+
+
+async def test_the_machines_own_grounding_line_is_recorded_as_machine_added(tmp_path: Path) -> None:
+    """論文・設計の ✓ が足す「標準と同じ」の線は、機械が足した物として置いた記録に残る。
+    人の札の中でも、人が引いた線（宣言の無い人の札）とは origin が分かれる。"""
+    from asterism import record_store as rs
+    from asterism import records as rec
+
+    c = _Client()
+    await rs.first_copy(c)  # 印を書いてから（印が無い間は全部 pre-model）
+    async with rs.person_ticket(c, "theme-commit") as t:
+        await themes.commit_theme(c, tmp_path, _heat(), at=AT, ticket=t)
+    rows = await rs.list_placements(c, kind=rec.FACT_LINE, limit=1000)
+    origins = {r["origin"] for r in rows if r["outcome"] == rec.PLACED}
+    assert rec.ORIGIN_MACHINE_ADDED in origins  # 標準と同じ（接地）の線
+    assert rec.ORIGIN_UNDECLARED in origins  # 人の札が置いた、人の線（確かめは宣言していない）
+    assert (await rs.check(c))["mismatches"]["X1"]["count"] == 0

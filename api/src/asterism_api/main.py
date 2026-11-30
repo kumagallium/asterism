@@ -6285,6 +6285,11 @@ def build_app(
         lifespan=lifespan,
     )
 
+    @app.exception_handler(record_ticket_mod.TicketClosed)
+    async def _ticket_closed(request: Request, exc: Exception) -> JSONResponse:
+        """合言葉の合う記録の札が、もう閉じている。閉じた札には乗れない（新しい札も開かない）。"""
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
     def require_write_auth(
         authorization: str | None = Header(default=None),
         x_asterism_token: str | None = Header(default=None),

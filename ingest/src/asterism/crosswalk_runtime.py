@@ -1093,6 +1093,7 @@ async def assert_alignment(
         extra += f'<{XW}reason> "{_sparql_str(reason_text)}" ; '
     for e in evidence_iris:
         extra += f"<{_PROV}wasDerivedFrom> <{e}> ; "
+    ticket.touch(_rt.KIND_LINES)  # 最初の書き込みの前に（書いたあとの更新が落ちても写しが拾う）
     await client.sparql_update(
         # 来歴は作り直すが、既にある根拠の文（別の論文が束ねたもの）は残す（13a）
         f"DELETE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} }} "
@@ -1276,6 +1277,7 @@ async def remove_alignment(
     _check_iri(target)
     rel_iri = relation_catalog.align_relations()[relation]
     align_iri = _alignment_iri(source, relation, target)
+    ticket.touch(_rt.KIND_LINES)  # 最初の書き込みの前に
     await client.sparql_update(
         f"DELETE DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{source}> <{rel_iri}> <{target}> }} }} ;"
         f"DELETE WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} }}"

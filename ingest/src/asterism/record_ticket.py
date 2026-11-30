@@ -56,6 +56,10 @@ ENTRY_TEST: Final[str] = "test"
 TICKET_HEADER: Final[str] = "X-Asterism-Record-Ticket"
 
 
+class TicketClosed(RuntimeError):
+    """合言葉の合う札が、もう閉じている（登録に無い）。閉じた札には乗れない（新しい札も開かない）。"""
+
+
 class TicketRequired(TypeError):
     """記録の札が渡されなかった（低い関数は何も書かずに失敗する）。"""
 
@@ -265,7 +269,16 @@ class RecordTicket:
             return note.origin
         if self.default_origin:
             return self.default_origin
+        if self.is_person:
+            # 人の操作の札が置いたが、その札は確かめを宣言していない
+            return rec.ORIGIN_UNDECLARED
         return rec.ORIGIN_OBSERVED
+
+    def placed_note(self, fact_id: str) -> _Note | None:
+        return self.placed.get(fact_id)
+
+    def removed_note(self, fact_id: str) -> _Note | None:
+        return self.removed.get(fact_id)
 
     def by_label(self) -> str:
         """置いた記録の ``rec:by``（どの札の、どの入口か）。"""
@@ -300,15 +313,32 @@ def carry_headers(ticket: RecordTicket) -> dict[str, str]:
     return {TICKET_HEADER: f"{_PROCESS_SECRET}.{ticket.id}"}
 
 
+def open_tickets() -> list[RecordTicket]:
+    """開いている札（写しが、自分の札に知らせの無い差の持ち主を探すのに読む）。"""
+    return [t for t in _OPEN_TICKETS.values() if not t.closed]
+
+
+def parse_header(value: str | None) -> tuple[bool, RecordTicket | None]:
+    """ヘッダの値を読む。``(合言葉が合ったか, 開いている札)``。
+
+    非 ASCII・壊れた値でも例外を出さない（合わない物として扱う）。合言葉が合っても、札が閉じて
+    いる・登録に無ければ札は ``None``（呼び手は合言葉が合ったことを見て、新しい札を開かない）。
+    """
+    if not value or "." not in value:
+        return False, None
+    try:
+        secret, _, tid = value.partition(".")
+        if not secrets.compare_digest(secret.encode("utf-8"), _PROCESS_SECRET.encode("utf-8")):
+            return False, None
+    except Exception:
+        return False, None
+    t = _OPEN_TICKETS.get(tid)
+    return True, (t if t is not None and not t.closed else None)
+
+
 def adopt_from_header(value: str | None) -> RecordTicket | None:
     """ヘッダの値から、開いている札を取る。合言葉が合わない・札が閉じていれば ``None``。
 
     外から来た要求は合言葉を知らないので、ここを通らない（機械の公開に人の確かめが付かない）。
     """
-    if not value or "." not in value:
-        return None
-    secret, _, tid = value.partition(".")
-    if not secrets.compare_digest(secret, _PROCESS_SECRET):
-        return None
-    t = _OPEN_TICKETS.get(tid)
-    return t if t is not None and not t.closed else None
+    return parse_header(value)[1]

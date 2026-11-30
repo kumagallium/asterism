@@ -817,6 +817,7 @@ async def mint_term(
     # Order: files first (scaffold + CQ upsert), then the store INSERT. If the INSERT
     # fails the CQs just written are taken back out by name, so a retry is not a
     # TermExists and no CQ outlives a term that was never minted.
+    ticket.touch(_rt.KIND_TERMS)  # 最初の書き込みの前に
     _scaffold(root)
     if tools:  # theme_id 付きで問い 0 件の語は、書くツールが無い（要因の概念）
         _write_cq_tools(root, tools)
@@ -1151,6 +1152,7 @@ async def remove_term(
         for_terms = {str(x) for x in (tool.get("for_terms") or [])}
         if iri in for_terms and len(for_terms) >= 2:
             raise TermHasLines(f"問い『{tool.get('title') or tool.get('name')}』が使っています")
+    ticket.touch(_rt.KIND_TERMS)  # 最初の書き込みの前に
     await client.sparql_update(
         f"DELETE WHERE {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ <{iri}> ?p ?o }} }}"
     )

@@ -391,10 +391,10 @@ async def seed_builtin(client: Any, *, at: str, ticket: _rt.RecordTicket) -> boo
     nt = catalog_triples(target, builtin=True, at=at).serialize(format="nt")
     if isinstance(nt, bytes):
         nt = nt.decode()
+    ticket.touch(_rt.KIND_CATALOG)  # 最初の書き込みの前に
     await client.sparql_update(
         f"{_DELETE_BUILTIN} ;\nINSERT DATA {{ GRAPH <{CATALOG_GRAPH}> {{\n{nt}\n}} }}"
     )
-    ticket.touch(_rt.KIND_CATALOG)
     with ticket.origin_as(rec_origin_built_in()):
         for entry in target.get("relations", []):
             name = entry.get("name")
@@ -1021,6 +1021,7 @@ async def add_relation(
     client: Any, spec: dict[str, Any], *, at: str, ticket: _rt.RecordTicket
 ) -> relation_catalog.Relation:
     ticket = _rt.require_ticket(ticket, "add_relation")
+    ticket.touch(_rt.KIND_CATALOG)  # 最初の書き込みの前に
     async with _write_lock():
         return await _add_relation_locked(client, spec, at=at, ticket=ticket)
 
@@ -1051,6 +1052,7 @@ async def delete_relation(
     ticket: _rt.RecordTicket,
 ) -> None:
     ticket = _rt.require_ticket(ticket, "delete_relation")
+    ticket.touch(_rt.KIND_CATALOG)  # 最初の書き込みの前に
     async with _write_lock():
         await _delete_relation_locked(client, name, registry_root=registry_root)
         ticket.note_removed(_rt.catalog_fact(str(relation_iri(name)), name), "deleted")

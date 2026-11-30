@@ -73,7 +73,9 @@ def test_startup_copies_once_in_order_and_everything_matches(tmp_path: Path) -> 
     app, store = _app(tmp_path)
     with TestClient(app, headers=_AUTH) as client:
         report = _check(client)
-        assert report["ok"] is True and report["mismatches"]["X1"]["count"] == 0
+        assert report["ok_so_far"] is True and report["mismatches"]["X1"]["count"] == 0
+        # 未実装の項（X3・R1・R3）があるうちは、全体の合否は言わない
+        assert report["ok"] is None and report["implemented_all"] is False
         rows = _placements(client, kind=records.FACT_CATALOG_ITEM)
         # 最初の写しは空のストアに対して先に走り、種まきは「同梱の見本」として置いた記録になる
         assert rows and {r["origin"] for r in rows} == {records.ORIGIN_BUILT_IN}
@@ -367,7 +369,8 @@ def test_check_reports_a_difference_made_without_a_ticket(tmp_path: Path) -> Non
             )
         )
         report = _check(client)
-        assert report["mismatches"]["X1"]["count"] == 1 and report["ok"] is False
+        assert report["mismatches"]["X1"]["count"] == 1 and report["ok_so_far"] is False
+        assert report["ok"] is None
         # 確かめを書く入口が入るまで、X3・R1・R3 は形だけ
         assert report["mismatches"]["X3"]["implemented"] is False
         assert report["reports"]["R1"]["implemented"] is False
@@ -407,3 +410,36 @@ def test_vocab_module_still_guards_against_a_missing_ticket(tmp_path: Path) -> N
         asyncio.run(
             shared_vocab.remove_term(None, tmp_path, "x", ticket=None)  # type: ignore[arg-type]
         )
+
+
+# ---------------------------------------------------------------------------
+# 札を運ぶヘッダの扱い（非 ASCII・閉じた札）
+
+
+def test_a_non_ascii_or_broken_header_is_not_a_500_and_opens_a_new_ticket(tmp_path: Path) -> None:
+    dsid = _dataset(tmp_path)
+    app, store = _app(tmp_path)
+    with TestClient(app, headers=_AUTH, raise_server_exceptions=False) as client:
+        for n, raw in enumerate(["é.abc".encode(), b"\xff\xfe.\xff", b"..", b"x" * 4000]):
+            _stage(tmp_path, store, dsid, seq=n + 1)
+            r = client.post(f"/api/datasets/{dsid}/promote", headers={rt.TICKET_HEADER: raw})
+            assert r.status_code == 200, (raw, r.status_code, r.text)
+        assert _x1(client) == 0
+
+
+def test_a_matching_secret_for_a_closed_ticket_is_a_conflict_and_opens_nothing(
+    tmp_path: Path,
+) -> None:
+    dsid = _dataset(tmp_path)
+    app, store = _app(tmp_path)
+    _stage(tmp_path, store, dsid)
+    with TestClient(app, headers=_AUTH, raise_server_exceptions=False) as client:
+        ticket = rt.RecordTicket(kind=rt.TICKET_MACHINE, entry="knowledge")
+        header = record_tickets.carry(ticket)  # 登録していない札（もう閉じた物と同じ扱い）
+        before = len(_placements(client))
+        r = client.post(f"/api/datasets/{dsid}/promote", headers=header)
+        assert r.status_code == 409, r.text
+        assert len(_placements(client)) == before  # 新しい札は開かれず、何も写らない
+        # 合言葉が合わない物は今までどおり新しい札で通る
+        r = client.post(f"/api/datasets/{dsid}/promote", headers={rt.TICKET_HEADER: "bad.abc"})
+        assert r.status_code == 200, r.text
