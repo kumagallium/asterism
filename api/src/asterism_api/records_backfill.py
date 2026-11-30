@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -34,60 +35,92 @@ if TYPE_CHECKING:  # pragma: no cover
 __all__ = ["make_backfill_reader", "read_inputs", "register_backfill"]
 
 _CHAT_VERSION = 1
+logger = logging.getLogger(__name__)
 
 
 def _load_json(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _ls(path: Path, pattern: str = "*") -> list[Path] | None:
+    """フォルダの中身。フォルダが無ければ空・権限が無いなど読めなければ ``None``。"""
+    try:
+        if not path.is_dir():
+            return []
+        return sorted(path.glob(pattern))
+    except OSError:
+        return None
+
+
+def _is_file(path: Path) -> bool | None:
+    try:
+        return path.is_file()
+    except OSError:
+        return None
+
+
 def read_inputs(root: Path) -> bf.BackfillInputs:
-    """registry のファイルを厳密に読む（書かない）。同期。"""
+    """registry のファイルを厳密に読む（書かない）。同期。読めない物（壊れている・権限が無い）は
+    飛ばして数える。**例外の文字列・パスは持たない**（データセットの ID・話の id だけ）。"""
     root = Path(root)
+    try:
+        root_ok = root.is_dir()
+    except OSError:
+        root_ok = False
+    if not root_ok:
+        raise bf.WrongRegistry("the registry folder does not exist")
     out = bf.BackfillInputs()
     shared = root / "vocab-shared"
     # 台帳
-    kdir = shared / "knowledge"
-    if kdir.is_dir():
-        for path in sorted(kdir.glob("*.json")):
-            try:
-                data = _load_json(path)
-                ok = (
-                    isinstance(data, dict)
-                    and data.get("version") == pr.LEDGER_VERSION
-                    and isinstance(data.get("pairs"), dict)
-                    and isinstance(data.get("source"), str)
-                    and bool(data["source"])
-                )
-            except (OSError, ValueError):
-                ok = False
-            if not ok:
-                out.unreadable_ledgers += 1
-                continue
-            out.ledgers.append(data)
+    files = _ls(shared / "knowledge", "*.json")
+    if files is None:
+        out.unreadable_ledgers += 1
+        files = []
+    for path in files:
+        try:
+            data = _load_json(path)
+            ok = (
+                isinstance(data, dict)
+                and data.get("version") == pr.LEDGER_VERSION
+                and isinstance(data.get("pairs"), dict)
+                and isinstance(data.get("source"), str)
+                and bool(data["source"])
+            )
+        except (OSError, ValueError):
+            ok = False
+        if not ok:
+            out.unreadable_ledgers += 1
+            continue
+        out.ledgers.append(data)
     # 話
-    cdir = shared / "chat"
     bad_chats: set[str] = set()
-    if cdir.is_dir():
-        for path in sorted(cdir.glob("*.json")):
-            try:
-                data = _load_json(path)
-                ok = (
-                    isinstance(data, dict)
-                    and data.get("id") == path.stem
-                    and data.get("version") == _CHAT_VERSION
-                    and isinstance(data.get("turns"), list)
-                )
-            except (OSError, ValueError):
-                ok = False
-            if not ok:
-                out.unreadable_chats += 1
-                bad_chats.add(path.stem)
-                continue
-            out.chats.append(data)
+    files = _ls(shared / "chat", "*.json")
+    if files is None:
+        out.unreadable_chats += 1
+        files = []
+    for path in files:
+        try:
+            data = _load_json(path)
+            ok = (
+                isinstance(data, dict)
+                and data.get("id") == path.stem
+                and data.get("version") == _CHAT_VERSION
+                and isinstance(data.get("turns"), list)
+            )
+        except (OSError, ValueError):
+            ok = False
+        if not ok:
+            out.unreadable_chats += 1
+            bad_chats.add(path.stem)
+            continue
+        out.chats.append(data)
     out.unreadable_chat_ids = frozenset(bad_chats)
     # テーマ
     tpath = shared / "themes.json"
-    if tpath.is_file():
+    present = _is_file(tpath)
+    if present is None:
+        out.themes_readable = False
+    elif present:
         try:
             data = _load_json(tpath)
             themes = data.get("themes") if isinstance(data, dict) else None
@@ -99,37 +132,52 @@ def read_inputs(root: Path) -> bf.BackfillInputs:
     # データセットの meta.json・upper.json
     bad_metas: set[str] = set()
     bad_uppers: set[str] = set()
-    if root.is_dir():
-        for child in sorted(root.iterdir()):
-            if (
-                not child.is_dir()
-                or child.name.startswith(("_", "."))
-                or child.name == "vocab-shared"
-            ):
+    uppers_ok: set[str] = set()
+    children = _ls(root)
+    if children is None:
+        bad_metas.add("(registry)")
+        children = []
+    for child in children:
+        name = child.name
+        if name.startswith(("_", ".")) or name == "vocab-shared":
+            continue
+        try:
+            if not child.is_dir():
                 continue
-            mpath = child / "meta.json"
-            if mpath.is_file():
-                try:
-                    meta = _load_json(mpath)
-                    if not isinstance(meta, dict):
-                        raise ValueError("meta.json is not an object")
-                    out.metas[child.name] = meta
-                except (OSError, ValueError):
-                    bad_metas.add(child.name)
-            upath = child / "upper.json"
-            if upath.is_file():
-                try:
-                    text = upath.read_text(encoding="utf-8")
-                    if text.strip():  # 空のファイルは「項目なし」（今の読み関数と同じ）
-                        up = json.loads(text)
-                        items = up.get("upper") if isinstance(up, dict) else None
-                        if not isinstance(items, list):
-                            raise ValueError("upper.json has no list")
-                        out.uppers[child.name] = [i for i in items if isinstance(i, dict)]
-                except (OSError, ValueError):
-                    bad_uppers.add(child.name)
+        except OSError:
+            bad_metas.add(name)
+            continue
+        mpath = child / "meta.json"
+        has_meta = _is_file(mpath)
+        if has_meta is None:
+            bad_metas.add(name)
+        elif has_meta:
+            try:
+                meta = _load_json(mpath)
+                if not isinstance(meta, dict):
+                    raise ValueError("meta.json is not an object")
+                out.metas[name] = meta
+            except (OSError, ValueError):
+                bad_metas.add(name)
+        upath = child / "upper.json"
+        has_upper = _is_file(upath)
+        if has_upper is None:
+            bad_uppers.add(name)
+        elif has_upper:
+            try:
+                text = upath.read_text(encoding="utf-8")
+                if text.strip():  # 空のファイルは「項目なし」（今の読み関数と同じ）
+                    up = json.loads(text)
+                    items = up.get("upper") if isinstance(up, dict) else None
+                    if not isinstance(items, list):
+                        raise ValueError("upper.json has no list")
+                    out.uppers[name] = [i for i in items if isinstance(i, dict)]
+                uppers_ok.add(name)
+            except (OSError, ValueError):
+                bad_uppers.add(name)
     out.unreadable_metas = frozenset(bad_metas)
     out.unreadable_uppers = frozenset(bad_uppers)
+    out.upper_datasets = frozenset(uppers_ok)
     return out
 
 
@@ -171,12 +219,18 @@ def register_backfill(
         except HTTPException:
             raise
         except bf.NotReady as exc:
-            raise HTTPException(409, f"the first copy is not done yet: {exc}") from exc
+            raise HTTPException(409, "the first copy is not done yet") from exc
+        except bf.WrongRegistry as exc:
+            raise HTTPException(
+                409,
+                "registry の場所が違うようです。何も書いていません",
+            ) from exc
+        except bf.ConfirmerMismatch as exc:
+            raise HTTPException(409, "確かめる人が、最初の実行と違います") from exc
         except Exception as exc:
-            import logging
-
-            logging.getLogger(__name__).warning("records backfill failed", exc_info=True)
-            raise HTTPException(502, f"records backfill failed: {exc}") from exc
+            # 例外の文字列・パスは返さず、ログにも載せない（型の名前だけ）
+            logger.warning("records backfill failed: %s", type(exc).__name__)
+            raise HTTPException(502, "records backfill failed") from exc
         return JSONResponse(out)
 
 
@@ -208,16 +262,28 @@ def _main(argv: list[str] | None = None) -> int:
     p.add_argument("--registry", type=Path, required=True, help="Registry root directory.")
     p.add_argument("--store", required=True, help="Inner store URL (e.g. http://127.0.0.1:7878).")
     p.add_argument("--apply", action="store_true", help="Write (default: preview only).")
-    p.add_argument(
-        "--server",
-        action="store_true",
-        help="Confirmer is the key holder of a server (default: the local user of the desktop).",
+    who = p.add_mutually_exclusive_group(required=True)
+    who.add_argument("--desktop", action="store_true", help="The confirmer is the desktop user.")
+    who.add_argument(
+        "--server", action="store_true", help="The confirmer is the server key holder."
     )
     args = p.parse_args(argv)
     try:
         out = asyncio.run(_run_cli(args.registry, args.store, apply=args.apply, server=args.server))
-    except bf.NotReady as exc:
-        print(f"the first copy is not done yet: {exc}", file=sys.stderr)
+    except bf.NotReady:
+        print("the first copy is not done yet", file=sys.stderr)
         return 2
+    except bf.WrongRegistry:
+        print("registry の場所が違うようです。何も書いていません", file=sys.stderr)
+        return 2
+    except bf.ConfirmerMismatch:
+        print(
+            "確かめる人が、最初の実行と違います (--desktop / --server を揃えてください)",
+            file=sys.stderr,
+        )
+        return 2
+    except Exception as exc:
+        print(f"records backfill failed: {type(exc).__name__}", file=sys.stderr)
+        return 1
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0

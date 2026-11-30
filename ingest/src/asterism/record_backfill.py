@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -30,6 +31,7 @@ from asterism import record_ticket as rt
 from asterism import records as rec
 from asterism import relation_catalog
 from asterism.crosswalk import XW
+from asterism.dataset_summary import DEMO_DATASET_ID
 
 # ---------------------------------------------------------------------------
 # 内訳（返す物の列）
@@ -59,6 +61,7 @@ R_UNMAPPED: Final[str] = "unmapped-row"
 R_NO_BATCH: Final[str] = "no-batch"
 R_THEME_EXTENDED: Final[str] = "theme-extended"
 R_AFTER_T0: Final[str] = "after-t0"
+R_DATASET_GONE: Final[str] = "dataset-gone"
 
 #: まとめて確定したか・1 本ずつか（``rec:detail``）
 DETAIL_ONE_BY_ONE: Final[str] = "one-by-one"
@@ -71,12 +74,23 @@ _KT_RE = re.compile(r"^kt_[0-9a-f]{12}$")
 _CHAT_BATCH_RE = re.compile(r"^(c[a-z0-9]{8,12}):(t\d+)$")
 _THEME_BATCH_RE = re.compile(r"^[^@\s]+@\d{4}-\d{2}-\d{2}")
 _PAPER_SENTENCE = "/papers/resource/"
+#: データセットの ontology の語（``<base>/datasets/<名前>/ontology#<語>``。base は設定で変わる）
+_DATASET_WORD_RE = re.compile(r"/datasets/[^/#]+/ontology#")
 _PROV: Final[str] = "http://www.w3.org/ns/prov#"
 _XSD: Final[str] = "http://www.w3.org/2001/XMLSchema#"
 
 
 class NotReady(RuntimeError):
     """最初の写し（T0）がまだ済んでいない。"""
+
+
+class WrongRegistry(RuntimeError):
+    """registry の場所が違うようです（ストアに ``pre-model`` の版が在るのに、読めたデータセットが
+    0）。何も書かない。メッセージに場所の名前は入れない。"""
+
+
+class ConfirmerMismatch(RuntimeError):
+    """最初に実行したときと違う確かめる人（``local-user``／``key-holder``）での実行は断る。"""
 
 
 # ---------------------------------------------------------------------------
@@ -100,6 +114,8 @@ class BackfillInputs:
     #: データセットの ID → ``meta.json``。ファイルが無ければ ``None``（削除したデータセット等）
     metas: dict[str, dict[str, Any] | None] = field(default_factory=dict)
     unreadable_metas: frozenset[str] = frozenset()
+    #: ``upper.json`` が在って読めたデータセット（空のファイルも「項目なし」で読めた物）
+    upper_datasets: frozenset[str] = frozenset()
     unreadable_uppers: frozenset[str] = (
         frozenset()
     )  # 読めない ``upper.json``（当てはめの見分けが欠ける）
@@ -162,6 +178,9 @@ class StoreView:
     catalog: dict[str, CatalogRow] = field(default_factory=dict)
     vocab_terms: frozenset[str] = frozenset()  # 共通の語彙の用語の IRI（全部）
     label_to_terms: dict[str, set[str]] = field(default_factory=dict)
+    #: データセットの ontology の語（線の端点）→ その語を持つ ontology のグラフのデータセットの ID。
+    #: データセットを削除すると ontology のグラフが無くなり、語は空の集合になる
+    dataset_words: dict[str, frozenset[str]] = field(default_factory=dict)
 
 
 def _time_or_none(value: str) -> str | None:
@@ -173,6 +192,34 @@ def _time_or_none(value: str) -> str | None:
 
 def _tail(iri: str) -> str:
     return iri.rsplit("#", 1)[-1].rsplit("/", 1)[-1]
+
+
+async def _read_dataset_words(client: Any, view: StoreView) -> None:
+    """線の端点のうち、データセットの ontology の語の形の物が、今どのデータセットの ontology の
+    グラフに居るか（居なければ、そのデータセットは削除済み）。"""
+    from asterism import substrate
+
+    unsafe = '<>"{}|\\^` \n\r\t'
+    words = sorted(
+        {
+            x
+            for ln in view.lines.values()
+            for x in (ln.source, ln.target)
+            if _DATASET_WORD_RE.search(x) and not any(c in x for c in unsafe)
+        }
+    )
+    found: dict[str, set[str]] = {w: set() for w in words}
+    base = substrate.ONTOLOGY_GRAPH_BASE
+    for i in range(0, len(words), 150):
+        values = " ".join(f"<{w}>" for w in words[i : i + 150])
+        rows = await rs._rows(
+            client,
+            f"SELECT DISTINCT ?s ?g WHERE {{ GRAPH ?g {{ ?s ?p ?o }} VALUES ?s {{ {values} }} "
+            f'FILTER(STRSTARTS(STR(?g), "{base}")) }}',
+        )
+        for b in rows:
+            found[rs._v(b, "s")].add(rs._v(b, "g")[len(base) :])
+    view.dataset_words = {w: frozenset(d) for w, d in found.items()}
 
 
 async def read_store_view(client: Any) -> StoreView:
@@ -214,6 +261,7 @@ async def read_store_view(client: Any) -> StoreView:
             at=_time_or_none(rs._v(b, "at")),
             evidence=tuple(sorted(evidence.get(rs._v(b, "n"), []))),
         )
+    await _read_dataset_words(client, view)
     # 用語
     rows = await rs._rows(
         client,
@@ -336,6 +384,8 @@ class Plan:
     #: 読めない入力のせいで、今回は決めずに飛ばした事実の数（済んだ印を付けない理由）
     pending: int = 0
     unreadable: dict[str, int] = field(default_factory=dict)
+    #: 確かめる人（最初に実行したときの人。ID に入るので、あとから変えない）
+    confirmer: tuple[str, str] = (rec.AGENT_PERSON, "local-user")
 
     def count(self, kind: str, bucket: str, fact: rt.FactRef | None = None) -> None:
         self.counts[(kind, bucket)] += 1
@@ -472,9 +522,14 @@ class _Ctx:
     live_facts: frozenset[str]
     plan: Plan
     pair_lines: set[str]  # 台帳の確認済みの組が結ぶ線（線の事実の ID）
-    upper_items: list[
-        tuple[str, str, str, str, str]
-    ]  # (term, relation, applied_at, drafted_by, subject)
+    #: 台帳の確認が T0 以降の組が結ぶ線（確かめは生きた記録が持つ）
+    late_pair_lines: set[str]
+    #: 確かめの記録が 1 件でも在る事実（見立ては作らない）
+    confirmed_facts: frozenset[str]
+    #: (関係, 当てはめの時刻) → [(語, drafted_by, データセットの ID)]
+    upper_index: dict[tuple[str, str], list[tuple[str, str, str]]]
+    #: (端点の集合, 関係) → 線の行
+    line_index: dict[tuple[frozenset[str], str], list[LineRow]]
     themes_by_at: dict[str, list[dict[str, Any]]]
 
     def before_t0(self, at: str | None) -> bool:
@@ -488,12 +543,14 @@ def classify(
     *,
     pre_model: Mapping[str, str],
     live_facts: Iterable[str] = (),
+    confirmed_facts: Iterable[str] = (),
     confirmer: tuple[str, str] = (rec.AGENT_PERSON, "local-user"),
 ) -> Plan:
     """事実ごとに「足す記録」か「見立て」と理由を決める。**下見・実行・検査が同じ関数を使う**。
 
     ``pre_model`` は、最初の写しが ``pre-model`` として置いた事実（ID → 種類）。``live_facts`` は、
-    型のあとの生きた確かめが既に付いている事実（足さない）。読むだけ・書かない。
+    型のあとの生きた確かめが既に付いている事実（足さない）。``confirmed_facts`` は、確かめの記録が
+    1 件でも在る事実（**見立ては、確かめの記録が 1 件も無い事実にだけ作る**）。読むだけ・書かない。
     """
     t0n = rec.normalize_time(t0)
     plan = Plan(t0=t0n)
@@ -508,20 +565,17 @@ def classify(
         at = _time_or_none(str(th.get("created_at") or ""))
         if at:
             themes_by_at[at].append(th)
-    uppers: list[tuple[str, str, str, str, str]] = []
-    for items in inputs.uppers.values():
+    upper_index: dict[tuple[str, str], list[tuple[str, str, str]]] = defaultdict(list)
+    for ds, items in inputs.uppers.items():
         for it in items:
             at = _time_or_none(str(it.get("applied_at") or ""))
             if at:
-                uppers.append(
-                    (
-                        str(it.get("term") or ""),
-                        str(it.get("relation") or ""),
-                        at,
-                        str(it.get("drafted_by") or ""),
-                        str(it.get("subject") or ""),
-                    )
+                upper_index[(str(it.get("relation") or ""), at)].append(
+                    (str(it.get("term") or ""), str(it.get("drafted_by") or ""), ds)
                 )
+    line_index: dict[tuple[frozenset[str], str], list[LineRow]] = defaultdict(list)
+    for ln in store.lines.values():
+        line_index[(frozenset((ln.source, ln.target)), ln.relation)].append(ln)
     ctx = _Ctx(
         t0=t0n,
         confirmer=confirmer,
@@ -531,7 +585,10 @@ def classify(
         live_facts=frozenset(live_facts),
         plan=plan,
         pair_lines=set(),
-        upper_items=uppers,
+        late_pair_lines=set(),
+        confirmed_facts=frozenset(confirmed_facts) | frozenset(live_facts),
+        upper_index=upper_index,
+        line_index=line_index,
         themes_by_at=themes_by_at,
     )
     _classify_ledgers(ctx)
@@ -562,14 +619,20 @@ def classify(
     return plan
 
 
+def _reading(ctx: _Ctx, kind: str, fact: rt.FactRef, origin: str, reason: str, bucket: str) -> None:
+    """見立てを足す（件数も）。**確かめの記録が 1 件でも在る事実には作らない・数えない**。"""
+    if fact.id in ctx.confirmed_facts:
+        return
+    ctx.plan.readings.append(Reading(fact, origin, reason))
+    ctx.plan.count(kind, bucket, fact)
+
+
 def _unknown(ctx: _Ctx, kind: str, fact: rt.FactRef, reason: str) -> None:
-    ctx.plan.readings.append(Reading(fact, rec.ORIGIN_UNKNOWN, reason))
-    ctx.plan.count(kind, UNKNOWN_PREFIX + reason, fact)
+    _reading(ctx, kind, fact, rec.ORIGIN_UNKNOWN, reason, UNKNOWN_PREFIX + reason)
 
 
 def _machine(ctx: _Ctx, kind: str, fact: rt.FactRef, reason: str) -> None:
-    ctx.plan.readings.append(Reading(fact, rec.ORIGIN_MACHINE_ADDED, reason))
-    ctx.plan.count(kind, BUCKET_MACHINE, fact)
+    _reading(ctx, kind, fact, rec.ORIGIN_MACHINE_ADDED, reason, BUCKET_MACHINE)
 
 
 def _pending(ctx: _Ctx) -> None:
@@ -609,7 +672,9 @@ def _classify_ledgers(ctx: _Ctx) -> None:
                     continue
                 at = _time_or_none(str(r.get("at") or ""))
                 fact = rt.ledger_pair_fact(source, pk, str(r["rel"]))
-                if not ctx.before_t0(at):
+                if at is not None and at >= ctx.t0:
+                    continue  # T0 のあとの「違う」は生きた記録が持つ
+                if at is None:
                     ctx.plan.count(kind, UNKNOWN_PREFIX + R_NO_TIME)
                     continue
                 assert at is not None
@@ -631,8 +696,14 @@ def _ledger_confirmed(
     if not rel or at is None:
         ctx.plan.count(kind, UNKNOWN_PREFIX + R_NO_TIME)
         return
+    st0 = e.get("store")
     if at >= ctx.t0:
-        return  # T0 のあとの確認は、生きた記録が持つ
+        # T0 のあとの確認は、生きた記録が持つ。結び先の線は ``after-t0``（``ledger-gone`` ではない）
+        if isinstance(st0, dict) and st0.get("ok") and st0.get("line"):
+            parts = str(st0["line"]).split("|")
+            if len(parts) == 3 and all(parts):
+                ctx.late_pair_lines.add(rt.line_fact(parts[0], parts[1], parts[2]).id)
+        return
     fact = rt.ledger_pair_fact(source, pk, rel)
     by = e.get("by")
     if by == "user":
@@ -721,12 +792,27 @@ def _classify_lines(ctx: _Ctx, pre_model: Mapping[str, str]) -> None:
             _unknown(ctx, kind, row.fact, d.reason)
 
 
-def _upper_hit(ctx: _Ctx, row: LineRow) -> tuple[str, str] | None:
-    """公開の副作用の当てはめ（``upper.json`` の ``applied_at`` が線の時刻と同じ）か。"""
-    if row.at is None:
+def _alive_datasets(ctx: _Ctx, row: LineRow) -> tuple[list[str], set[str]]:
+    """線の端点のうち、データセットの ontology の語（の形）の物と、その語が今居るデータセット
+    （``meta.json`` が読めて在る物だけ。削除したデータセットは居ない）。"""
+    words = [x for x in (row.source, row.target) if _DATASET_WORD_RE.search(x)]
+    alive: set[str] = set()
+    for x in words:
+        alive |= {
+            d
+            for d in ctx.store.dataset_words.get(x, frozenset())
+            if ctx.inputs.metas.get(d) is not None or d in ctx.inputs.unreadable_metas
+        }
+    return words, alive
+
+
+def _upper_hit(ctx: _Ctx, row: LineRow, alive: set[str]) -> tuple[str, str] | None:
+    """公開の副作用の当てはめ（そのデータセットの ``upper.json`` の ``applied_at`` が線の時刻と
+    同じ）か。データセットの語を端点に持たない線は当てはめではない。"""
+    if row.at is None or not alive:
         return None
-    for term, rel, at, drafted_by, _subject in ctx.upper_items:
-        if at == row.at and rel == row.relation and term in (row.source, row.target):
+    for term, drafted_by, ds in ctx.upper_index.get((row.relation, row.at), ()):
+        if ds in alive and term in (row.source, row.target):
             return term, drafted_by
     return None
 
@@ -741,13 +827,23 @@ def _classify_line(ctx: _Ctx, row: LineRow) -> _Decision:
     if batch.startswith("knowledge:"):
         if row.fact.id in ctx.pair_lines:
             return _Decision("covered")
+        if row.fact.id in ctx.late_pair_lines:
+            return _Decision("after_t0")
         if ctx.inputs.unreadable_ledgers:
             return _Decision("pending")
         return _Decision("unknown", R_LEDGER_GONE)
     if row.at is not None and row.at >= ctx.t0:
         return _Decision("after_t0")
+    # データセットの ontology の語を端点に持つ線は、そのデータセットが今在るときだけ決める
+    # （削除したデータセットの語の線は、どの道でも人にしない）
+    words, alive = _alive_datasets(ctx, row)
+    if words:
+        if any(d in ctx.inputs.unreadable_metas for d in alive):
+            return _Decision("pending")
+        if not alive:
+            return _Decision("unknown", R_DATASET_GONE)
     if m:
-        return _classify_chat_line(ctx, row, m.group(1))
+        return _classify_chat_line(ctx, row, m.group(1), alive)
     if batch.startswith("suggest-"):
         return _Decision(
             "decide",
@@ -764,27 +860,37 @@ def _classify_line(ctx: _Ctx, row: LineRow) -> _Decision:
         )
     # テーマの直の確定（線の時刻がテーマの確定の時刻と同じで、三つ組がそのテーマの関係に載る）
     if row.at is not None:
-        if not ctx.inputs.themes_readable and not _upper_hit(ctx, row):
+        if not ctx.inputs.themes_readable:
             return _Decision("pending")
         for th in ctx.themes_by_at.get(row.at, []):
             if _theme_has(th, row):
                 return _theme_decision(ctx, row, batch)
-    hit = _upper_hit(ctx, row)
+    if ctx.inputs.unreadable_uppers and words:
+        return _Decision("pending")  # 当てはめの見分けが読めない
+    hit = _upper_hit(ctx, row, alive)
     if hit is not None:
         return _Decision("machine", _upper_reason(hit))
     if batch and _THEME_BATCH_RE.match(batch):
         return _Decision("unknown", R_THEME_EXTENDED)
     if not batch:
-        if row.by == "human":
-            if ctx.inputs.unreadable_uppers:
-                return _Decision("pending")  # 当てはめの見分けが読めない
-            return _Decision(
-                "decide",
-                entry=rec.ENTRY_MANUAL_LINE,
-                batch_key="pre-model",
-                proposer=ctx.confirmer,
-            )
-        return _Decision("unknown", R_NO_BATCH)
+        if row.by != "human":
+            return _Decision("unknown", R_NO_BATCH)
+        # 人だと言える根拠が在るときだけ人: 両端とも共通の語彙の用語、または、データセットの語を
+        # 端点に持ち、そのデータセットの ``upper.json`` が読めて当てはめと合わない線
+        both_in = row.source in ctx.store.vocab_terms and row.target in ctx.store.vocab_terms
+        human = _Decision(
+            "decide",
+            entry=rec.ENTRY_MANUAL_LINE,
+            batch_key="pre-model",
+            proposer=ctx.confirmer,
+        )
+        if both_in:
+            return human
+        if words:
+            if not (alive & ctx.inputs.upper_datasets):
+                return _Decision("unknown", R_DATASET_GONE)
+            return human
+        return _Decision("unknown", R_UNMAPPED)
     return _Decision("unknown", R_OTHER_BATCH)
 
 
@@ -813,13 +919,25 @@ def _theme_decision(ctx: _Ctx, row: LineRow, batch: str) -> _Decision:
     return _Decision("unknown", R_UNMAPPED)
 
 
-def _classify_chat_line(ctx: _Ctx, row: LineRow, sid: str) -> _Decision:
+def _classify_chat_line(ctx: _Ctx, row: LineRow, sid: str, alive: set[str]) -> _Decision:
     chat = ctx.chat
     batch = row.batch or ""
     if sid in ctx.inputs.unreadable_chat_ids:
         return _Decision("pending")
     turn = chat.by_batch.get(batch)
     if turn is None:
+        # 話のファイル・手番が無い。この形のまとまりを書くのは話の ✓ の道だけで、接地の線は理由が
+        # 無く端点が標準の語・結ぶ列と結べそうな線は誰が＝機械。なので欄から言える物は人が決めた
+        inside_both = row.source in ctx.store.vocab_terms and row.target in ctx.store.vocab_terms
+        if row.by in ("ai", "human") and (row.reason or inside_both):
+            if row.at is None:
+                return _Decision("unknown", R_NO_TIME)
+            return _Decision(
+                "decide",
+                entry=rec.ENTRY_CHAT,
+                batch_key=batch,
+                proposer=_proposer_for(row.by, ctx.confirmer),
+            )
         return _Decision("unknown", R_CHAT_GONE)
     at = row.at
     if at is None:
@@ -865,7 +983,7 @@ def _classify_chat_line(ctx: _Ctx, row: LineRow, sid: str) -> _Decision:
     if row.by == "machine":
         if _binding_hit(turn, row):
             return decided(proposer=(rec.AGENT_MACHINE, "bindings"), entry=rec.ENTRY_TABLE)
-        return _Decision("machine", _upper_reason(_upper_hit(ctx, row) or ("", "")))
+        return _Decision("machine", _upper_reason(_upper_hit(ctx, row, alive) or ("", "")))
     # 3 根拠が論文の文
     if any(_PAPER_SENTENCE in e for e in row.evidence):
         return decided(entry=rec.ENTRY_PAPER)
@@ -948,9 +1066,7 @@ def _supported_adds(ctx: _Ctx, sid: str, out: set[str]) -> None:
                 str(s.get("target") or ""),
                 str(s.get("relation") or ""),
             )
-            for row in ctx.store.lines.values():
-                if not _same_triple((row.source, row.target, row.relation), want):
-                    continue
+            for row in ctx.line_index.get((frozenset(want[:2]), want[2]), ()):
                 ctx.plan.adds.append(
                     Add(
                         row.fact,
@@ -1007,8 +1123,7 @@ def _classify_catalog(ctx: _Ctx, pre_model: Mapping[str, str]) -> None:
     for fid in sorted(f for f, k in pre_model.items() if k == kind and f in ctx.store.catalog):
         row = ctx.store.catalog[fid]
         if row.builtin:
-            ctx.plan.readings.append(Reading(row.fact, rec.ORIGIN_BUILT_IN, R_BUILTIN_CATALOG))
-            ctx.plan.count(kind, BUCKET_BUILT_IN, row.fact)
+            _reading(ctx, kind, row.fact, rec.ORIGIN_BUILT_IN, R_BUILTIN_CATALOG, BUCKET_BUILT_IN)
             continue
         if row.added_by != "human":
             _unknown(ctx, kind, row.fact, R_UNMAPPED)
@@ -1052,18 +1167,25 @@ def _classify_versions(ctx: _Ctx, pre_model: Mapping[str, str]) -> None:
             _pending(ctx)
             continue
         meta = ctx.inputs.metas.get(did)
+        if did == DEMO_DATASET_ID:
+            # 同梱の見本のデータセットの ID（コードが知っている固定の ID）。印が無くても同梱
+            _reading(ctx, kind, row.fact, rec.ORIGIN_BUILT_IN, R_SAMPLE, BUCKET_BUILT_IN)
+            continue
         if meta is None:
             _unknown(ctx, kind, row.fact, R_NO_META)
             continue
         if meta.get("knowledge_source"):
-            ctx.plan.readings.append(
-                Reading(row.fact, rec.ORIGIN_UNREVIEWED_SOURCE, R_KNOWLEDGE_COPY)
+            _reading(
+                ctx,
+                kind,
+                row.fact,
+                rec.ORIGIN_UNREVIEWED_SOURCE,
+                R_KNOWLEDGE_COPY,
+                BUCKET_UNREVIEWED,
             )
-            ctx.plan.count(kind, BUCKET_UNREVIEWED, row.fact)
             continue
         if meta.get("sample"):
-            ctx.plan.readings.append(Reading(row.fact, rec.ORIGIN_BUILT_IN, R_SAMPLE))
-            ctx.plan.count(kind, BUCKET_BUILT_IN, row.fact)
+            _reading(ctx, kind, row.fact, rec.ORIGIN_BUILT_IN, R_SAMPLE, BUCKET_BUILT_IN)
             continue
         versions = [v for v in meta.get("versions") or [] if isinstance(v, dict)]
         current = meta.get("version")
@@ -1146,35 +1268,131 @@ async def live_confirmed_facts(client: Any) -> set[str]:
     return {rs._v(b, "f").rsplit("/", 1)[-1] for b in rows}
 
 
+async def confirmed_facts_any(client: Any) -> set[str]:
+    """確かめの記録が 1 件でも在る事実（どの時期・どの状態でも）。見立ては、これに無い事実にだけ。
+    """
+    R = rec.rec
+    rows = await rs._rows(
+        client,
+        f"SELECT DISTINCT ?f WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?c a <{R(rec.CLASS_CONFIRMATION)}> . "
+        f"{{ ?c <{R('of')}> ?p . ?p <{R('fact')}> ?f }} UNION {{ ?c <{R('aboutFact')}> ?f }} }} }}",
+    )
+    return {rs._v(b, "f").rsplit("/", 1)[-1] for b in rows}
+
+
 async def make_plan(
     client: Any,
     reader: InputsReader,
     *,
     confirmer: tuple[str, str] = (rec.AGENT_PERSON, "local-user"),
 ) -> Plan:
-    """今の正と記録を読んで :func:`classify` を走らせる（読むだけ）。"""
+    """今の正と記録を読んで :func:`classify` を走らせる（読むだけ）。確かめる人は、最初に実行した
+    ときの人が控えてあればそれ（ID に入るので、あとから変えない）。分け方は別スレッドで走らせる
+    （イベントループを塞がない）。"""
     t0 = await rs.first_copy_done_at(client)
     if t0 is None:
         raise NotReady("the first copy (T0) is not done yet")
+    confirmer = (await rs.backfill_confirmer(client)) or confirmer
     inputs = await reader()
     store = await read_store_view(client)
-    return classify(
+    pre = await pre_model_facts(client)
+    if (
+        any(k == rec.FACT_DESIGN for k in pre.values())
+        and not inputs.metas
+        and not inputs.unreadable_metas
+    ):
+        raise WrongRegistry("no dataset could be read from the registry")
+    plan = await asyncio.to_thread(
+        classify,
         t0,
         store,
         inputs,
-        pre_model=await pre_model_facts(client),
+        pre_model=pre,
         live_facts=await live_confirmed_facts(client),
+        confirmed_facts=await confirmed_facts_any(client),
         confirmer=confirmer,
     )
+    plan.confirmer = confirmer
+    return plan
+
+
+async def _reading_state(client: Any) -> dict[str, list[tuple[str, str, str]]]:
+    """今ある見立て: 事実の ID → ``[(見立ての ID, 出どころ, 理由)]``。"""
+    R = rec.rec
+    rows = await rs._rows(
+        client,
+        f"SELECT ?r ?f ?o ?re WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?r a <{R(rec.CLASS_ORIGIN_READING)}> ; <{R('fact')}> ?f ; <{R('origin')}> ?o . "
+        f"OPTIONAL {{ ?r <{R('reason')}> ?re }} }} }}",
+    )
+    out: dict[str, list[tuple[str, str, str]]] = defaultdict(list)
+    for b in rows:
+        out[rs._v(b, "f").rsplit("/", 1)[-1]].append(
+            (rs._v(b, "r").rsplit("/", 1)[-1], rs._v(b, "o"), rs._v(b, "re"))
+        )
+    return out
+
+
+async def reading_diff(client: Any, plan: Plan) -> tuple[list[Reading], list[str], list[str]]:
+    """見立ては読み直せる。``(書く見立て, 消して足し直す見立ての ID, 消すだけの見立ての ID)``。
+
+    今の分け方と違う見立て（出どころか理由が違う）は消して足し直す。**その事実に確かめの記録が
+    1 件でも在る**（今回足す物を含む）事実の見立ては消す。確かめ・置いた記録は足すだけ。"""
+    existing = await _reading_state(client)
+    have_add = {a.fact.id for a in plan.adds}
+    desired = {r.fact.id: r for r in plan.readings if r.fact.id not in have_add}
+    confirmed = await confirmed_facts_any(client)
+    to_write: list[Reading] = []
+    replaced: list[str] = []
+    stale: list[str] = []
+    for fid, r in sorted(desired.items()):
+        ex = existing.get(fid, [])
+        if len(ex) == 1 and ex[0][1:] == (r.origin, r.reason):
+            continue
+        to_write.append(r)
+        replaced += [n for n, _, _ in ex]
+    for fid, ex in sorted(existing.items()):
+        if fid not in desired and (fid in have_add or fid in confirmed):
+            stale += [n for n, _, _ in ex]
+    return to_write, replaced, stale
 
 
 async def pending_adds(client: Any, plan: Plan) -> tuple[list[Add], list[Reading]]:
-    """計画のうち、記録にまだ無い物（ID で見る）。"""
+    """計画のうち、記録にまだ無い物（確かめは ID で・見立ては今の分け方と同じかで見る）。"""
     have_c = await _existing_ids(client, rec.CLASS_CONFIRMATION)
-    have_r = await _existing_ids(client, rec.CLASS_ORIGIN_READING)
     adds = [a for a in plan.adds if a.confirmation_id() not in have_c]
-    readings = [r for r in plan.readings if rec.reading_id(r.fact.id) not in have_r]
-    return adds, readings
+    to_write, _, _ = await reading_diff(client, plan)
+    return adds, to_write
+
+
+async def pending_work(client: Any, plan: Plan) -> int:
+    """下見が「足す・直す」と言う記録の数（検査 X5 の (c)）。"""
+    adds, to_write = await pending_adds(client, plan)
+    _, _, stale = await reading_diff(client, plan)
+    return len(adds) + len(to_write) + len(stale)
+
+
+def _delete_readings(ids: list[str]) -> str:
+    values = " ".join(f"<{rs._iri(rec.RESOURCE_READING, i)}>" for i in ids)
+    return (
+        f"DELETE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ ?r ?p ?o }} }} "
+        f"WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ ?r ?p ?o }} VALUES ?r {{ {values} }} }}"
+    )
+
+
+async def ensure_confirmer(client: Any, confirmer: tuple[str, str]) -> None:
+    """最初に実行したときの確かめる人を、済んだ印と同じ所に控える。違う人での実行は断る
+    （確かめる人は記録の ID に入るので、CLI と API で別の記録にならないように）。"""
+    async with rs._lock():
+        stored = await rs.backfill_confirmer(client)
+        if stored is None:
+            await client.sparql_update(
+                f"INSERT DATA {{ GRAPH <{rec.RECORDS_GRAPH}> {{ <{rs.BACKFILL_NODE}> "
+                f"<{rs.BACKFILL_CONFIRMER_PROP}> {rs._lit(':'.join(confirmer))} }} }}"
+            )
+        elif stored != confirmer:
+            raise ConfirmerMismatch("the confirmer differs from the first run")
 
 
 def _reading_triples(r: Reading, t0: str) -> str:
@@ -1224,14 +1442,16 @@ async def write(
     client: Any,
     plan: Plan,
     *,
-    confirmer: tuple[str, str] = (rec.AGENT_PERSON, "local-user"),
+    confirmer: tuple[str, str] | None = None,
     chunk: int = _CHUNK,
 ) -> dict[str, int]:
     """計画を書く。**小分けの更新**（途中で止めても、走らせ直すと続きから）。更新ごとに、置かれて
     いるかの写しと同じ錠を取り、錠の中で既に在る記録を ID で見て飛ばす。書いた時刻・まとまりの
     始まりは T0 に固定する（``now`` を入れない）。"""
     t0 = plan.t0
-    written = {"confirmations": 0, "readings": 0, "updates": 0}
+    confirmer = confirmer or plan.confirmer
+    await ensure_confirmer(client, confirmer)
+    written = {"confirmations": 0, "readings": 0, "deleted_readings": 0, "updates": 0}
     groups: dict[tuple[str, str], list[Add]] = defaultdict(list)
     for a in plan.adds:
         groups[(a.entry, a.batch_key)].append(a)
@@ -1266,18 +1486,24 @@ async def write(
                 )
                 written["confirmations"] += len(confirmations)
                 written["updates"] += 1
-    for i in range(0, len(plan.readings), chunk * 4):
-        part_r = plan.readings[i : i + chunk * 4]
+    async with rs._lock():
+        to_write, _, stale = await reading_diff(client, plan)
+    if stale:
         async with rs._lock():
-            have_r = await _existing_ids(client, rec.CLASS_ORIGIN_READING)
-            todo_r = [r for r in part_r if rec.reading_id(r.fact.id) not in have_r]
-            if not todo_r:
-                continue
-            body = " ".join(_reading_triples(r, t0) for r in todo_r)
+            await client.sparql_update(_delete_readings(stale))
+            written["deleted_readings"] += len(stale)
+            written["updates"] += 1
+    for i in range(0, len(to_write), chunk * 4):
+        part_r = to_write[i : i + chunk * 4]
+        async with rs._lock():
+            ids = {rec.reading_id(r.fact.id) for r in part_r}
+            body = " ".join(_reading_triples(r, t0) for r in part_r)
+            # 同じ更新の中で、消して足し直す（同じ ID の見立てが 2 つの値を持たない）
+            drop = _delete_readings(sorted(ids))
             await client.sparql_update(
-                f"INSERT DATA {{ GRAPH <{rec.RECORDS_GRAPH}> {{ {body} }} }}"
+                f"{drop} ;\nINSERT DATA {{ GRAPH <{rec.RECORDS_GRAPH}> {{ {body} }} }}"
             )
-            written["readings"] += len(todo_r)
+            written["readings"] += len(part_r)
             written["updates"] += 1
     return written
 
@@ -1310,6 +1536,7 @@ def report(
         "pending": plan.pending,
         "to_add": {"confirmations": to_add[0], "readings": to_add[1]},
         "written": written,
+        "confirmer": plan.confirmer[1],
     }
 
 
@@ -1322,34 +1549,43 @@ async def run(
 ) -> dict[str, Any]:
     """下見（既定）か実行。下見は何も書かない。実行は、読めない入力が 0 で飛ばした事実も 0 の
     ときだけ済んだ印を付ける。印が在っても、もう一度走らせられる（既に在る記録は ID で飛ばす）。"""
+    stored = await rs.backfill_confirmer(client)
+    if apply and stored is not None and stored != confirmer:
+        raise ConfirmerMismatch("the confirmer differs from the first run")
     plan = await make_plan(client, reader, confirmer=confirmer)
-    todo_a, todo_r = await pending_adds(client, plan)
     written: dict[str, int] | None = None
     if apply:
-        written = await write(client, plan, confirmer=confirmer)
+        written = await write(client, plan)
     clean = not any(plan.unreadable.values()) and plan.pending == 0
     if apply and clean:
         await mark_done(client, plan.t0)
     done = (await rs.backfill_done_at(client)) is not None
-    to_add = (len(todo_a), len(todo_r))
-    if apply:
-        todo_a, todo_r = await pending_adds(client, plan)
-        to_add = (len(todo_a), len(todo_r))
-    return report(plan, applied=apply, done=done, to_add=to_add, written=written)
+    todo_a, todo_r = await pending_adds(client, plan)
+    _, _, stale = await reading_diff(client, plan)
+    return report(
+        plan,
+        applied=apply,
+        done=done,
+        to_add=(len(todo_a), len(todo_r) + len(stale)),
+        written=written,
+    )
 
 
 __all__ = [
     "Add",
     "BackfillInputs",
+    "ConfirmerMismatch",
     "InputsReader",
     "NotReady",
     "Plan",
     "Reading",
     "StoreView",
+    "WrongRegistry",
     "classify",
     "make_plan",
     "mark_done",
     "pending_adds",
+    "pending_work",
     "read_store_view",
     "report",
     "run",

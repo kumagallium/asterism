@@ -43,6 +43,8 @@ FIRST_COPY_PROP: Final[str] = rec.rec("firstCopyDoneAt")
 #: 型の前からある物への記録付け（Step 3）が済んだ印（記録のグラフに 1 件。値は T0）。
 BACKFILL_NODE: Final[str] = rec.RESOURCE_BASE + "state/backfill"
 BACKFILL_PROP: Final[str] = rec.rec("backfillDoneAt")
+#: 最初に記録付けを実行したときの確かめる人（``<種類>:<名前>``）。ID に入るので、あとから変えない。
+BACKFILL_CONFIRMER_PROP: Final[str] = rec.rec("backfillConfirmer")
 
 #: 置かれているかの種類 → 事実の種類
 _FACT_KIND_OF: Final[dict[str, str]] = {
@@ -284,6 +286,19 @@ async def backfill_done_at(client: Any) -> str | None:
         f"<{BACKFILL_NODE}> <{BACKFILL_PROP}> ?t }} }}",
     )
     return _v(rows[0], "t") if rows else None
+
+
+async def backfill_confirmer(client: Any) -> tuple[str, str] | None:
+    """最初に実行したときの確かめる人。まだ実行していなければ ``None``。"""
+    rows = await _rows(
+        client,
+        f"SELECT ?t WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"<{BACKFILL_NODE}> <{BACKFILL_CONFIRMER_PROP}> ?t }} }}",
+    )
+    if not rows:
+        return None
+    kind, _, name = _v(rows[0], "t").partition(":")
+    return (kind, name)
 
 
 # ---------------------------------------------------------------------------
@@ -1913,8 +1928,7 @@ async def _x5(
         from asterism import record_backfill as bf
 
         plan = await bf.make_plan(client, backfill_reader, confirmer=confirmer)
-        adds, new_readings = await bf.pending_adds(client, plan)
-        to_add = len(adds) + len(new_readings)
+        to_add = await bf.pending_work(client, plan)
     return {
         "count": len(missing) + len(duplicate) + int(to_add or 0),
         "implemented": True,
@@ -2033,16 +2047,21 @@ async def check(
             "unreadable_chats": unreadable_chats,
             "chat_examples": missing_chat[:3],
         }
-    x5 = await _x5(
-        client,
-        proposals,
-        confirmations,
-        placements,
-        resolutions,
-        readings,
-        backfill_reader,
-        confirmer,
-    )
+    try:
+        x5 = await _x5(
+            client,
+            proposals,
+            confirmations,
+            placements,
+            resolutions,
+            readings,
+            backfill_reader,
+            confirmer,
+        )
+    except Exception:
+        # X5 が失敗しても、検査の全体は落とさない（例外の文字列・パスは返さない）
+        logger.warning("record check: X5 failed")
+        x5 = {"count": None, "implemented": True, "applies": True, "error": True}
     r1 = await _r1(client, folded, placements, resolutions, index)
     r3_facts = sorted(folded.retracted & folded.placed)
     r3 = {
@@ -2052,7 +2071,11 @@ async def check(
     }
     x3_count = x3["count"] or 0
     ok_so_far = (
-        total_diff == 0 and not pending and x3_count == 0 and x4["count"] == 0 and x5["count"] == 0
+        total_diff == 0
+        and not pending
+        and x3_count == 0
+        and x4["count"] == 0
+        and x5["count"] == 0
     )
     # X3（台帳・話の 1 行・話と論文の手番）と R1・R3 が全部入った（入口の読み手が揃っているとき）
     implemented_all = ledger_reader is not None and chat_reader is not None and t0 is not None

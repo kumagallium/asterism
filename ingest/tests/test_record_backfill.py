@@ -44,7 +44,7 @@ async def client(request: pytest.FixtureRequest):
 SVN = sv.SHARED_VOCAB_GRAPH  # 使わない（名前の確認用）
 V = "https://kumagallium.github.io/asterism/vocab/shared#"
 QK = "http://qudt.org/vocab/quantitykind/"
-EXO = "https://example.org/ds/ontology#"
+EXO = "https://example.org/datasets/ds1/ontology#"
 PROV = "http://www.w3.org/ns/prov#"
 XSD = "http://www.w3.org/2001/XMLSchema#"
 
@@ -220,6 +220,15 @@ async def build_world(client: Any) -> World:
     await _put_catalog(client, "u_human2", builtin=False, added_by="human", generated_at=_t(3, 5))
     # ---- 版
     inp = w.inputs
+    # データセット ds-first の ontology の語（線の端点）。ontology のグラフに居る＝データセットが在る
+    onto = " ".join(
+        f"<{EXO}{x}> a <http://www.w3.org/2000/01/rdf-schema#Class> ."
+        for x in ("subj", "a", "b", "col", "col2")
+    )
+    await client.sparql_update(
+        f"INSERT DATA {{ GRAPH <{substrate.ontology_graph_iri('ds-first')}> {{ {onto} }} }}"
+    )
+    inp.upper_datasets = frozenset({"ds-first"})
     for did, ver, meta in (
         ("ds-first", 1, _meta(1)),
         ("ds-second", 2, _meta(2)),
@@ -468,6 +477,9 @@ async def build_world(client: Any) -> World:
     f["chat_gone"] = await _put_line(
         client, V + "pr", "isPartOf", V + "lat2", by="ai", batch=f"{GONE}:t1", at=_t(20)
     )
+    f["chat_gone_ground"] = await _put_line(
+        client, V + "th", "hasQuantityKind", QK + "G2", by="ai", batch=f"{GONE}:t1", at=_t(20)
+    )
     f["chat_bad"] = await _put_line(
         client, V + "pr", "isPartOf", V + "lat", by="ai", batch=f"{BAD}:t1", at=_t(20)
     )
@@ -599,7 +611,7 @@ async def test_preview_counts_each_kind_and_bucket(client: Any) -> None:
     assert s["line"]["decided"] >= 12
     assert s["line"]["machine-added"] >= 4
     assert s["line"]["covered-by-pair"] == 4  # 台帳の確認済みの組が結ぶ線（組が数える）
-    assert s["line"]["unknown:chat-gone"] == 1
+    assert s["line"]["unknown:chat-gone"] == 1  # 欄から言えない物（接地の線）
     assert s["line"]["unknown:ledger-gone"] == 1
     # 台帳の組（lab 4 件＋ lab2 1 件の確認と、「違う」1 件）
     assert s["ledger-pair"] == {"decided": 5, "denied": 1}
@@ -664,7 +676,10 @@ async def test_each_road_of_a_line(client: Any) -> None:
     # 掃き込まれた手番の操作が言う線
     _one_add(p, f["chat_swept"], detail="swept")
     # 話を消した線・読めない話の線（読めない話は飛ばす＝見立ても作らない）
-    _one_reading(p, f["chat_gone"], rec.ORIGIN_UNKNOWN, "chat-gone")
+    # 話のファイルが無くても、欄から言える物は人が決めた（理由が在る・両端が共通の語彙で誰が＝AI/人）
+    _one_add(p, f["chat_gone"], entry=rec.ENTRY_CHAT, batch_key=f"{GONE}:t1", detail="")
+    # 接地の線・結ぶ列・結べそうな線は欄から言えない（誰が＝機械・標準の語で理由が無い）
+    _one_reading(p, f["chat_gone_ground"], rec.ORIGIN_UNKNOWN, "chat-gone")
     assert _where(p, f["chat_bad"]) == ([], [])
     assert p.pending == 1
     # 根拠だけ足した線（commit.supported）
@@ -791,7 +806,12 @@ async def test_apply_then_check_is_clean_and_writes_only_records(client: Any) ->
     # 2 回目の実行で、記録のグラフの文の数が変わらない
     stmts = await _all_statements(client, rec.RECORDS_GRAPH)
     out2 = await bf.run(client, _reader(w), apply=True)
-    assert out2["written"] == {"confirmations": 0, "readings": 0, "updates": 0}
+    assert out2["written"] == {
+        "confirmations": 0,
+        "readings": 0,
+        "deleted_readings": 0,
+        "updates": 0,
+    }
     assert await _all_statements(client, rec.RECORDS_GRAPH) == stmts
 
 
@@ -808,7 +828,14 @@ async def test_no_false_confirmations(client: Any) -> None:
     confirmed_facts = {by_pid.get(c.target, c.target) for c in confirmations}
     readings = {r.fact.id for r in p.readings}
     f = w.f
-    for key in ("upper", "theme_ground", "chat_ground", "chat_unbound", "other", "chat_gone"):
+    for key in (
+        "upper",
+        "theme_ground",
+        "chat_ground",
+        "chat_unbound",
+        "other",
+        "chat_gone_ground",
+    ):
         assert f[key].id in readings and f[key].id not in confirmed_facts, key
     for fa in (
         rt.term_fact(V + "kt_0123456789ab"),

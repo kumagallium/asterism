@@ -119,7 +119,10 @@ def register_records(
         return JSONResponse(out)
 
     @app.get("/api/records/check", dependencies=list(write_auth))
-    async def records_check(request: Request) -> JSONResponse:
+    async def records_check(
+        request: Request,
+        deep: int = Query(0, ge=0, le=1, description="1 = also run X5 (c) (slow)"),
+    ) -> JSONResponse:
         try:
             reader = None
             backfill_reader = None
@@ -130,7 +133,7 @@ def register_records(
                 from asterism_api.records_backfill import make_backfill_reader
 
                 reader = make_ledger_reader(cfg.registry_root)
-                backfill_reader = make_backfill_reader(cfg.registry_root)
+                backfill_reader = make_backfill_reader(cfg.registry_root) if deep else None
                 confirmer = record_tickets.confirmer(bool(getattr(cfg, "single_user", True)))
             out = await record_store.check(
                 _client(request),
@@ -143,6 +146,6 @@ def register_records(
         except HTTPException:
             raise
         except Exception as exc:
-            logger.warning("records check failed", exc_info=True)
-            raise HTTPException(502, f"records check failed: {exc}") from exc
+            logger.warning("records check failed: %s", type(exc).__name__)
+            raise HTTPException(502, "records check failed") from exc
         return JSONResponse(out)
