@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { barPercent, lostCount, questionRows, reasonKey, skipKey, stepsOf, type ImportJobState } from './importJob'
 import type { ImportRow } from '../importRows'
 import type { ImportNotice as ListNotice } from './importStore'
-import type { ImportResult, ImportSource } from './knowledgeImportApi'
+import type { ImportGrowth, ImportResult, ImportSource } from './knowledgeImportApi'
 
 type Running = Extract<ImportJobState, { phase: 'running' }>
 
@@ -189,6 +189,43 @@ export interface ImportResultProps {
   onOpenSettings: () => void
 }
 
+/** 前回から増えた分（14f）。結果の 1 枚で「足しました」の行の後に出す。最初の取り込み（growth が null）では出さない。 */
+function GrowthSection({ growth: g, n }: { growth: ImportGrowth; n: (v: number) => string }) {
+  const { t } = useTranslation('importPlace')
+  const ask = g.pairs.new + g.pairs.changed + g.pairs.retry
+  const kept = g.pairs.confirmed + g.pairs.confirmed_changed
+  const ratio = g.terms.attached_ratio ?? (g.terms.new > 0 ? g.terms.attached / g.terms.new : 0)
+  return (
+    <div className="imp-growth" data-testid="import-growth">
+      <p className="imp-big">{t('growth.title')}</p>
+      <p data-testid="import-growth-claims">
+        {t(g.claims.gone > 0 ? 'growth.claimsGone' : 'growth.claims', { n: n(g.claims.new), gone: n(g.claims.gone) })}
+      </p>
+      <p data-testid="import-growth-terms">
+        {g.terms.new === 0
+          ? t('growth.noTerms')
+          : g.complete
+            ? t('growth.terms', { new: n(g.terms.new), attached: n(g.terms.attached), pct: n(Math.round(ratio * 100)) })
+            : t('growth.termsPending', { new: n(g.terms.new) })}
+      </p>
+      <p data-testid="import-growth-pairs">
+        {t(`growth.${g.complete ? 'pairs' : 'pairsPending'}${g.pairs.retry > 0 ? 'Retry' : ''}`, {
+          n: n(ask),
+          new: n(g.pairs.new),
+          changed: n(g.pairs.changed),
+          retry: n(g.pairs.retry),
+          same: n(g.pairs.same),
+        })}
+      </p>
+      {kept > 0 && (
+        <p data-testid="import-growth-confirmed">
+          {t(g.pairs.confirmed_changed > 0 ? 'growth.confirmedChanged' : 'growth.confirmed', { n: n(kept), changed: n(g.pairs.confirmed_changed) })}
+        </p>
+      )}
+    </div>
+  )
+}
+
 export function ImportResultCard(p: ImportResultProps) {
   const { t } = useTranslation('importPlace')
   const r = p.result
@@ -205,6 +242,7 @@ export function ImportResultCard(p: ImportResultProps) {
           ? t('result.added', { terms: n(r.relations.terms), relations: n(r.relations.shown) })
           : t('result.addedOf', { total: n(termTotal), terms: n(r.relations.terms), relations: n(r.relations.shown) })}
       </p>
+      {r.growth && <GrowthSection growth={r.growth} n={n} />}
       {r.relations.candidates > 0 && <p>{t('result.candidates', { n: n(r.relations.candidates) })}</p>}
       {lost > 0 && <p data-testid="import-lost">{t('result.lost', { n: n(lost) })}</p>}
       {skip && (

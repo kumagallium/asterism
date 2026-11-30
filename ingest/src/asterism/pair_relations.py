@@ -44,6 +44,7 @@ __all__ = [
     "CONTEXT_MAX",
     "LEDGER_VERSION",
     "PAIR_RELATIONS",
+    "REASONS",
     "STATES",
     "SYMMETRIC_PAIR_RELATIONS",
     "TENTATIVE",
@@ -58,12 +59,14 @@ __all__ = [
     "empty_ledger",
     "failed_entry",
     "finalize",
+    "growth",
     "ledger_path",
     "load_ledger",
     "merge_entry",
     "origin_check",
     "origin_key",
     "origin_relations",
+    "plan_reasons",
     "plan_run",
     "questions",
     "reask_keys",
@@ -74,9 +77,11 @@ __all__ = [
     "restore",
     "save_ledger",
     "shown_relations",
+    "snapshot",
     "strip_unconfirmed",
     "summarize",
     "unconfirm",
+    "valid_snapshot",
 ]
 
 #: 語の組で選べる関係（``quantity`` の相手は標準の量の種類で、語の組にならない）。
@@ -618,6 +623,8 @@ def load_ledger(root: str | Path, source: str) -> dict:
     data.setdefault("origin", [])
     if "stored_terms" in data and not isinstance(data["stored_terms"], dict):
         del data["stored_terms"]  # 14e-1b: 語の対応の控え。形が違えば捨てる（次の回で決め直す）
+    if "seen" in data and not valid_snapshot(data["seen"]):
+        del data["seen"]  # 14f: 写しの控え。形が違えば欄ごと外す（次に読み終えた回で作り直す）
     return data
 
 
@@ -845,6 +852,142 @@ def finalize(ledger: Mapping[str, Any], copy: KnowledgeCopy, *, dataset_id: str 
     out["origin"] = marked
     out["dataset_id"] = dataset_id
     return out
+
+
+# ---- 育つ（14f） ----------------------------------------------------------------------------
+
+REASONS = ("new", "changed", "retry", "same", "confirmed", "confirmed_changed")
+
+
+def plan_reasons(ledger: Mapping[str, Any], tasks: Iterable[Mapping[str, Any]]) -> dict[str, str]:
+    """組の鍵 → 今回の扱いの理由（:func:`plan_run` を ``force`` なしで呼んだ判定を言葉にする）。
+
+    - ``new``: 台帳に件が無い・件に ``state`` が無い（「違う」の記録だけの件）
+    - ``confirmed``: ``confirmed`` があり、指紋が同じか件の指紋が ``None``
+      （取り込み元の行から確認した件）
+    - ``confirmed_changed``: ``confirmed`` があり、指紋が違う（聞かない。数で知らせるだけ）
+    - ``changed``: 指紋が違う
+    - ``retry``: ``failed``
+    - ``same``: それ以外（聞かない）
+
+    ``new``・``changed``・``retry`` の鍵の集合は、:func:`plan_run` の聞く組の鍵と一致する。
+    入力は変えない。"""
+    pairs = ledger.get("pairs") or {}
+    out: dict[str, str] = {}
+    for t in tasks:
+        cur = pairs.get(t["key"])
+        if cur is None:
+            out[t["key"]] = "new"
+            continue
+        fp = cur.get("fingerprint")
+        if cur.get("confirmed"):  # plan_run と同じく、確認済みを先に見る（聞かない）
+            same = fp is None or fp == t["fingerprint"]
+            out[t["key"]] = "confirmed" if same else "confirmed_changed"
+        elif fp != t["fingerprint"]:
+            # state の無い件（「違う」の記録だけ）は指紋も無いので new（答えがまだ無い組）
+            out[t["key"]] = "changed" if cur.get("state") else "new"
+        elif cur.get("state") == "failed":
+            out[t["key"]] = "retry"
+        else:
+            out[t["key"]] = "same"
+    return out
+
+
+def valid_snapshot(raw: Any) -> bool:
+    """:func:`snapshot` の形か（``terms``・``claims`` がどちらも空でない文字列の並び）。"""
+    return (
+        isinstance(raw, Mapping)
+        and all(
+            isinstance(raw.get(k), list) and all(isinstance(x, str) and x for x in raw[k])
+            for k in ("terms", "claims")
+        )
+    )
+
+
+def snapshot(copy: KnowledgeCopy) -> dict:
+    """写しの控え ``{"terms": [語 id…], "claims": [知見 id…]}``（文字列の昇順・重複なし）。"""
+    return {
+        "terms": sorted({str(t["id"]) for t in copy.terms if "id" in t}),
+        "claims": sorted({str(c["id"]) for c in copy.claims if "id" in c}),
+    }
+
+
+def growth(
+    before: Mapping[str, Any] | None,
+    copy: KnowledgeCopy,
+    tasks: Iterable[Mapping[str, Any]],
+    reasons: Mapping[str, str],
+    ledger_after: Mapping[str, Any],
+    ledger_before: Mapping[str, Any] | None = None,
+    complete: bool = True,
+) -> dict | None:
+    """前回の写しの控え ``before`` との差（``claims``・``terms``・``pairs``）。
+    ``before`` が ``None``・
+    形が違えば ``None``。
+
+    - ``terms.paired``: 新しい語のうち、前からある語と同じ知見に出た
+      （``tasks`` に 2 語の組がある）語の数
+    - ``terms.attached``: 新しい語のうち、``shown_relations(ledger_after)`` に相手が前からある語の
+      関係が 1 本以上ある語の数（``attached_ratio`` ＝ ``attached / new``・4 桁・
+      ``new`` が 0 なら ``None``）
+    - ``pairs.gone``: ``ledger_before`` の件（``orphan`` でなく ``state`` のある件。
+      取り込み元の行から確認した件〔``by == "origin"`` で ``confirmed``。``plan_run`` が残す〕は
+      除く）のうち
+      ``tasks`` に鍵が無い数（渡さなければ 0）
+    - ``complete``: この回で聞く組を全部読み終えたか（呼び手が決めて渡す。画面が、読み終えていない
+      回に割合を言わないために使う）
+
+    純関数（AI もストアも触らない）。"""
+    if not valid_snapshot(before):
+        return None
+    now = snapshot(copy)
+    old_terms, old_claims = set(before["terms"]), set(before["claims"])  # type: ignore[index]
+    now_terms, now_claims = set(now["terms"]), set(now["claims"])
+    new_terms = now_terms - old_terms
+    kept_terms = old_terms & now_terms
+    tasks = list(tasks)
+
+    paired: set[str] = set()
+    for t in tasks:
+        a, b = str(t["a"]), str(t["b"])
+        if a in new_terms and b in kept_terms:
+            paired.add(a)
+        if b in new_terms and a in kept_terms:
+            paired.add(b)
+    attached: set[str] = set()
+    for r in shown_relations(ledger_after):
+        a, b = r["from"], r["to"]
+        if a in new_terms and b in kept_terms:
+            attached.add(a)
+        if b in new_terms and a in kept_terms:
+            attached.add(b)
+
+    counts = {r: 0 for r in REASONS}
+    for why in reasons.values():
+        if why in counts:
+            counts[why] += 1
+    keys = {t["key"] for t in tasks}
+    gone = sum(
+        1
+        for k, e in ((ledger_before or {}).get("pairs") or {}).items()
+        if isinstance(e, Mapping)
+        and not e.get("orphan")
+        and e.get("state")
+        and not (e.get("by") == "origin" and e.get("confirmed"))
+        and k not in keys
+    )
+    return {
+        "claims": {"new": len(now_claims - old_claims), "gone": len(old_claims - now_claims)},
+        "terms": {
+            "new": len(new_terms),
+            "gone": len(old_terms - now_terms),
+            "paired": len(paired),
+            "attached": len(attached),
+            "attached_ratio": round(len(attached) / len(new_terms), 4) if new_terms else None,
+        },
+        "pairs": {**counts, "gone": gone},
+        "complete": bool(complete),
+    }
 
 
 def summarize(ledger: Mapping[str, Any]) -> dict:
@@ -1091,6 +1234,7 @@ def strip_unconfirmed(ledger: Mapping[str, Any]) -> tuple[dict, dict]:
     state = counts_by_state(ledger)
     out["pairs"] = kept
     out["origin"] = []
+    out.pop("seen", None)  # 14f: 外したあとの写しの控えは意味を持たない
     return out, {
         "relations": state["unconfirmed"],
         "kept_confirmed": len(kept) - n_rejected,

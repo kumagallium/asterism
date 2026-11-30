@@ -135,6 +135,21 @@ def _copied_card(copied: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+async def _baseline(root: Path, source: str) -> dict[str, Any] | None:
+    """写し直しの前に、今の写しの控え（:func:`asterism.pair_relations.snapshot`）を取る（14f）。
+    写しが無い・今の版と食い違う（``copy_is_current`` が偽）・読めないときは ``None``。"""
+    try:
+        did = find_copy_dataset(root, source)
+        meta = registry.load_meta(root, did) if did else None
+        src = registry.source_dir(root, did) if did else None
+        if src is None or not copy_is_current(meta):
+            return None
+        return pr.snapshot(await asyncio.to_thread(kb.read_copy, src))
+    except Exception:
+        logger.warning("knowledge import: could not read the previous copy", exc_info=True)
+        return None
+
+
 def _cancelled_card(source: str) -> dict[str, Any]:
     """写す前に取り消されたときの結果の 1 枚（何も作っていない）。"""
     return {
@@ -150,6 +165,7 @@ def _cancelled_card(source: str) -> dict[str, Any]:
         },
         "questions": [],
         "questions_total": 0,
+        "growth": None,
     }  # fmt: skip
 
 
@@ -187,6 +203,7 @@ async def run_import(
         if cancelled_now():  # 受け取りの後・写しの前（写しが始まれば公開まで走り切る）
             return _cancelled_card(source)
     emit(stage="copy", message="写しを作っています")
+    baseline = await _baseline(root, source)  # 写し直しで source が置き換わる前に控える
     copied = await copy_knowledge(
         app, root, source=source, raw_bundle=raw_bundle, token=token, lang=lang, held_by="import"
     )
@@ -210,6 +227,7 @@ async def run_import(
             should_cancel=should_cancel,
             concurrency=concurrency,
             ask=skipped is None,
+            baseline=baseline,
         )
     except Exception as exc:  # 写しは出来ている。関係の段の失敗ではジョブを落とさない
         logger.warning("knowledge import: relations stage failed", exc_info=True)
@@ -252,6 +270,7 @@ async def run_import(
         "relations": rel_card,
         "questions": questions,
         "questions_total": total,
+        "growth": run.get("growth"),
     }
 
 

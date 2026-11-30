@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -107,10 +107,21 @@ async def run_relations(
     ask: bool = True,
     force: frozenset[str] | set[str] = frozenset(),
     added: list[dict[str, Any]] | None = None,
+    baseline: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """語の組ごとに関係を聞いて台帳に残す。
-    返り ``{summary, asked, reused, failed, kept_stale, cancelled, aborted, abort_reason}``。
+    返り ``{summary, asked, reused, failed, kept_stale, cancelled, aborted, abort_reason,
+    growth}``。
     ``failed`` は台帳に ``failed`` として入った数。``kept_stale`` は失敗して前の件を残した組の数。
+
+    ``growth``（14f）は前回の写しとの差（:func:`asterism.pair_relations.growth`・仕上げた後の台帳で
+    数える。``complete`` は読み終えたか＝``seen`` を進めた走りと同じ条件）。前回の写しの控えは
+    台帳の ``seen``、無ければ ``baseline``（``seen`` を持たない前の版の台帳で、最初の写し直しにも
+    差を出すための代わり。``seen`` があればそちらが勝つ）。どちらも無い走りと ``force`` の走りは
+    ``None``。``seen`` は、``force`` でなく、聞く組を全部、失敗なし
+    （``failed``・``kept_stale`` が 0）で聞き終え、取り消し・打ち切り・例外でなかった走りの
+    最後の保存の前に、今の写しの控えへ更新する
+    （AI 未設定で聞く組が残っているときも更新しない）。
 
     ``make_llm()`` は呼び出し 1 本ごとの AI クライアントを返す（クライアントは使い回さない:
     guided decoding のスキーマをクライアントの属性に置くので、並行すると互いに上書きする）。
@@ -143,6 +154,8 @@ async def run_relations(
 
     tasks = pr.build_tasks(copy)
     ledger = pr.load_ledger(registry_root, source)
+    reasons = pr.plan_reasons(ledger, tasks)  # 走る前の台帳で、組ごとの扱いの理由を決める（14f）
+    before = ledger.get("seen") or baseline
     todo_all, base = pr.plan_run(ledger, tasks, force=force, only_force=bool(force))
     reused = len(tasks) - len(todo_all)
     todo = (todo_all[:limit] if limit else todo_all) if ask else []
@@ -257,6 +270,7 @@ async def run_relations(
     emit(stage="pairs", message=f"0/{total}", done=0, total=total)
     running = [asyncio.create_task(ask(t)) for t in todo]
     completed = False
+    finished = False
     try:
         await asyncio.gather(*running)
         completed = True
@@ -264,6 +278,18 @@ async def run_relations(
         # 時間切れ・取り消し・例外でも、済んだ分を残す（ここでは await しない）
         for t in running:
             t.cancel()
+        # 14f: 聞く組を全部、失敗なしで聞き終えた走りだけ、「最後に読み終えた写し」を進める
+        finished = bool(
+            completed
+            and not force
+            and not cancelled_now()
+            and not st["aborted"]
+            and st["done"] == len(todo_all)
+            and st["failed"] == 0
+            and st["kept_stale"] == 0
+        )
+        if finished:
+            base["seen"] = pr.snapshot(copy)
         try:
             pr.save_ledger(
                 registry_root, pr.finalize(base, copy, dataset_id=dataset_id), at=_now()
@@ -274,6 +300,13 @@ async def run_relations(
             # 止まり方の元の例外（取り消し・時間切れ）を、保存の失敗で置き換えない
             logger.warning("relations: final save failed", exc_info=True)
     final = pr.load_ledger(registry_root, source)
+    grown = (
+        None
+        if force
+        else pr.growth(
+            before, copy, tasks, reasons, final, ledger_before=ledger, complete=finished
+        )
+    )
     return {
         "summary": pr.summarize(final),
         "asked": st["done"],
@@ -283,6 +316,7 @@ async def run_relations(
         "cancelled": bool(cancelled_now()),
         "aborted": bool(st["aborted"]),
         "abort_reason": st["last_exc"] if st["aborted"] else None,
+        "growth": grown,
         # 判定し直し（force）の走りだけ（普段の走りの返りは今までと同じ）
         **({k: st[k] for k in ("relation", "none", "unusable")} if force else {}),
     }
