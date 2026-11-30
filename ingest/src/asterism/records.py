@@ -709,6 +709,8 @@ def fold(
 
     **見立て**（``readings``）: 最新の置いた記録が ``pre-model`` の事実のうち、確かめが効いていない
     物の出どころは、見立ての値で読む。確かめが効いていれば見立ては読まない（確かめが勝つ）。
+    確かめの記録が 1 件でも在る事実（今は取り消されていても）は、見立てを読まない（出どころは
+    置いた記録のまま。人の操作が置き直した物は ``declared``）。
 
     **掛け合わせ**: 片方からもう片方は決めない。4 つの組を返す。
     """
@@ -820,14 +822,24 @@ def fold(
             placed_origin[pair] = last_placement[line][1].origin
     placed = frozenset(placed_set)
     reading_of = {r.fact: r.origin for r in readings}
-    if reading_of:
-        for f in list(placed_origin):
-            if (
-                placed_origin[f] == ORIGIN_PRE_MODEL
-                and f not in checked
-                and f in reading_of
-            ):
-                placed_origin[f] = reading_of[f]
+    # 確かめの記録が 1 件でも在る事実（今は取り消されていても）。台帳の組の確かめが結びで覆う線も
+    fact_verbs = {VERB_DENY, VERB_RESTORE, VERB_RETRACT, VERB_REINSTATE, VERB_RETIRE}
+    confirmed_any: set[str] = {
+        c.target for c in confirmation_list if c.on_fact or c.verb in fact_verbs
+    }
+    confirmed_any.update(
+        by_id[c.target].fact
+        for c in confirmation_list
+        if not (c.on_fact or c.verb in fact_verbs) and c.target in by_id
+    )
+    confirmed_any.update(line_of_pair[x] for x in confirmed_any & set(line_of_pair))
+    for f in list(placed_origin):
+        if placed_origin[f] != ORIGIN_PRE_MODEL or f in checked:
+            continue
+        # 確かめの記録が在る事実の見立ては読まない（置いた記録の出どころのまま。人の操作が置き直して
+        # いれば ``declared``＝確かめを取り消したが、物は置かれている）
+        if f in reading_of and f not in confirmed_any:
+            placed_origin[f] = reading_of[f]
 
     both = checked & placed
     # 置かれているかの軸に載らない種類（問い）は、置かれていなくても「戻す候補」にしない。

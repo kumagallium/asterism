@@ -62,6 +62,10 @@ R_NO_BATCH: Final[str] = "no-batch"
 R_THEME_EXTENDED: Final[str] = "theme-extended"
 R_AFTER_T0: Final[str] = "after-t0"
 R_DATASET_GONE: Final[str] = "dataset-gone"
+#: まとまりが無く、データセットの語を端点に持つ線（人がつながりを作った線でも、人だと言えない）
+R_DATASET_NO_BATCH: Final[str] = "dataset-line-no-batch"
+#: 相談の図（``chat-<ID>``）の線で、データセットの語を端点に持つ物（当てはめの控えと合わない）
+R_DATASET_CONSULT: Final[str] = "dataset-line-consult"
 
 #: まとめて確定したか・1 本ずつか（``rec:detail``）
 DETAIL_ONE_BY_ONE: Final[str] = "one-by-one"
@@ -114,6 +118,8 @@ class BackfillInputs:
     #: データセットの ID → ``meta.json``。ファイルが無ければ ``None``（削除したデータセット等）
     metas: dict[str, dict[str, Any] | None] = field(default_factory=dict)
     unreadable_metas: frozenset[str] = frozenset()
+    #: registry の根そのものが読めない（権限が無いなど）。「場所が違う」ではなく「読めない」
+    unreadable_root: bool = False
     #: ``upper.json`` が在って読めたデータセット（空のファイルも「項目なし」で読めた物）
     upper_datasets: frozenset[str] = frozenset()
     unreadable_uppers: frozenset[str] = (
@@ -838,12 +844,20 @@ def _classify_line(ctx: _Ctx, row: LineRow) -> _Decision:
     # （削除したデータセットの語の線は、どの道でも人にしない）
     words, alive = _alive_datasets(ctx, row)
     if words:
-        if any(d in ctx.inputs.unreadable_metas for d in alive):
+        if ctx.inputs.unreadable_root or any(d in ctx.inputs.unreadable_metas for d in alive):
             return _Decision("pending")
         if not alive:
             return _Decision("unknown", R_DATASET_GONE)
+        if ctx.inputs.unreadable_uppers:
+            return _Decision("pending")  # 当てはめの見分けが読めない
+    # 話の手番のまとまり（``<話>:<手番>``）は、話の ✓ の道だけが書く
     if m:
         return _classify_chat_line(ctx, row, m.group(1), alive)
+    # 公開の副作用の当てはめ（線の時刻が、端点のデータセットの ``upper.json`` の ``applied_at`` と
+    # 同じ）の判定は、まとまりの形の判定（結べそうな線・相談の図・テーマ・そのほか）より先
+    hit = _upper_hit(ctx, row, alive)
+    if hit is not None:
+        return _Decision("machine", _upper_reason(hit))
     if batch.startswith("suggest-"):
         return _Decision(
             "decide",
@@ -852,6 +866,11 @@ def _classify_line(ctx: _Ctx, row: LineRow) -> _Decision:
             proposer=(rec.AGENT_MACHINE, "suggested-lines"),
         )
     if batch.startswith("chat-"):
+        # 相談の図で人が決めたと言えるのは、ホームの道（両端とも共通の語彙の用語）の線だけ。
+        # データセットの語を端点に持つ線は、データセットの側の相談（``upper.json`` の項目）と
+        # 区別が付かないので人にしない
+        if words:
+            return _Decision("unknown", R_DATASET_CONSULT)
         return _Decision(
             "decide",
             entry=rec.ENTRY_CONSULT,
@@ -865,31 +884,23 @@ def _classify_line(ctx: _Ctx, row: LineRow) -> _Decision:
         for th in ctx.themes_by_at.get(row.at, []):
             if _theme_has(th, row):
                 return _theme_decision(ctx, row, batch)
-    if ctx.inputs.unreadable_uppers and words:
-        return _Decision("pending")  # 当てはめの見分けが読めない
-    hit = _upper_hit(ctx, row, alive)
-    if hit is not None:
-        return _Decision("machine", _upper_reason(hit))
     if batch and _THEME_BATCH_RE.match(batch):
         return _Decision("unknown", R_THEME_EXTENDED)
     if not batch:
         if row.by != "human":
             return _Decision("unknown", R_NO_BATCH)
-        # 人だと言える根拠が在るときだけ人: 両端とも共通の語彙の用語、または、データセットの語を
-        # 端点に持ち、そのデータセットの ``upper.json`` が読めて当てはめと合わない線
-        both_in = row.source in ctx.store.vocab_terms and row.target in ctx.store.vocab_terms
-        human = _Decision(
-            "decide",
-            entry=rec.ENTRY_MANUAL_LINE,
-            batch_key="pre-model",
-            proposer=ctx.confirmer,
-        )
-        if both_in:
-            return human
+        # 人だと言える根拠が在るときだけ人: 両端とも共通の語彙の用語（ホームの道で人がつながりを
+        # 作った）。データセットの語を端点に持つ線は、当てはめの控えが読めても「合わないから人」
+        # とは言えない（``PUT .../upper`` の置き換えで項目が消えた当てはめの線と区別が付かない）
+        if row.source in ctx.store.vocab_terms and row.target in ctx.store.vocab_terms:
+            return _Decision(
+                "decide",
+                entry=rec.ENTRY_MANUAL_LINE,
+                batch_key="pre-model",
+                proposer=ctx.confirmer,
+            )
         if words:
-            if not (alive & ctx.inputs.upper_datasets):
-                return _Decision("unknown", R_DATASET_GONE)
-            return human
+            return _Decision("unknown", R_DATASET_NO_BATCH)
         return _Decision("unknown", R_UNMAPPED)
     return _Decision("unknown", R_OTHER_BATCH)
 
@@ -1163,7 +1174,7 @@ def _classify_versions(ctx: _Ctx, pre_model: Mapping[str, str]) -> None:
     for fid in sorted(f for f, k in pre_model.items() if k == kind and f in ctx.store.versions):
         row = ctx.store.versions[fid]
         did = row.dataset_id
-        if did in ctx.inputs.unreadable_metas:
+        if did in ctx.inputs.unreadable_metas or ctx.inputs.unreadable_root:
             _pending(ctx)
             continue
         meta = ctx.inputs.metas.get(did)
@@ -1270,6 +1281,7 @@ async def live_confirmed_facts(client: Any) -> set[str]:
 
 async def confirmed_facts_any(client: Any) -> set[str]:
     """確かめの記録が 1 件でも在る事実（どの時期・どの状態でも）。見立ては、これに無い事実にだけ。
+    台帳の組の確かめが結びで覆う線の事実も入れる（確かめが効いている線に見立てを付けない）。
     """
     R = rec.rec
     rows = await rs._rows(
@@ -1278,7 +1290,17 @@ async def confirmed_facts_any(client: Any) -> set[str]:
         f"?c a <{R(rec.CLASS_CONFIRMATION)}> . "
         f"{{ ?c <{R('of')}> ?p . ?p <{R('fact')}> ?f }} UNION {{ ?c <{R('aboutFact')}> ?f }} }} }}",
     )
-    return {rs._v(b, "f").rsplit("/", 1)[-1] for b in rows}
+    out = {rs._v(b, "f").rsplit("/", 1)[-1] for b in rows}
+    # 結び（組 → 線）の組に確かめの記録が在るなら、その線も確かめが覆う
+    covered = await rs._rows(
+        client,
+        f"SELECT DISTINCT ?f WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?r a <{R(rec.CLASS_RESOLUTION)}> ; <{R('pair')}> ?pair ; <{R('line')}> ?f . "
+        f"?c a <{R(rec.CLASS_CONFIRMATION)}> . "
+        f"{{ ?c <{R('of')}> ?p . ?p <{R('fact')}> ?pair }} UNION {{ ?c <{R('aboutFact')}> ?pair }} "
+        f"}} }}",
+    )
+    return out | {rs._v(b, "f").rsplit("/", 1)[-1] for b in covered}
 
 
 async def make_plan(
@@ -1369,8 +1391,9 @@ async def pending_adds(client: Any, plan: Plan) -> tuple[list[Add], list[Reading
 async def pending_work(client: Any, plan: Plan) -> int:
     """下見が「足す・直す」と言う記録の数（検査 X5 の (c)）。"""
     adds, to_write = await pending_adds(client, plan)
-    _, _, stale = await reading_diff(client, plan)
-    return len(adds) + len(to_write) + len(stale)
+    # 確かめの記録が在る事実に残っている見立ては、食い違いに数えない（効かないだけで、次に走らせた
+    # ときに消える。Step 3 のあとに人が型の前の事実へ確かめを書くのは普通の操作）
+    return len(adds) + len(to_write)
 
 
 def _delete_readings(ids: list[str]) -> str:
@@ -1561,12 +1584,11 @@ async def run(
         await mark_done(client, plan.t0)
     done = (await rs.backfill_done_at(client)) is not None
     todo_a, todo_r = await pending_adds(client, plan)
-    _, _, stale = await reading_diff(client, plan)
     return report(
         plan,
         applied=apply,
         done=done,
-        to_add=(len(todo_a), len(todo_r) + len(stale)),
+        to_add=(len(todo_a), len(todo_r)),
         written=written,
     )
 

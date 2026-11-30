@@ -1901,8 +1901,16 @@ async def _x5(
     （今も効いているかは問わない）か見立てを持つ (b) 1 つの事実に見立てが 2 件以上無い
     (c) 下見が「足す」と言う記録が 0（人の操作の正が言う、型の前の確かめが全部記録に在る）。"""
     done = await backfill_done_at(client)
+    # (c) は下見を全部走らせる物で、既定の検査では見ない（``deep`` のときだけ）。返事で分かるように
+    deep = backfill_reader is not None
     if done is None:
-        return {"count": 0, "implemented": True, "applies": False}
+        return {
+            "count": 0,
+            "implemented": True,
+            "applies": False,
+            "deep": deep,
+            "c_checked": False,
+        }
     last: dict[str, tuple[tuple[str, int, str], rec.PlacementRecord]] = {}
     for p in placements:
         key = (rec.normalize_time(p.at), 0 if p.outcome == rec.PLACED else 1, p.id)
@@ -1933,6 +1941,8 @@ async def _x5(
         "count": len(missing) + len(duplicate) + int(to_add or 0),
         "implemented": True,
         "applies": True,
+        "deep": deep,
+        "c_checked": deep,
         "done_at": done,
         "no_confirmation_or_reading": len(missing),
         "duplicate_readings": len(duplicate),
@@ -2061,7 +2071,14 @@ async def check(
     except Exception:
         # X5 が失敗しても、検査の全体は落とさない（例外の文字列・パスは返さない）
         logger.warning("record check: X5 failed")
-        x5 = {"count": None, "implemented": True, "applies": True, "error": True}
+        x5 = {
+            "count": None,
+            "implemented": True,
+            "applies": True,
+            "error": True,
+            "deep": backfill_reader is not None,
+            "c_checked": False,
+        }
     r1 = await _r1(client, folded, placements, resolutions, index)
     r3_facts = sorted(folded.retracted & folded.placed)
     r3 = {

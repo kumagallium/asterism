@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import fnmatch
 import json
 import logging
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -43,13 +45,16 @@ def _load_json(path: Path) -> Any:
 
 
 def _ls(path: Path, pattern: str = "*") -> list[Path] | None:
-    """フォルダの中身。フォルダが無ければ空・権限が無いなど読めなければ ``None``。"""
+    """フォルダの中身。フォルダが無ければ空・権限が無いなど読めなければ ``None``。
+    ``glob`` は権限の無いフォルダを黙って空にするので、``os.scandir`` で読む。"""
     try:
-        if not path.is_dir():
-            return []
-        return sorted(path.glob(pattern))
+        with os.scandir(path) as it:
+            names = sorted(e.name for e in it)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
     except OSError:
         return None
+    return [path / n for n in names if fnmatch.fnmatch(n, pattern)]
 
 
 def _is_file(path: Path) -> bool | None:
@@ -63,13 +68,18 @@ def read_inputs(root: Path) -> bf.BackfillInputs:
     """registry のファイルを厳密に読む（書かない）。同期。読めない物（壊れている・権限が無い）は
     飛ばして数える。**例外の文字列・パスは持たない**（データセットの ID・話の id だけ）。"""
     root = Path(root)
-    try:
-        root_ok = root.is_dir()
-    except OSError:
-        root_ok = False
-    if not root_ok:
-        raise bf.WrongRegistry("the registry folder does not exist")
+    root_unreadable = False
+    if not os.path.isdir(root):  # 辿れない場合も False（OSError は飲まれる）
+        try:
+            os.stat(root)
+        except (FileNotFoundError, NotADirectoryError):
+            pass  # 無い＝場所が違う
+        except OSError:
+            root_unreadable = True  # 在るかもしれないが、辿れない＝読めない
+        if not root_unreadable:
+            raise bf.WrongRegistry("the registry folder does not exist")
     out = bf.BackfillInputs()
+    out.unreadable_root = root_unreadable
     shared = root / "vocab-shared"
     # 台帳
     files = _ls(shared / "knowledge", "*.json")
@@ -136,6 +146,7 @@ def read_inputs(root: Path) -> bf.BackfillInputs:
     children = _ls(root)
     if children is None:
         bad_metas.add("(registry)")
+        out.unreadable_root = True
         children = []
     for child in children:
         name = child.name
