@@ -4,7 +4,7 @@
 契約: ``ui-redesign-2026-10-19/contracts/prP0-step2-contract.md`` §3.3・§4・§6・§8・§13。
 """
 
-# ruff: noqa: RUF001, E501
+# ruff: noqa: E501
 from __future__ import annotations
 
 import asyncio
@@ -206,7 +206,8 @@ def _run_sync(coro: Any) -> Any:
 
 
 def test_theme_direct_commit_and_removal_write_decided_no_screen_records(tmp_path: Path) -> None:
-    from tests.test_themes_api import Q_LOWER, _app as theme_app, _heat_body
+    from tests.test_themes_api import Q_LOWER, _heat_body
+    from tests.test_themes_api import _app as theme_app
 
     app, _ = theme_app(tmp_path)
     with TestClient(app, headers=_AUTH) as client:
@@ -242,7 +243,9 @@ def test_theme_direct_commit_and_removal_write_decided_no_screen_records(tmp_pat
 
 def test_theme_removal_writes_nothing_for_a_line_another_theme_keeps(tmp_path: Path) -> None:
     from asterism import themes
-    from tests.test_themes_api import Q_LOWER, _app as theme_app, _heat_body
+
+    from tests.test_themes_api import Q_LOWER, _heat_body
+    from tests.test_themes_api import _app as theme_app
 
     app, _ = theme_app(tmp_path)
     with TestClient(app, headers=_AUTH) as client:
