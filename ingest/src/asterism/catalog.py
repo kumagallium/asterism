@@ -62,6 +62,7 @@ RESERVED_TOOL_NAMES: tuple[str, ...] = (
     "answer_knowledge_question",
     "list_relations",
     "list_metrics",
+    "list_operations",
     # アプリ内の /mcp が足す書き込みの道具（asterism_api.mcp_write_tools）
     "append_rows",
     "resync_rows",

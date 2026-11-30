@@ -6138,6 +6138,15 @@ def build_app(
                 logger.info("relation catalog: seeded the built-in entries into the store")
         except Exception:
             logger.warning("relation catalog seeding failed (continuing)", exc_info=True)
+        # 操作の目録（外の MCP を呼ぶ 4 つの道の説明）も同じように置く（O0・operation-catalog.md）。
+        # 説明だけで、呼び口はこの目録を読まない。失敗しても止めない。
+        try:
+            from asterism import operation_store
+
+            if await operation_store.seed_builtin(client, at=datetime.now(UTC).isoformat()):
+                logger.info("operation catalog: seeded the built-in entries into the store")
+        except Exception:
+            logger.warning("operation catalog seeding failed (continuing)", exc_info=True)
         # 人が足した関係をストアから読んで、重ねた目録に入れる（R3a）。失敗しても止めない
         # （足した関係 0 件として動く）。
         try:
@@ -12403,6 +12412,7 @@ def build_app(
     from asterism_api.consult_graph_routes import register_consult_graph  # 話の図の文脈・差分
     from asterism_api.handles_routes import register_handles
     from asterism_api.license_routes import register_license  # 循環 import 回避（上の注記参照）
+    from asterism_api.operations_routes import register_operations  # 操作の目録（O0）
     from asterism_api.place_routes import register_place  # 循環 import 回避（上の注記参照）
     from asterism_api.relations_routes import register_relations  # 関係の目録（R0a）
     from asterism_api.sky_suggestions_routes import register_sky_suggestions  # 結べそうな線
@@ -12433,6 +12443,7 @@ def build_app(
     register_chat(app, cfg, _resolve_llm, write_auth=_write_auth)  # 話（チャット）の API
     register_ai(app, cfg, _resolve_llm, write_auth=_write_auth)  # AI の適性検査
     register_relations(app, cfg, write_auth=_write_auth)  # 関係の目録（書きは write_auth）
+    register_operations(app)  # 操作の目録（読むだけ・説明だけ）
     register_export(app, cfg)
     register_handles(app, cfg)  # 契約メモ contract_pr_f15.md §1.1（担当 api-handles）
     register_dataset_summary(app, cfg)  # 契約メモ contract_pr_f2.md §5（担当 api）

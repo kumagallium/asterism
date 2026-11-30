@@ -149,6 +149,11 @@ SHARED_VOCAB_GRAPH: str = LIFECYCLE_GRAPH_BASE + "vocab/shared"
 # (:func:`canonical_merge_query`, used by ``/api/sparql`` and MCP ``sparql_query``) accepts
 # it only when the caller names it in ``FROM`` / ``FROM NAMED``.
 RELATION_CATALOG_GRAPH: str = LIFECYCLE_GRAPH_BASE + "vocab/relations"
+# The operation-catalog graph (ADR operation-catalog.md): the rows that DESCRIBE the
+# calls Asterism makes to outside MCP servers (O0 — descriptive only, never the basis
+# for a call). Same standing as :data:`RELATION_CATALOG_GRAPH`: not canonical, not in
+# :func:`readable_graph_iris`. It is read through ``operation_store`` only.
+OPERATION_CATALOG_GRAPH: str = LIFECYCLE_GRAPH_BASE + "vocab/operations"
 CONTROL_GRAPH_IRI: str = LIFECYCLE_GRAPH_BASE + "control"
 # The forwarding ledger (ADR id-move-after-publish.md): when a re-design changes
 # HOW ids are made, this holds one ``<old> dcterms:isReplacedBy <new>`` per row,
