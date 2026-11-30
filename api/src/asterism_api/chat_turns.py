@@ -2139,7 +2139,7 @@ async def _declare_only(
 
     by_key = {r.key: r for r in plan.rows}
     confirmer = ticket.confirmer or (rec.AGENT_PERSON, "local-user")
-    pending: list[tuple[dict, Any, Any, Any, str, bool]] = []
+    pending: list[tuple[dict, Any, Any | None, Any, str, bool]] = []
     for w in wanted:
         rk = themes.draft_rel_key(
             str(w.get("from")), _rel_short(str(w.get("rel"))), str(w.get("to"))
@@ -2147,16 +2147,22 @@ async def _declare_only(
         in_skip = bool(skip and rk in skip)
         # 押した行の見分け: 1 行の ✓ は画面に出した行。返事全体の ✓ は classify_rows で決める
         cls = (classes or {}).get(rk, ROW_SENTENCE_SHOWN)
-        if cls == ROW_GROUNDING:
-            continue  # 機械が足す物（接地の線など）には確かめを作らない
         f, t = by_key.get(str(w.get("from"))), by_key.get(str(w.get("to")))
-        if f is None or t is None:
+        # 標準の語に直に結ぶ行（足した行・付け替えた行）は、人が文で見た行。接地の線のように
+        # 機械が足す物ではないので、確かめを作る（付け替えは行の鍵がずれる＝「印なし」で決めた）
+        std = themes.std_by_curie(str(w.get("to"))) if t is None else None
+        if cls == ROW_GROUNDING:
+            if std is None:
+                continue  # 機械が足す物（接地の線など）には確かめを作らない
+            cls = ROW_UNKNOWN
+        if f is None or (t is None and std is None):
             continue
+        t_iri, t_kind = (t.iri, t.kind) if t is not None else (std.iri, std.kind)  # type: ignore[union-attr]
         try:
-            pred = themes.relation_predicate(_rel_short(str(w.get("rel"))), f.kind, t.kind)
+            pred = themes.relation_predicate(_rel_short(str(w.get("rel"))), f.kind, t_kind)
         except Exception:
             continue
-        ends = {f.iri, t.iri}
+        ends = {f.iri, t_iri}
         ln = next(
             (
                 x
@@ -2180,7 +2186,7 @@ async def _declare_only(
         key = (ln.source, ln.relation, ln.target)
         exists = key in state
         # 飛ばしてよいのは「その線が今ストアに在る」ときだけ。人が手で消した線をこの ✓ が置き直す
-        # なら、確かめを宣言する（種の行＝別の手番の ✓ で一緒に確定／この手番で ✓ 済みの行＝文の位置）
+        # なら、確かめを宣言する（種の行＝別の手番の ✓ で一緒に確定／✓ 済みの行＝文の位置）
         if exists:
             if in_skip:
                 continue  # 種の行（既にある確定の物を下書きへ読み込んだだけ）
@@ -2198,7 +2204,7 @@ async def _declare_only(
         pre = tuple(
             rt.term_fact(r.iri)
             for r in (f, t)
-            if not cs.is_stage_slug(shared_vocab.slug_of(r.iri) or "")
+            if r is not None and not cs.is_stage_slug(shared_vocab.slug_of(r.iri) or "")
         )
         proposer = (
             (rec.AGENT_AI, _turn_model(session, w.get("turn")))
