@@ -1280,6 +1280,8 @@ def register_chat(
             )
         except chat_turns.TurnRefused as exc:
             raise _refused(exc) from exc
+        except chat_turns.RecordWriteFailed as exc:  # ①（何も書いていない）
+            raise HTTPException(503, "確かめの記録を書けませんでした") from exc
         saved = _save_after_confirm(session, None, lang)
         return JSONResponse(
             {

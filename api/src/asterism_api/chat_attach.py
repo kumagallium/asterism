@@ -1615,17 +1615,31 @@ async def confirm_suggestion(
     """機械の手番の ✓ — ``/api/sky/suggestions/apply``。結べたら ``confirmed``、
     結べなければ一言を残して閉じる。"""
     lang = _lg(lang)
+    items = turn["reply"]["suggestions"]
+    # 札の持ち主（この ✓）が確かめを宣言する（運ばれた札の側の apply ルートは宣言を重ねない）。
+    # 先頭 6 件＝見て確かめた／残り＝折りたたみの中（決めた・collapsed）。提案の誰が＝機械
+    written = await _declare_suggestions(app, ticket, items)
     http = make_http(app, token, {}, ticket=ticket)
     try:
         res = await http.post(
             "/api/sky/suggestions/apply",
-            json={"items": turn["reply"]["suggestions"], "batch": turn["batch"][:100]},
+            json={"items": items, "batch": turn["batch"][:100]},
         )
+    except BaseException:
+        await _drop_suggestions(app, ticket, written)
+        raise
     finally:
         await http.aclose()
     if res.status_code != 200:
+        await _drop_suggestions(app, ticket, written)
         raise chat_turns.TurnRefused(502, text(lang, "commit_error"))
-    applied = int(res.json().get("applied") or 0)
+    body = res.json()
+    applied = int(body.get("applied") or 0)
+    # 候補に無くて落とされた線・断られた線の確かめは取りやめる
+    gone = {int(d["index"]) for d in body.get("dropped") or [] if "index" in d}
+    # 同じ線を指す項目が複数あるときは、1 つでも結べていれば確かめを残す
+    kept = {fid for fid, ixs in _indexes_of(items).items() if any(i not in gone for i in ixs)}
+    await _drop_suggestions(app, ticket, [iri for iri, fid in written.items() if fid not in kept])
     if applied:
         turn["state"] = "confirmed"
         turn["commit"] = {"applied": applied}
@@ -1633,6 +1647,57 @@ async def confirm_suggestion(
     turn["state"] = "none"
     turn["reply"]["notes"] = [chat_turns.note("info", text(lang, "sug_gone"))]
     return None
+
+
+def _suggestion_fact_id(item: dict) -> str:
+    from asterism import crosswalk_runtime
+    from asterism import record_ticket as rt
+
+    s_, t_ = crosswalk_runtime.canonical_ends(item["relation"], item["subject"], item["term"])
+    return rt.line_fact(s_, item["relation"], t_).id
+
+
+def _indexes_of(items: list[dict]) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {}
+    for i, it in enumerate(items):
+        out.setdefault(_suggestion_fact_id(it), []).append(i)
+    return out
+
+
+async def _declare_suggestions(
+    app: FastAPI, ticket: RecordTicket, items: list[dict]
+) -> dict[str, str]:
+    """結べそうな線の確定の確かめを①で書く。返り = ``{確かめの IRI: 線の事実の ID}``。
+    書けなければ :class:`RecordWriteFailed`（何も書かずに失敗）。"""
+    from asterism_api import record_tickets
+    from asterism_api.sky_suggestions_routes import line_declaration
+
+    if not ticket.is_person or not items:
+        return {}
+    at = datetime.now(UTC).isoformat()
+    decls = []
+    first: set[str] = set()
+    for i, it in enumerate(items):
+        d = line_declaration(it["subject"], it["term"], it["relation"], i, at)
+        assert d.fact is not None
+        if d.fact.id in first:
+            continue
+        first.add(d.fact.id)
+        decls.append(d)
+    try:
+        iris = await record_tickets.decide(app.state.client, ticket, *decls, owner=True)
+    except Exception as exc:
+        logger.warning("chat suggestion: could not write the record", exc_info=True)
+        raise chat_turns.RecordWriteFailed(str(exc)) from exc
+    fids = [d.fact.id for d in decls if d.fact is not None]
+    return dict(zip(iris, fids, strict=False))
+
+
+async def _drop_suggestions(app: FastAPI, ticket: RecordTicket, iris: Any) -> None:
+    """結べなかった線の確かめを取りやめる（失敗は札を書きかけで残し、片づけがストアの姿で決める）。"""
+    from asterism_api import record_tickets
+
+    await record_tickets.drop(app.state.client, ticket, list(iris))
 
 
 async def revert_suggestion(app: FastAPI, turn: dict, *, token: str | None) -> bool:

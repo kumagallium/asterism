@@ -41,7 +41,7 @@ if TYPE_CHECKING:  # pragma: no cover - type-checking only
 
     from asterism_api.main import Settings
 
-__all__ = ["register_sky_suggestions"]
+__all__ = ["line_declaration", "register_sky_suggestions"]
 
 #: 画面（``ui/src/sky``）が最初に見せる件数。残りは折りたたみ。UI と同じ値だが、同じ定数からは来ない
 #: （``tests/test_records_entries.py`` が両方を固定する）
@@ -53,6 +53,23 @@ _MAX_ITEMS = 200
 #: 「まとめて確定」は 1 回で 1000 件まで（候補の上限は 1 データセット 200 件）
 _MAX_APPLY = 1000
 _MAX_BATCH = 100
+
+
+def line_declaration(subject: str, term: str, relation: str, index: int, at: str) -> rt.Declaration:
+    """結べそうな線の確定の確かめ。先頭 ``SENTENCE_LIMIT`` 件＝見て確かめた／残り（折りたたみの中）
+    ＝決めた（``collapsed``）。提案した誰が＝機械（名前の一致）。話の ✓ の持ち主（札を開いた
+    ルート）も、直に叩く道（画面なし）の apply ルートも、同じ形で宣言する。"""
+    s_, t_ = crosswalk_runtime.canonical_ends(relation, subject, term)
+    shown = index < SENTENCE_LIMIT
+    return rt.Declaration(
+        verb=records.VERB_CONFIRM,
+        fact=rt.line_fact(s_, relation, t_),
+        at=at,
+        says="relation",
+        proposer=(records.AGENT_MACHINE, "suggested-lines"),
+        kind=records.KIND_SEEN_BY_PERSON if shown else records.KIND_DECIDED_BY_PERSON,
+        basis="" if shown else records.BASIS_COLLAPSED,
+    )
 
 
 class SuggestionItem(BaseModel):
@@ -183,21 +200,7 @@ def register_sky_suggestions(
             for i, it in enumerate(body.items):
                 if (it.subject, it.term, it.relation) not in by_key:
                     continue
-                s_, t_ = crosswalk_runtime.canonical_ends(it.relation, it.subject, it.term)
-                shown = i < SENTENCE_LIMIT
-                decls.append(
-                    rt.Declaration(
-                        verb=records.VERB_CONFIRM,
-                        fact=rt.line_fact(s_, it.relation, t_),
-                        at=at,
-                        says="relation",
-                        proposer=(records.AGENT_MACHINE, "suggested-lines"),
-                        kind=records.KIND_SEEN_BY_PERSON
-                        if shown
-                        else records.KIND_DECIDED_BY_PERSON,
-                        basis="" if shown else records.BASIS_COLLAPSED,
-                    )
-                )
+                decls.append(line_declaration(it.subject, it.term, it.relation, i, at))
             await record_tickets.decide(_client(), ticket, *decls)
             for i, it in enumerate(body.items):
                 key = (it.subject, it.term, it.relation)
