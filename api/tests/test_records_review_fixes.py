@@ -198,3 +198,39 @@ def test_x3_counts_one_confirmation_missing_from_a_multi_row_turn(tmp_path: Path
         rep = _check(client)
         assert rep["mismatches"]["X3"]["count"] == 1
         assert "chat-turn" in rep["mismatches"]["X3"]["covers"]
+
+
+# ---------------------------------------------------------------------------
+# 6. 公開で、ストアの旗を書いたあとの失敗は、確かめを書きかけで残す
+
+
+def test_publish_failing_after_the_flag_but_before_meta_json_stays_pending_then_settles(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import asyncio
+
+    from asterism import record_store
+    from asterism_api import main as main_mod
+    from tests.test_upper_questions import _app, _dataset, _stage
+
+    dsid = _dataset(tmp_path)
+    app, store = _app(tmp_path)
+    _stage(tmp_path, store, dsid)
+    with TestClient(app, headers=_AUTH, raise_server_exceptions=False) as client:
+
+        async def boom(*a: Any, **k: Any) -> Any:
+            raise OSError("meta graph write failed")
+
+        monkeypatch.setattr(main_mod, "_project_meta_graph", boom)
+        r = client.post(f"/api/datasets/{dsid}/promote")
+        assert r.status_code == 500
+        monkeypatch.undo()
+        rows = [x for x in _recs(client, entry="table") if x["verb"] == "confirm"]
+        assert [x["state"] for x in rows] == ["pending"]  # 消えずに書きかけで残る
+        out = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
+        assert out["settled"] == 1 and out["aborted"] == 0  # 旗が版を公開中にしているので閉じる
+        rows = [x for x in _recs(client, entry="table") if x["verb"] == "confirm"]
+        assert [x["state"] for x in rows] == ["settled"]
+        rep = _check(client)
+        assert rep["mismatches"]["X4"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+        assert rep["mismatches"]["X1"]["count"] == 0

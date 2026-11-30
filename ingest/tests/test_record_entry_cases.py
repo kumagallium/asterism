@@ -584,3 +584,59 @@ def test_r1_does_not_double_count_a_line_checked_only_through_its_pair() -> None
 
     r1 = _run(go())["reports"]["R1"]
     assert r1["count"] == 1 and r1["by_cause"] == {"awaiting-sync": 1}
+
+
+# ---------------------------------------------------------------------------
+# X4: 人の操作の札が置いたのに、確かめの宣言が無い事実（反証 5・15）
+
+
+def test_x4_counts_a_line_a_person_ticket_placed_without_declaring() -> None:
+    c = _Client()
+
+    async def go() -> dict[str, Any]:
+        await rs.first_copy(c)  # 最初の写しが済んだあと（T0 より後の置いた物だけを見る）
+        async with rs.person_ticket(c, rec.ENTRY_SUGGESTED_LINES) as t:
+            await cw.assert_alignment(c, A, B, REL, at=AT, ticket=t)  # 宣言しない
+        return await _report(c)
+
+    out = _run(go())
+    x4 = out["mismatches"]["X4"]
+    assert x4["count"] == 1 and x4["by_origin"]["undeclared"] == 1
+    assert rec.ENTRY_SUGGESTED_LINES in x4["watches"]
+    assert out["ok_so_far"] is False
+    assert "covers" in out["mismatches"]["X3"]
+
+
+def test_x4_is_zero_when_the_ticket_declares() -> None:
+    c = _Client()
+
+    async def go() -> dict[str, Any]:
+        await rs.first_copy(c)  # 最初の写しが済んだあと（T0 より後の置いた物だけを見る）
+        async with rs.person_ticket(c, rec.ENTRY_SUGGESTED_LINES) as t:
+            t.declare(_confirm(_line(A, B)))
+            await rs.begin(c, t)
+            await cw.assert_alignment(c, A, B, REL, at=AT, ticket=t)
+        return await _report(c)
+
+    assert _run(go())["mismatches"]["X4"]["count"] == 0
+
+
+def test_an_aborted_ticket_marks_the_placed_line_as_aborted_and_x4_counts_it() -> None:
+    """②が途中で失敗し、確かめは取りやめたが物は置かれた: ``declared`` でなく ``aborted``。"""
+    c = _Client()
+
+    async def go() -> dict[str, Any]:
+        await rs.first_copy(c)  # 最初の写しが済んだあと（T0 より後の置いた物だけを見る）
+        with pytest.raises(RuntimeError):
+            async with rs.person_ticket(c, rec.ENTRY_SUGGESTED_LINES) as t:
+                t.declare(_confirm(_line(A, B)))
+                await rs.begin(c, t)
+                await cw.assert_alignment(c, A, B, REL, at=AT, ticket=t)
+                raise RuntimeError("boom")
+        return await _report(c)
+
+    out = _run(go())
+    r2 = out["reports"]["R2"]["by_kind"]["line"]
+    assert r2.get("aborted") == 1 and "declared" not in r2
+    assert out["mismatches"]["X4"]["count"] == 1
+    assert out["mismatches"]["X4"]["by_origin"]["aborted"] == 1

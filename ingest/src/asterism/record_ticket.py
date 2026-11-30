@@ -195,6 +195,9 @@ class RecordTicket:
     #: 真なら、閉じるときに確かめを書きかけ（``pending``）のまま残す（②の一部だけが書けたとき）。
     leave_pending: bool = False
     closed: bool = False
+    #: 真なら、この札は取りやめ（``abort``）で閉じた。宣言していた事実の ``rec:origin`` は
+    #: ``declared`` でなく ``aborted``（確かめは取りやめたが、物は置かれた）。
+    aborted: bool = False
     #: ①で書いた物（取りやめ・確定が使う）。確かめの IRI と、この札が作った提案の IRI。
     written_confirmations: list[str] = field(default_factory=list)
     #: ①で書き終えた宣言の数（``begin`` を札ごとに複数回呼べるようにする）。
@@ -281,11 +284,12 @@ class RecordTicket:
     # ---- 写しが読む -----------------------------------------------------------------------
 
     def origin_for(self, fact_id: str) -> str:
-        """この札が置いた事実の ``rec:origin``。宣言があれば ``declared``。"""
+        """この札が置いた事実の ``rec:origin``。宣言があれば ``declared``（札が取りやめで閉じる
+        ときは ``aborted``＝確かめは取りやめたが、物は置かれた）。"""
         if fact_id in self.declared_ids or any(
             d.fact is not None and d.fact.id == fact_id for d in self.declarations
         ):
-            return rec.ORIGIN_DECLARED
+            return rec.ORIGIN_ABORTED if self.aborted else rec.ORIGIN_DECLARED
         note = self.placed.get(fact_id)
         if note is not None and note.origin:
             return note.origin

@@ -272,6 +272,12 @@ ORIGIN_PRE_MODEL: Final[str] = "pre-model"
 ORIGIN_OBSERVED: Final[str] = "observed"  # どの札が置いたか分からない差
 #: 人の操作の札が置いたが、その札は確かめを宣言していない
 ORIGIN_UNDECLARED: Final[str] = "undeclared"
+#: 人の操作が途中で失敗し、確かめは取りやめたが、物は置かれた（②の途中まで書かれた物）
+ORIGIN_ABORTED: Final[str] = "aborted"
+#: 検査 X4 が数える内訳＝人の操作の札が置いたのに、確かめの宣言が（残って）いない
+ORIGINS_WITHOUT_DECLARATION: Final[frozenset[str]] = frozenset(
+    {ORIGIN_UNDECLARED, ORIGIN_ABORTED}
+)
 ORIGINS: Final[frozenset[str]] = frozenset(
     {
         ORIGIN_DECLARED,
@@ -281,6 +287,7 @@ ORIGINS: Final[frozenset[str]] = frozenset(
         ORIGIN_PRE_MODEL,
         ORIGIN_OBSERVED,
         ORIGIN_UNDECLARED,
+        ORIGIN_ABORTED,
     }
 )
 

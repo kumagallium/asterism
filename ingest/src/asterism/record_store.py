@@ -738,7 +738,9 @@ async def settle(client: Any, ticket: rt.RecordTicket) -> CopyResult:
 
 async def abort(client: Any, ticket: rt.RecordTicket) -> CopyResult:
     """②が失敗した。①で書いた確かめを消し、置かれているかの写しだけ行う（途中まで書かれた物・
-    巻き戻された物を、そのまま写す）。**1 回の更新**。"""
+    巻き戻された物を、そのまま写す）。**1 回の更新**。宣言していた事実が置かれていれば、その
+    ``rec:origin`` は ``declared`` でなく ``aborted``。"""
+    ticket.aborted = True
     return await sync_placements(client, ticket, extra_update=_abort_statement(ticket))
 
 
@@ -1561,6 +1563,18 @@ async def try_record_batch(client: Any, **kw: Any) -> None:
         logger.warning("record batch (%s) could not be written", kw.get("entry"), exc_info=True)
 
 
+#: X4 が見張る入口（別の正を持たない入口）。
+X4_WATCHES: Final[tuple[str, ...]] = (
+    rec.ENTRY_MANUAL_LINE,  # つながり
+    rec.ENTRY_VOCAB,  # 用語
+    rec.ENTRY_RELATION_CATALOG,  # 関係の目録
+    rec.ENTRY_TABLE,  # 公開
+    rec.ENTRY_PUBLISH_APPLY,
+    rec.ENTRY_SUGGESTED_LINES,  # 結べそうな線
+    rec.ENTRY_CONSULT,  # 相談の図
+    rec.ENTRY_CHAT,  # テーマを直に確定・取り除く（話の ✓ と同じ入口）
+)
+
 #: X3 の入力を読む口（入口の側が渡す）。``(確認済みの組の事実の一覧, 読めない台帳の数)``。
 #: 一覧の各要素は ``{fact: FactRef, at: 確かめた時刻}``（T0 より後の物だけ読む側が選ぶ）。
 LedgerReader = Callable[[str], Awaitable[tuple[list[dict[str, Any]], int]]]
@@ -1652,7 +1666,7 @@ async def check(
     ledger_reader: LedgerReader | None = None,
     chat_reader: ChatReader | None = None,
 ) -> dict[str, Any]:
-    """検査（読むだけ）。X1・X2・X3（``ledger_reader`` があるとき）・R1・R2・R3。"""
+    """検査（読むだけ）。X1・X2・X3（``ledger_reader`` があるとき）・X4・R1・R2・R3。"""
     x1: dict[str, Any] = {}
     total_diff = 0
     for sk in rt.STORE_KINDS:
@@ -1684,7 +1698,24 @@ async def check(
     premise_origins: dict[str, int] = defaultdict(int)
     for fid in folded.premise_only & folded.placed:
         premise_origins[folded.placed_origin.get(fid, "")] += 1
-    x3: dict[str, Any] = {"count": None, "implemented": False}
+    x3: dict[str, Any] = {"count": None, "implemented": False, "covers": []}
+    # X4: 人の操作の札が置いたのに、確かめの宣言が（残って）いない事実。別の正（台帳・話の手番）を
+    # 持たない入口の穴（つながり・用語・目録・公開・結べそうな線・テーマ・相談の図）を見張る
+    undeclared_facts = sorted(
+        fid
+        for fid, origin in folded.placed_not_checked.items()
+        if origin in rec.ORIGINS_WITHOUT_DECLARATION
+    )
+    x4 = {
+        "count": len(undeclared_facts),
+        "implemented": True,
+        "watches": list(X4_WATCHES),
+        "by_origin": {
+            o: sum(1 for f in undeclared_facts if folded.placed_not_checked[f] == o)
+            for o in sorted(rec.ORIGINS_WITHOUT_DECLARATION)
+        },
+        "examples": [_with_display(index.get(f)) for f in undeclared_facts[:3]],
+    }
     t0 = await first_copy_done_at(client)
     if ledger_reader is not None and t0 is not None:
         pairs, unreadable = await ledger_reader(t0)
@@ -1737,7 +1768,7 @@ async def check(
         "examples": [_with_display(index.get(f)) for f in r3_facts[:3]],
     }
     x3_count = x3["count"] or 0
-    ok_so_far = total_diff == 0 and not pending and x3_count == 0
+    ok_so_far = total_diff == 0 and not pending and x3_count == 0 and x4["count"] == 0
     # X3（台帳・話の 1 行・話と論文の手番）と R1・R3 が全部入った（入口の読み手が揃っているとき）
     implemented_all = ledger_reader is not None and chat_reader is not None and t0 is not None
     return {
@@ -1745,6 +1776,7 @@ async def check(
             "X1": {"count": total_diff, "by_kind": x1},
             "X2": {"count": len(pending), "examples": pending[:3]},
             "X3": x3,
+            "X4": x4,
         },
         "reports": {
             "R1": r1,
