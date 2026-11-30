@@ -1,5 +1,6 @@
 // 右の一覧の行（関係・用語・候補）。見た目だけ持ち、開閉・送信は親（GraphPlace）が持つ（押したときの配線は関数として直に呼んで検査できる）。
 import { useTranslation } from 'react-i18next'
+import type { AskLedger, LedgerQuestion } from '../ledgerAnswer/ledgerQuestionsApi'
 import { draftRelationLabel } from '../map/mapModel'
 import { relSentence } from '../sentenceRows'
 import type { LedgerRow, ReviewAction } from './knowledgeRelationsApi'
@@ -88,7 +89,18 @@ export function RelationRow({ row, lang, open, onToggle, onAct, pending, error }
   )
 }
 
-export function TermRow({ term, lang, open, onToggle, onConfirmAll, pending, error }: RowBase & { term: TermSummary; lang: Lang; onConfirmAll: () => void }) {
+export function TermRow({
+  term,
+  lang,
+  open,
+  onToggle,
+  onConfirmAll,
+  pending,
+  error,
+  questions = [],
+  onAskLedger,
+  busy = false,
+}: RowBase & { term: TermSummary; lang: Lang; onConfirmAll: () => void; questions?: LedgerQuestion[]; onAskLedger?: AskLedger; busy?: boolean }) {
   const { t } = useTranslation('graphPlace')
   const roleKey = term.tone === 'p' ? 'property' : term.role === 'material' || term.role === 'method' ? term.role : 'concept'
   return (
@@ -99,6 +111,7 @@ export function TermRow({ term, lang, open, onToggle, onConfirmAll, pending, err
           <span className="gp-role"><i className={`gp-dot gp-tone--${term.tone}`} aria-hidden="true" />{t(`role.${roleKey}`)}</span>
           <span className="gp-ev">{t('term.relations', { n: term.relations })}</span>
           <span className="gp-ev">{t('term.unconfirmed', { n: term.unconfirmed })}</span>
+          {questions.length > 0 && <span className="gp-ev" data-testid="gp-term-questions-n">{t('term.questions', { n: questions.length })}</span>}
         </span>
         <span className="gp-chev" aria-hidden="true">›</span>
       </button>
@@ -110,6 +123,20 @@ export function TermRow({ term, lang, open, onToggle, onConfirmAll, pending, err
               <li key={rowId(r)}>{rowText(r, lang)}</li>
             ))}
           </ul>
+          {questions.length > 0 && onAskLedger && (
+            <div data-testid="gp-term-questions">
+              <p className="gp-lbl">{t('term.questionsOf')}</p>
+              <ul className="gp-evl">
+                {questions.map((q) => (
+                  <li key={q.name}>
+                    <button type="button" className="link-btn gp-q" data-testid="gp-term-question" disabled={busy} onClick={() => void onAskLedger({ source: q.source, name: q.name, text: q.text })}>
+                      {q.text} <span aria-hidden="true">›</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {term.unconfirmed > 0 && (
             <div className="gp-acts">
               <button type="button" className="btn btn--sm btn--accent" data-testid="gp-term-confirm" disabled={pending} onClick={onConfirmAll}>{t('term.confirmAll')}</button>

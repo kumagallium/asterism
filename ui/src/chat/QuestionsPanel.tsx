@@ -4,6 +4,8 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isAnswerable, type SkyData, type SkyQuestion } from '../sky/skyApi'
 import { settleAsk } from './chatState'
+import type { AskLedger, LedgerQuestionSource } from './ledgerAnswer/ledgerQuestionsApi'
+import { LedgerQuestionsSection } from './LedgerQuestionsSection'
 import { datasetNamesOf } from './questionsState'
 
 export interface QuestionsPanelProps {
@@ -14,11 +16,15 @@ export interface QuestionsPanelProps {
   onPick: (q: SkyQuestion) => void
   onAsk: (text: string) => Promise<boolean>
   busy: boolean
+  /** 取り込み元の答えられる問い（台帳の見せる関係から機械で数えたもの）。無ければ節を出さない。 */
+  ledgerQuestions?: LedgerQuestionSource[]
+  /** 取り込み元の問いの「答えて」（AI を使わずに台帳で答える）。 */
+  onAskLedger?: AskLedger
 }
 
 const NAME_LIMIT = 3
 
-export function QuestionsPanel({ questions, sky, proposed, onPick, onAsk, busy }: QuestionsPanelProps) {
+export function QuestionsPanel({ questions, sky, proposed, onPick, onAsk, busy, ledgerQuestions = [], onAskLedger }: QuestionsPanelProps) {
   const { t } = useTranslation('questions')
   const [sent, setSent] = useState<ReadonlySet<string>>(new Set())
   const unsend = (q: string) =>
@@ -48,9 +54,10 @@ export function QuestionsPanel({ questions, sky, proposed, onPick, onAsk, busy }
     const text = rest > 0 ? `${shown}・${t('more', { n: rest })}` : shown
     return t(union ? 'row.answeredByUnion' : 'row.answeredBy', { names: text })
   }
+  const ledgerTotal = ledgerQuestions.reduce((n, s) => n + s.questions.length, 0)
   return (
     <div className="chat-questions" data-testid="questions-panel">
-      {questions.length === 0 && proposed.length === 0 && <p className="chat-note-line">{t('empty')}</p>}
+      {questions.length === 0 && proposed.length === 0 && ledgerTotal === 0 && <p className="chat-note-line">{t('empty')}</p>}
       {questions.length > 0 && (
         <ul className="chat-questions-list">
           {questions.map((q) => {
@@ -88,6 +95,7 @@ export function QuestionsPanel({ questions, sky, proposed, onPick, onAsk, busy }
           ))}
         </ul>
       )}
+      {ledgerTotal > 0 && onAskLedger && <LedgerQuestionsSection sources={ledgerQuestions} onAskLedger={onAskLedger} busy={busy} />}
     </div>
   )
 }

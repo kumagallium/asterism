@@ -173,6 +173,7 @@ from asterism_api.export_routes import register_export
 from asterism_api.jobs import JobManager
 from asterism_api.knowledge_copy import register_knowledge_copy_routes
 from asterism_api.knowledge_import import register_knowledge_import_routes
+from asterism_api.knowledge_questions import register_knowledge_questions_routes
 from asterism_api.knowledge_relations import register_knowledge_relations_routes
 from asterism_api.knowledge_review import register_knowledge_review_routes
 from asterism_api.mcp_client_routes import register_mcp_client_routes
@@ -12445,6 +12446,8 @@ def build_app(
     register_knowledge_review_routes(app, cfg, write_auth=_write_auth)
     # 写す → 関係を選ぶ を 1 本にした取り込み・入れた物の一覧・外す（PR 14d-2a）
     register_knowledge_import_routes(app, cfg, _resolve_llm, write_auth=_write_auth)
+    # 取り込み元の答えられる問いを読む（PR 問いの入口・/api/sky は変えない）
+    register_knowledge_questions_routes(app, cfg, write_auth=_write_auth)
     register_classes(
         app, cfg, label_resolvers=_crosswalk_label_resolvers
     )  # 契約メモ contract_pr_f9.md §3（担当 api）
