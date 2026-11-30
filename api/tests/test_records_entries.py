@@ -422,3 +422,76 @@ def test_a_batch_record_is_written_without_a_confirmation(tmp_path: Path) -> Non
             c, entry="x", batch_key="k", sender=("a", "b"), round_kind="bogus", count=1
         )
     )
+
+
+def test_one_row_confirm_failing_in_the_middle_removes_the_first_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from asterism import themes
+
+    client, sid, turn, only = _one_row_confirm(tmp_path)
+    with client:
+
+        async def boom(*a: Any, **k: Any) -> None:
+            raise RuntimeError("write failed")
+
+        monkeypatch.setattr(themes, "assert_alignment", boom)
+        r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only})
+        assert r.status_code == 502, r.text
+        monkeypatch.undo()
+        assert [x for x in _records(client) if x["state"] == "pending"] == []
+        assert not [x for x in _records(client, entry="chat") if x["verb"] == "confirm"][
+            -1:
+        ] or all(x["state"] == "settled" for x in _records(client, entry="chat"))
+        rep = _check(client)
+        assert rep["mismatches"]["X1"]["count"] == 0 and rep["mismatches"]["X2"]["count"] == 0
+
+
+def test_one_row_confirm_failing_to_close_succeeds_and_the_sweep_settles_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    client, sid, turn, only = _one_row_confirm(tmp_path)
+    with client:
+        real = record_store.settle
+
+        async def boom(*a: Any, **k: Any) -> Any:
+            raise RuntimeError("write failed")
+
+        monkeypatch.setattr(record_store, "settle", boom)
+        r = client.post(f"/api/chat/sessions/{sid}/turns/{turn['id']}/confirm", json={"only": only})
+        assert r.status_code == 200 and r.json()["commit"] is not None, r.text
+        monkeypatch.setattr(record_store, "settle", real)
+        assert [x["state"] for x in _records(client, entry="chat")] == ["pending"]
+        app = client.app
+        out = asyncio.run(record_store.sweep_pending(app.state.client, app.state.record_sweepers))
+        assert out["settled"] == 1
+        asyncio.run(record_store.sync_placements(app.state.client))
+        assert [x["state"] for x in _records(client, entry="chat")] == ["settled"]
+        assert _check(client)["mismatches"]["X1"]["count"] == 0
+
+
+def test_classify_rows_tells_shown_collapsed_grounding_and_other_turn() -> None:
+    from asterism_api import chat_turns
+
+    ops = [
+        {"op": "add_relation", "from": f"c{i}", "rel": "lowers", "to": "c0"} for i in range(1, 9)
+    ]
+    turn = {"id": "t2", "reply": {"ops": ops}}
+    rels = [{"from": f"c{i}", "rel": "lowers", "to": "c0"} for i in range(1, 9)]
+    rels.append({"from": "c9", "rel": "lowers", "to": "c0", "turn": "t1"})
+    rels.append({"from": "c1", "rel": "isA", "to": "std:xyz"})
+    rels.append({"from": "c1", "rel": "affects", "to": "c2"})
+    draft = {
+        "concepts": [{"key": f"c{i}"} for i in range(0, 10)],
+        "relations": rels,
+    }
+    got = chat_turns.classify_rows(turn, draft)
+    k = chat_turns.themes.draft_rel_key
+    assert got[k("c1", "lowers", "c0")] == chat_turns.ROW_SENTENCE_SHOWN
+    assert got[k("c6", "lowers", "c0")] == chat_turns.ROW_SENTENCE_SHOWN
+    assert got[k("c7", "lowers", "c0")] == chat_turns.ROW_SENTENCE_COLLAPSED
+    assert got[k("c9", "lowers", "c0")] == chat_turns.ROW_OTHER_TURN
+    assert got[k("c1", "isA", "std:xyz")] == chat_turns.ROW_GROUNDING
+    assert got[k("c1", "affects", "c2")] == chat_turns.ROW_UNKNOWN
