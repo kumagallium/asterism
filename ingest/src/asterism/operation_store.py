@@ -91,6 +91,9 @@ def catalog_triples(catalog: dict[str, Any], *, at: str | None = None) -> rdflib
             top = make(name)
             g.add((top, RDF.type, typ))
             g.add((top, _ORDER, Literal(i, datatype=XSD.integer)))
+            # 項目は全部組み込み。行の ``builtin`` の欄に頼らず、ここで必ず印を付ける
+            # （種まきの置き換えが、この印の付いた項目を消す）。
+            g.add((top, _BUILTIN, Literal(True, datatype=XSD.boolean)))
             if at is not None:
                 g.add((top, _PROV_AT, Literal(at, datatype=XSD.dateTime)))
                 g.add((top, _ADDED_BY, Literal("machine")))

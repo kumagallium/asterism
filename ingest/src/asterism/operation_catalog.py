@@ -19,15 +19,21 @@
 ``label``           表示名（ja・en）
 ``sentence``        人が読める 1 文（ja・en）。〈 〉は種類
 ``direction``       ``read``（読む）／``write``（書く）
-``target_server``   相手のサーバを役で指す: ``source``（登録した取り込み元）／``home``（家）
+``target_server``   相手のサーバを役で指す: ``source``（登録して有効にした取り込み元のどれか。
+                    家も含む）／``home``（家だけ）
 ``target_role``     相手の道具を役で指す（設定 ``sourceProvider`` の欄名）
 ``input_kinds``     入力の種類（:data:`KINDS` の名前）
 ``output_kinds``    出力の種類（同上）
-``args``            引数の写像: 相手の引数の名前 ← 種類。``fixed`` は固定の値、
-                    ``screen`` は画面の口（``/call``）から渡せるか
+``args``            引数の写像: 相手の引数の名前 ← 種類。``required`` は Asterism が必ず渡すか
+                    （相手にとって必須か、ではない）。``fixed`` は固定の値（JSON の書き方の
+                    文字列。``"true"`` は真偽値の真）、``screen`` は画面の口（``/call``）から
+                    渡せるか
 ``returns``         返りの写像: 返りの欄（``path``）→ 種類。``required`` は無いと失敗にする欄
-``caller``          今の呼び手: ``screen``（画面の口）／``copy``（写す口）／``after_confirm``（✓ の後）
-``approval``        ``each_time``（人の操作 1 回につき 1 回）／``pass``（設定で通してある）
+``callers``         今の呼び手（複数ありうる）: ``screen``（画面の口 ``/call``）／``attach``（📎 の
+                    取り込み）／``copy``（知識の束を写す口）／``import``（知識の束を入れる口）／
+                    ``after_confirm``（✓ の後の送り）
+``approval``        ``each_time``（人の操作を受けて呼ぶ。1 回の操作で複数件を呼ぶことがある）／
+                    ``pass``（設定で通してあり、人の操作なしに機械が呼ぶ）
 ``undo``            ``not_needed``（読むだけ）／``none``（Asterism からは取り消せない）／``tool``
 ==================  ========================================================================
 
@@ -45,7 +51,7 @@ from typing import Any
 
 DIRECTIONS = ("read", "write")
 TARGET_SERVERS = ("source", "home")
-CALLERS = ("screen", "copy", "after_confirm")
+CALLERS = ("screen", "attach", "copy", "import", "after_confirm")
 APPROVALS = ("each_time", "pass")
 UNDOS = ("not_needed", "none", "tool")
 
@@ -116,7 +122,7 @@ OPERATIONS: tuple[dict[str, Any], ...] = (
             _ret("items[].uploadedAt", "file_ref", "上げた時刻", "Upload time"),
             _ret("items[].folder", "file_ref", "フォルダ", "Folder"),
         ],
-        "caller": "screen",
+        "callers": ["screen"],
         "approval": "each_time",
         "undo": "not_needed",
         "builtin": True,
@@ -144,7 +150,7 @@ OPERATIONS: tuple[dict[str, Any], ...] = (
             _ret("size", "file", "バイト数（上限 32 MiB）", "Size in bytes (32 MiB at most)"),
             _ret("bytes_base64", "file", "本文（base64）", "The bytes (base64)", required=True),
         ],
-        "caller": "screen",
+        "callers": ["screen", "attach"],
         "approval": "each_time",
         "undo": "not_needed",
         "builtin": True,
@@ -165,7 +171,7 @@ OPERATIONS: tuple[dict[str, Any], ...] = (
         "returns": [
             _ret("$", "knowledge_bundle", "返り全体が束（知見・トピック・資料・語の候補）", "The whole result is the bundle", required=True),
         ],
-        "caller": "copy",
+        "callers": ["copy", "import"],
         "approval": "each_time",
         "undo": "not_needed",
         "builtin": True,
@@ -191,7 +197,7 @@ OPERATIONS: tuple[dict[str, Any], ...] = (
             _ret("id", "home_ref", "家での id。データセットの出所に書き戻す", "The id in the home; written back to the dataset's origins", required=True),
             _ret("duplicate", "home_ref", "同じ中身が既に在った（合流）", "The same content already existed"),
         ],
-        "caller": "after_confirm",
+        "callers": ["after_confirm"],
         "approval": "pass",
         "undo": "none",
         "builtin": True,

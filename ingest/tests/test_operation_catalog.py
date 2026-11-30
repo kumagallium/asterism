@@ -71,7 +71,8 @@ def test_every_row_uses_the_closed_vocabularies() -> None:
         assert set(op["label"]) == set(op["sentence"]) == {"ja", "en"}
         assert op["direction"] in oc.DIRECTIONS
         assert op["target_server"] in oc.TARGET_SERVERS
-        assert op["caller"] in oc.CALLERS
+        assert op["callers"] and set(op["callers"]) <= set(oc.CALLERS)
+        assert op["builtin"] is True
         assert op["approval"] in oc.APPROVALS
         assert op["undo"] in oc.UNDOS
         used = set(op["input_kinds"]) | set(op["output_kinds"])
@@ -84,7 +85,7 @@ def test_only_the_write_road_goes_home_and_cannot_be_undone() -> None:
     writes = [o for o in oc.OPERATIONS if o["direction"] == "write"]
     assert [o["name"] for o in writes] == ["source_add"]
     add = writes[0]
-    assert add["target_server"] == "home" and add["caller"] == "after_confirm"
+    assert add["target_server"] == "home" and add["callers"] == ["after_confirm"]
     assert add["approval"] == "pass" and add["undo"] == "none"
     for op in oc.OPERATIONS:
         if op["direction"] == "read":
@@ -196,3 +197,32 @@ async def test_a_partly_seeded_store_falls_back_to_code(monkeypatch) -> None:
     await client.sparql_update(f"INSERT DATA {{ GRAPH <{ost.CATALOG_GRAPH}> {{\n{nt}\n}} }}")
     out = await ost.listing(client)
     assert out["source"] == "code" and len(out["operations"]) == 4
+
+
+def test_every_entry_is_builtin() -> None:
+    cat = oc.catalog_to_json()
+    assert all(e["builtin"] is True for e in cat["operations"] + cat["kinds"])
+
+
+async def test_reseeding_drops_old_child_nodes_even_without_the_builtin_field(monkeypatch) -> None:
+    # 行の builtin の欄が無くても、種まきの置き換えで古い子の節（引数）が残らない
+    def strip(cat: dict) -> dict:
+        for section in ("operations", "kinds"):
+            for e in cat[section]:
+                e.pop("builtin", None)
+        return cat
+
+    full = oc.catalog_to_json
+    monkeypatch.setattr(oc, "catalog_to_json", lambda: strip(full()))
+    client = _Store()
+    await ost.seed_builtin(client, at=AT)
+
+    def fewer() -> dict:
+        cat = strip(full())
+        cat["operations"][0]["args"] = cat["operations"][0]["args"][:1]
+        return cat
+
+    monkeypatch.setattr(oc, "catalog_to_json", fewer)
+    assert await ost.seed_builtin(client, at=AT) is True
+    assert len((await ost.read_catalog(client))["operations"][0]["args"]) == 1
+    assert await ost.seed_builtin(client, at=AT) is False
