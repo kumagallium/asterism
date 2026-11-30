@@ -1149,6 +1149,18 @@ def _perspective_terms(registry_root: Path | str) -> set[str]:
     return terms
 
 
+async def alignment_exists(client: Any, source: str, relation: str, target: str) -> bool:
+    """その線（端点は呼び手が並べ済み）が、線のグラフに今あるか。読むだけ。"""
+    from asterism import shared_vocab
+
+    pred = relation_catalog.align_relations().get(relation)
+    if not pred:
+        return False
+    return await shared_vocab._ask(
+        client, f"ASK {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{source}> <{pred}> <{target}> }} }}"
+    )
+
+
 async def list_alignments(
     client,
     *,

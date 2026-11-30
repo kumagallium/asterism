@@ -12442,17 +12442,10 @@ def build_app(
         try:
             if body.remove or body.relation in relation_catalog.align_relations():
                 s_, t_ = crosswalk_runtime.canonical_ends(body.relation, body.source, body.target)
-                declare = True
-                if body.remove:
-                    # 無い線を消す要求には、確かめ（取り消し）を宣言しない（返事は今のまま）
-                    from asterism import shared_vocab
-
-                    pred = relation_catalog.align_relations().get(body.relation)
-                    declare = bool(pred) and await shared_vocab._ask(
-                        client,
-                        f"ASK {{ GRAPH <{crosswalk_runtime.ALIGNMENT_GRAPH}> "
-                        f"{{ <{s_}> <{pred}> <{t_}> }} }}",
-                    )
+                # 無い線を消す要求には、確かめ（取り消し）を宣言しない（返事は今のまま）
+                declare = not body.remove or await crosswalk_runtime.alignment_exists(
+                    client, s_, body.relation, t_
+                )
                 if declare:
                     await record_tickets.decide(
                         client,
