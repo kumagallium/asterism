@@ -194,6 +194,70 @@ def test_materialize_checks_columns_against_the_staged_source(
         assert r.status_code == 200
 
 
+# ---- T2 reads the staged source at save time (ADR trap-checks-tidy) ----------
+
+_MD_BOM = (
+    "## Schema proposal\n\n### 9. Mapping spec\n\n```yaml\n"
+    "version: 1\n"
+    "prefixes:\n"
+    '  ex: "https://example.org/x#"\n'
+    '  exr: "https://example.org/r/"\n'
+    "dialects:\n"
+    "  data.csv:\n"
+    "    encoding: {encoding}\n"
+    "maps:\n"
+    "  - name: row\n"
+    "    source: data.csv\n"
+    "    subject:\n"
+    '      template: "exr:row/{{SID}}"\n'
+    "      classes: [ex:Row]\n"
+    "    properties:\n"
+    "      - predicate: ex:composition\n"
+    "        column: composition\n"
+    "```\n"
+)
+
+
+def _t2(body: dict) -> dict:
+    return next(t for t in body["traps"] if t["id"] == "T2")
+
+
+def test_materialize_runs_t2_against_the_staged_source(tmp_path: Path, healthy_client) -> None:
+    """保存の道で T2 が走る。元データが無ければ skip、あれば §9 の読み設定で見出しを
+    読んで決める。UTF-8 の BOM つきファイルを latin-1 で読む設計は、ここで止まる。"""
+    with _client(tmp_path, healthy_client) as client:
+        payload = b"\xef\xbb\xbfSID,composition\n1,Bi2Te3\n"
+        sid = client.post(
+            "/api/staging", files={"files": ("data.csv", payload, "text/csv")}
+        ).json()["staging_id"]
+
+        def save(encoding: str, **extra: str) -> dict:
+            r = client.post(
+                "/api/materialize",
+                json={
+                    "proposal_md": _MD_BOM.format(encoding=encoding),
+                    "persist": False,
+                    **extra,
+                },
+            )
+            assert r.status_code == 200, r.text
+            return r.json()
+
+        # 元データを知らない保存: T2 は見ていない（前と同じ）。
+        assert _t2(save("latin-1"))["status"] == "skip"
+        # 設計が utf-8 と書いても、読む段が BOM を落とすので通る。
+        ok = save("utf-8", staging_id=sid)
+        assert _t2(ok)["status"] == "pass", _t2(ok)
+        assert not any("is not in data.csv" in x for x in ok["validation_issues"])
+        # わざと落とす: 読む段が救えない形は fail。直し方が付き、保存は不合格を返す。
+        bad = save("latin-1", staging_id=sid)
+        assert _t2(bad)["status"] == "fail", _t2(bad)
+        assert "utf-8-sig" in _t2(bad)["fix"]
+        assert bad["exit_code"] == 1
+        # 外した検査は、返る一覧に無い（名前は詰めない）。
+        assert [t["id"] for t in bad["traps"]] == ["T2", "T4", "T5", "T7", "T9", "T10"]
+
+
 def test_manual_refine_carries_the_closed_menu_when_a_source_is_known(
     tmp_path: Path, healthy_client
 ) -> None:

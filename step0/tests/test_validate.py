@@ -1,4 +1,4 @@
-"""Tests for asterism_step0.validate (trap validator T1-T9)."""
+"""Tests for asterism_step0.validate (the live traps: T2, T4, T5, T7, T9, T10)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,18 +6,14 @@ from textwrap import dedent
 
 from asterism_step0.validate import (
     SchemaBundle,
-    _check_t1_uniqueness,
     _check_t2_bom,
-    _check_t3_bnode_free,
     _check_t4_keywords,
     _check_t5_mermaid_escape,
-    _check_t6_fake_iri,
     _check_t7_rationale,
-    _check_t8_hallucination,
     _check_t9_rml_closed_set,
-    _extract_composite_keys,
     _lint_classdiagram,
     render_report,
+    spec_source_files,
     validate_schema,
 )
 
@@ -67,323 +63,6 @@ architectural_notes: |
 
 
 # ----------------------------------------------------------------------------
-# T1 helpers
-# ----------------------------------------------------------------------------
-
-
-def test_extract_composite_keys_finds_two_way() -> None:
-    text = "sdr:sample/{SID}-{sample_id}"
-    keys = _extract_composite_keys(text)
-    assert ("SID", "sample_id") in keys
-
-
-def test_extract_composite_keys_finds_three_way() -> None:
-    text = "sdr:curve/{SID}-{figure_id}-{sample_id} and sdr:sample/{SID}-{sample_id}"
-    keys = _extract_composite_keys(text)
-    assert ("SID", "figure_id", "sample_id") in keys
-    assert ("SID", "sample_id") in keys
-
-
-def test_extract_composite_keys_ignores_non_sdr_iris() -> None:
-    text = "sd:Curve and dcterms:identifier and sample/{SID}"
-    keys = _extract_composite_keys(text)
-    assert keys == []
-
-
-# ----------------------------------------------------------------------------
-# T1: uniqueness check
-# ----------------------------------------------------------------------------
-
-
-def test_t1_passes_when_composite_key_unique(tmp_path: Path) -> None:
-    csv = _write(
-        tmp_path / "samples.csv",
-        """
-        SID,sample_id,composition
-        1,10,Bi2Te3
-        1,11,PbTe
-        2,10,SnSe
-        """,
-    )
-    mie = _write(
-        tmp_path / "mie.yaml",
-        "shape_expressions: |\n  sdr:sample/{SID}-{sample_id}\n",
-    )
-    res = _check_t1_uniqueness(
-        SchemaBundle(mie_yaml=mie, source_csvs=[csv], fk_hint_columns=["SID"])
-    )
-    assert res.status == "pass", res.detail
-
-
-def test_t1_fails_when_composite_key_collides(tmp_path: Path) -> None:
-    csv = _write(
-        tmp_path / "papers.csv",
-        """
-        SID,DOI
-        1,10.1/a
-        1,10.1/b
-        """,
-    )
-    # If MIE says sdr:paper/{SID} but SID collides...
-    mie = _write(
-        tmp_path / "mie.yaml",
-        "shape_expressions: |\n  sdr:paper/{SID}\n",
-    )
-    res = _check_t1_uniqueness(SchemaBundle(mie_yaml=mie, source_csvs=[csv]))
-    assert res.status == "fail"
-    assert "collide" in res.detail.lower() or "collision" in res.evidence[0].lower()
-
-
-def test_t1_skipped_without_inputs() -> None:
-    res = _check_t1_uniqueness(SchemaBundle())
-    assert res.status == "skip"
-
-
-def test_t1_ignores_negative_iri_in_anti_patterns(tmp_path: Path) -> None:
-    """★ dogfood Finding 3: an IRI template documented in anti_patterns as a
-    BAD example must NOT trigger a T1 failure. Here the schema correctly uses
-    the composite (SID, sample_id) in shape_expressions, and anti_patterns
-    explicitly warns against the single-key form."""
-    csv = _write(
-        tmp_path / "samples.csv",
-        """
-        SID,sample_id
-        1,10
-        2,10
-        """,
-    )
-    mie = _write(
-        tmp_path / "mie.yaml",
-        """
-        shape_expressions: |
-          sdr:sample/{SID}-{sample_id}
-        anti_patterns: |
-          Do NOT mint sample IRIs as sdr:sample/{sample_id}. sample_id is
-          paper-scoped and collides across SIDs; use the composite key.
-        """,
-    )
-    res = _check_t1_uniqueness(
-        SchemaBundle(mie_yaml=mie, source_csvs=[csv], fk_hint_columns=["SID"])
-    )
-    # (SID, sample_id) is unique → pass. The single-key anti-pattern example
-    # must be excluded from the scan.
-    assert res.status == "pass", res.detail
-    # And the bad single-key tuple must not appear among the tested keys.
-    assert all("sample_id" not in r or "SID" in r for r in res.evidence)
-
-
-def test_t1_still_fails_on_real_single_key_declaration(tmp_path: Path) -> None:
-    """Regression guard: excluding anti_patterns must NOT mask a genuinely
-    bad single-key IRI declared in shape_expressions."""
-    csv = _write(
-        tmp_path / "samples.csv",
-        """
-        SID,sample_id
-        1,10
-        2,10
-        """,
-    )
-    mie = _write(
-        tmp_path / "mie.yaml",
-        "shape_expressions: |\n  sdr:sample/{sample_id}\n",  # genuinely wrong
-    )
-    res = _check_t1_uniqueness(
-        SchemaBundle(mie_yaml=mie, source_csvs=[csv], fk_hint_columns=["SID"])
-    )
-    assert res.status == "fail"
-
-
-# ----------------------------------------------------------------------------
-# T1: §9 subject-template safety net (dogfood Round 3 follow-up)
-# ----------------------------------------------------------------------------
-
-
-_COMPOSITE_SPEC = """
-version: 1
-prefixes:
-  sdr: "https://example.com/r/"
-maps:
-  - name: sample
-    source: samples.csv
-    subject:
-      template: "sdr:sample/{SID}-{sample_id}"
-      classes: [ex:Sample]
-    properties: []
-"""
-
-
-def test_t1_spec_promotes_warn_to_pass(tmp_path: Path) -> None:
-    """★ Round 3 scenario: MIE carries no composite ``{}`` template (so the old
-    T1 only warned), but the §9 spec correctly mints the composite key. T1 reads
-    the spec and verifies (SID, sample_id) → pass."""
-    csv = _write(
-        tmp_path / "samples.csv",
-        """
-        SID,sample_id
-        1,10
-        2,10
-        """,
-    )
-    mie = _write(  # no sdr:<entity>/{...} template anywhere
-        tmp_path / "mie.yaml",
-        "schema_info:\n  title: T\nsample_rdf_entries: []\n",
-    )
-    spec = _write(tmp_path / "mapping.yaml", _COMPOSITE_SPEC)
-    res = _check_t1_uniqueness(
-        SchemaBundle(mie_yaml=mie, mapping_ir_yaml=spec, source_csvs=[csv])
-    )
-    assert res.status == "pass", res.detail
-    assert any("§9" in e for e in res.evidence)
-
-
-def test_t1_spec_catches_wrong_single_key_when_mie_looks_clean(tmp_path: Path) -> None:
-    """★ The safety net: the MIE documents a correct composite key, but the §9
-    spec — the thing that actually runs — mints a single-key IRI. Full-CSV
-    validate must FAIL on the spec's key even though the MIE key passes."""
-    csv = _write(
-        tmp_path / "samples.csv",
-        """
-        SID,sample_id
-        1,10
-        2,10
-        """,
-    )
-    mie = _write(  # MIE looks correct (composite)
-        tmp_path / "mie.yaml",
-        "shape_expressions: |\n  sdr:sample/{SID}-{sample_id}\n",
-    )
-    spec = _write(  # but the mapping is wrong (single key)
-        tmp_path / "mapping.yaml",
-        """
-        version: 1
-        prefixes:
-          sdr: "https://example.com/r/"
-        maps:
-          - name: sample
-            source: samples.csv
-            subject:
-              template: "sdr:sample/{sample_id}"
-              classes: [ex:Sample]
-            properties: []
-        """,
-    )
-    res = _check_t1_uniqueness(
-        SchemaBundle(mie_yaml=mie, mapping_ir_yaml=spec, source_csvs=[csv])
-    )
-    assert res.status == "fail", res.detail
-    # The failing line is the single-key spec one; the composite MIE one passes.
-    assert any("collisions" in e and "sample_id)" in e for e in res.evidence)
-
-
-def test_t1_spec_only_bundle(tmp_path: Path) -> None:
-    """No MIE at all — T1 still verifies the §9 spec's composite key."""
-    csv = _write(
-        tmp_path / "samples.csv",
-        """
-        SID,sample_id
-        1,10
-        2,10
-        """,
-    )
-    spec = _write(tmp_path / "mapping.yaml", _COMPOSITE_SPEC)
-    res = _check_t1_uniqueness(SchemaBundle(mapping_ir_yaml=spec, source_csvs=[csv]))
-    assert res.status == "pass", res.detail
-
-
-def test_t1_constant_subject_does_not_false_fail(tmp_path: Path) -> None:
-    """A map with a ``constant:`` subject mints exactly one IRI — nothing to
-    check for uniqueness, and it must never drag the trap down."""
-    csv = _write(
-        tmp_path / "samples.csv",
-        """
-        SID,sample_id
-        1,10
-        2,10
-        """,
-    )
-    spec = _write(
-        tmp_path / "mapping.yaml",
-        """
-        version: 1
-        prefixes:
-          sdr: "https://example.com/r/"
-        maps:
-          - name: sample
-            source: samples.csv
-            subject:
-              template: "sdr:sample/{SID}-{sample_id}"
-              classes: [ex:Sample]
-            properties: []
-          - name: dataset
-            source: samples.csv
-            subject:
-              constant: "sdr:dataset/this"
-              classes: [ex:Dataset]
-            properties: []
-        """,
-    )
-    res = _check_t1_uniqueness(SchemaBundle(mapping_ir_yaml=spec, source_csvs=[csv]))
-    assert res.status == "pass", res.detail
-
-
-def test_t1_declared_source_routes_key_to_its_own_csv(tmp_path: Path) -> None:
-    """Regression: a single-column paper key (SID) is unique in papers.csv but
-    repeats by design in samples.csv. The §9 map names its own ``source:``, so
-    the key is checked against papers.csv and PASSES — checking it against
-    samples.csv would be a false positive."""
-    papers = _write(
-        tmp_path / "papers.csv",
-        """
-        SID,DOI
-        1,10.1/a
-        2,10.2/b
-        3,10.3/c
-        """,
-    )
-    samples = _write(
-        tmp_path / "samples.csv",
-        """
-        SID,sample_id
-        1,10
-        2,10
-        3,11
-        """,
-    )
-    spec = _write(
-        tmp_path / "mapping.yaml",
-        """
-        version: 1
-        prefixes:
-          sdr: "https://example.com/r/"
-        maps:
-          - name: paper
-            source: papers.csv
-            subject:
-              template: "sdr:paper/{SID}"
-              classes: [ex:Paper]
-            properties: []
-          - name: sample
-            source: samples.csv
-            subject:
-              template: "sdr:sample/{SID}-{sample_id}"
-              classes: [ex:Sample]
-            properties: []
-        """,
-    )
-    res = _check_t1_uniqueness(
-        SchemaBundle(mapping_ir_yaml=spec, source_csvs=[samples, papers])
-    )
-    assert res.status == "pass", res.detail
-    assert any("papers.csv" in e and "sdr:paper" in e for e in res.evidence)
-
-
-def test_t1_skipped_with_csv_but_no_schema(tmp_path: Path) -> None:
-    csv = _write(tmp_path / "samples.csv", "SID,sample_id\n1,10\n")
-    res = _check_t1_uniqueness(SchemaBundle(source_csvs=[csv]))
-    assert res.status == "skip"
-
-
-# ----------------------------------------------------------------------------
 # T2: BOM handling
 # ----------------------------------------------------------------------------
 
@@ -425,11 +104,59 @@ def test_t2_passes_when_spec_declares_no_encoding(tmp_path: Path) -> None:
     assert res.status == "pass", res.detail
 
 
-def test_t2_fails_when_spec_reads_a_bom_file_with_plain_utf8(tmp_path: Path) -> None:
+def test_t2_passes_on_a_bom_file_pinned_to_plain_utf8(tmp_path: Path) -> None:
+    """読む段が BOM を落とすので、設計が ``utf-8`` と書いても列名には残らない。
+    T2 は「書き方が危なそうか」でなく「読んだ見出しに残っているか」で決める。"""
+    csv = _write_bytes(tmp_path / "bom.csv", b"\xef\xbb\xbfSID,a\n1,x\n")
+    spec = _write(tmp_path / "mapping.yaml", _bom_spec("utf-8"))
+    res = _check_t2_bom(SchemaBundle(mapping_ir_yaml=spec, source_csvs=[csv]))
+    assert res.status == "pass", res.detail
+    assert res.fix == ""
+
+
+def test_t2_fails_when_a_bom_reaches_a_column_name(tmp_path: Path, monkeypatch) -> None:
+    """わざと落とす: 読む段の BOM 落としを止めると、T2 が最後の砦として落ちる。"""
+    from asterism_step0 import dialect
+
+    monkeypatch.setattr(dialect, "_skip_bom", lambda fh: None)
     csv = _write_bytes(tmp_path / "bom.csv", b"\xef\xbb\xbfSID,a\n1,x\n")
     spec = _write(tmp_path / "mapping.yaml", _bom_spec("utf-8"))
     res = _check_t2_bom(SchemaBundle(mapping_ir_yaml=spec, source_csvs=[csv]))
     assert res.status == "fail", res.detail
+    assert "SID" in " ".join(res.evidence)
+    assert "utf-8-sig" in res.fix
+    assert "§9" in res.fix
+
+
+def test_t2_fails_when_a_utf8_bom_file_is_read_with_another_codec(tmp_path: Path) -> None:
+    """読む段が救えない形: UTF-8 の BOM つきファイルを latin-1 で読むと、BOM の 3 バイトが
+    ふつうの文字になって最初の列名に付く（U+FEFF にならないので読む段は落とせない）。"""
+    csv = _write_bytes(tmp_path / "bom.csv", b"\xef\xbb\xbfSID,a\n1,x\n")
+    spec = _write(tmp_path / "mapping.yaml", _bom_spec("latin-1"))
+    res = _check_t2_bom(SchemaBundle(mapping_ir_yaml=spec, source_csvs=[csv]))
+    assert res.status == "fail", res.detail
+    assert "latin-1" in " ".join(res.evidence)
+    assert "SID" in " ".join(res.evidence)  # 壊れた列名を見せる
+
+
+def test_t2_does_not_fail_a_codec_that_cannot_decode_the_bom(tmp_path: Path) -> None:
+    """cp932 は BOM の 3 バイトを読めない。取り込みは読める文字コードで読み直すので、
+    列名は壊れない。T2 は「見ていない」と言い、止めない。"""
+    csv = _write_bytes(tmp_path / "bom.csv", b"\xef\xbb\xbfSID,a\n1,x\n")
+    spec = _write(tmp_path / "mapping.yaml", _bom_spec("cp932"))
+    res = _check_t2_bom(SchemaBundle(mapping_ir_yaml=spec, source_csvs=[csv]))
+    assert res.status == "skip", res.detail
+    assert "not checked" in " ".join(res.evidence)
+
+
+def test_t2_fix_says_when_no_encoding_can_help(tmp_path: Path) -> None:
+    """見出しの途中に BOM がある（2 つのファイルをつないだ形）。文字コードでは直らない
+    ことを、直し方の文が言う。"""
+    csv = _write_bytes(tmp_path / "bom.csv", "SID,\ufeffa\n1,x\n".encode())
+    spec = _write(tmp_path / "mapping.yaml", _bom_spec(None))
+    res = _check_t2_bom(SchemaBundle(mapping_ir_yaml=spec, source_csvs=[csv]))
+    assert res.status == "fail", res.detail
+    assert "INSIDE the header" in res.fix
 
 
 def test_t2_plain_utf8_on_a_bom_free_file_is_not_a_failure(tmp_path: Path) -> None:
@@ -440,51 +167,62 @@ def test_t2_plain_utf8_on_a_bom_free_file_is_not_a_failure(tmp_path: Path) -> No
     assert res.status == "pass", res.detail
 
 
+def test_t2_reads_through_the_pinned_dialect(tmp_path: Path) -> None:
+    """前置きが 2 行ある cp932 のファイルも、§9 の読み設定のとおりに読んで確かめる
+    （読めないファイルで検査ごと落ちない）。"""
+    csv = _write_bytes(tmp_path / "bom.csv", "# 装置\n# 日付\nSID,名前\n1,あ\n".encode("cp932"))
+    spec = _write(
+        tmp_path / "mapping.yaml",
+        _bom_spec("cp932").replace("encoding: cp932\n", "encoding: cp932\n    skip_rows: 2\n"),
+    )
+    res = _check_t2_bom(SchemaBundle(mapping_ir_yaml=spec, source_csvs=[csv]))
+    assert res.status == "pass", res.detail
+
+
+def test_t2_skips_a_file_the_pinned_encoding_cannot_read(tmp_path: Path) -> None:
+    """文字コードが合わないのは別の欠陥。T2 は例外で落ちず、見ていないと言う。"""
+    csv = _write_bytes(tmp_path / "bom.csv", "SID,名前\n1,あ\n".encode("cp932"))
+    spec = _write(tmp_path / "mapping.yaml", _bom_spec("utf-8"))
+    res = _check_t2_bom(SchemaBundle(mapping_ir_yaml=spec, source_csvs=[csv]))
+    assert res.status == "skip", res.detail
+    assert "not checked" in " ".join(res.evidence)
+
+
 def test_t2_skips_without_a_spec(tmp_path: Path) -> None:
     csv = _write(tmp_path / "bom.csv", "SID,a\n1,x\n")
     res = _check_t2_bom(SchemaBundle(source_csvs=[csv]))
     assert res.status == "skip"
 
 
-# ----------------------------------------------------------------------------
-# T3: bnode-free
-# ----------------------------------------------------------------------------
+def test_spec_source_files_returns_only_what_the_spec_names(tmp_path: Path) -> None:
+    """元データの置き場には、設計が表として読まない物（JSON の原本など）もある。"""
+    _write(tmp_path / "bom.csv", "SID,a\n1,x\n")
+    _write(tmp_path / "other.json", "{}\n")
+    spec = _write(tmp_path / "mapping.yaml", _bom_spec(None))
+    assert spec_source_files(spec, tmp_path) == [tmp_path / "bom.csv"]
+    assert spec_source_files(spec, None) == []
+    assert spec_source_files(None, tmp_path) == []
+    assert spec_source_files(spec, tmp_path / "missing") == []
 
 
-def test_t3_passes_with_clean_tbox(tmp_path: Path) -> None:
-    ttl = _write(
-        tmp_path / "schema.ttl",
-        """
-        @prefix owl: <http://www.w3.org/2002/07/owl#> .
-        @prefix sd:  <https://example.com/o#> .
-        sd:Paper a owl:Class .
-        """,
+def test_spec_source_files_leaves_out_a_non_tabular_source(tmp_path: Path) -> None:
+    """§9 が JSON を名指ししても、表として読む検査には渡さない（T4 の候補に JSON の
+    断片が混ざり、T2 が JSON を「BOM なし」と言ってしまう）。"""
+    _write(tmp_path / "a.json", '[{"SID": 1, "name": "x"}]\n')
+    spec = _write(
+        tmp_path / "mapping.yaml", _bom_spec(None).replace("source: bom.csv", "source: a.json")
     )
-    res = _check_t3_bnode_free(SchemaBundle(tbox_ttl=ttl))
-    assert res.status == "pass"
+    assert spec_source_files(spec, tmp_path) == []
 
 
-def test_t3_fails_with_bnodes_in_tbox(tmp_path: Path) -> None:
-    # owl:Restriction blank node — LinkML-style
-    ttl = _write(
-        tmp_path / "schema.ttl",
-        """
-        @prefix owl: <http://www.w3.org/2002/07/owl#> .
-        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-        @prefix sd:  <https://example.com/o#> .
-        sd:Paper a owl:Class ;
-            rdfs:subClassOf [ a owl:Restriction ; owl:onProperty sd:title ; owl:maxCardinality 1 ] .
-        """,
+def test_spec_source_files_refuses_a_path_outside_the_directory(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    _write(tmp_path / "secret.csv", "a\n1\n")
+    spec = _write(
+        tmp_path / "mapping.yaml",
+        _bom_spec(None).replace("source: bom.csv", "source: ../secret.csv"),
     )
-    res = _check_t3_bnode_free(SchemaBundle(tbox_ttl=ttl))
-    assert res.status == "fail"
-
-
-def test_t3_skips_without_a_tbox() -> None:
-    """The TBox is the only artifact that can still express a blank node: every
-    ABox subject comes from a §9 template, so there is nothing else to read."""
-    res = _check_t3_bnode_free(SchemaBundle())
-    assert res.status == "skip"
+    assert spec_source_files(spec, tmp_path / "src") == []
 
 
 # ----------------------------------------------------------------------------
@@ -648,51 +386,6 @@ def test_t5_warns_on_broken_fixture_diagram() -> None:
     assert report.exit_code() == 0
 
 
-# ----------------------------------------------------------------------------
-# T6: fake sample_rdf_entries
-# ----------------------------------------------------------------------------
-
-
-def test_t6_passes_when_iris_match_csv(tmp_path: Path) -> None:
-    csv = _write(
-        tmp_path / "papers.csv",
-        """
-        SID,title
-        6,Paper Six
-        """,
-    )
-    mie = _write(
-        tmp_path / "mie.yaml",
-        """
-        sample_rdf_entries:
-          - title: Example
-            rdf: |
-              sdr:paper/6 a sd:Paper .
-        """,
-    )
-    res = _check_t6_fake_iri(SchemaBundle(mie_yaml=mie, source_csvs=[csv]))
-    assert res.status == "pass"
-
-
-def test_t6_fails_with_invented_iri(tmp_path: Path) -> None:
-    csv = _write(
-        tmp_path / "papers.csv",
-        """
-        SID,title
-        6,Real
-        """,
-    )
-    mie = _write(
-        tmp_path / "mie.yaml",
-        """
-        sample_rdf_entries:
-          - title: Hallucinated
-            rdf: |
-              sdr:paper/999999 a sd:Paper .
-        """,
-    )
-    res = _check_t6_fake_iri(SchemaBundle(mie_yaml=mie, source_csvs=[csv]))
-    assert res.status == "fail"
 
 
 # ----------------------------------------------------------------------------
@@ -719,14 +412,6 @@ def test_t7_warns_when_missing_keyword(tmp_path: Path) -> None:
     assert "Alternatives" in res.detail or "Trade-offs" in res.detail
 
 
-# ----------------------------------------------------------------------------
-# T8: hallucination test (placeholder)
-# ----------------------------------------------------------------------------
-
-
-def test_t8_skipped_without_llm() -> None:
-    res = _check_t8_hallucination(SchemaBundle())
-    assert res.status == "skip"
 
 
 # ----------------------------------------------------------------------------
@@ -734,17 +419,17 @@ def test_t8_skipped_without_llm() -> None:
 # ----------------------------------------------------------------------------
 
 
-def test_validate_schema_returns_10_results(tmp_path: Path) -> None:
+def test_validate_schema_returns_the_live_traps(tmp_path: Path) -> None:
+    """名前は詰めない: 外した T1・T3・T6・T8 は欠番のまま。"""
     bundle = SchemaBundle()  # everything skips
     report = validate_schema(bundle)
-    assert len(report.results) == 10
-    assert {r.trap_id for r in report.results} == {f"T{i}" for i in range(1, 11)}
+    assert [r.trap_id for r in report.results] == ["T2", "T4", "T5", "T7", "T9", "T10"]
     assert report.exit_code() == 0  # all skips, no failures
 
 
 def test_validate_schema_exits_1_on_failure(tmp_path: Path) -> None:
     csv = _write_bytes(tmp_path / "bom.csv", b"\xef\xbb\xbfSID,a\n1,x\n")
-    spec = _write(tmp_path / "mapping.yaml", _bom_spec("utf-8"))  # T2 fails
+    spec = _write(tmp_path / "mapping.yaml", _bom_spec("latin-1"))  # T2 fails
     report = validate_schema(SchemaBundle(mapping_ir_yaml=spec, source_csvs=[csv]))
     assert report.exit_code() == 1
     assert any(r.trap_id == "T2" and r.status == "fail" for r in report.results)
@@ -848,7 +533,7 @@ def test_unparseable_mie_yaml_is_a_fail_not_a_crash(tmp_path: Path) -> None:
     csv = _write(tmp_path / "d.csv", "SID\n1\n")
     bundle = SchemaBundle(mie_yaml=mie, source_csvs=[csv])
 
-    for check in (_check_t4_keywords, _check_t6_fake_iri, _check_t7_rationale):
+    for check in (_check_t4_keywords, _check_t7_rationale):
         res = check(bundle)  # must NOT raise
         assert res.status == "fail", (check.__name__, res.status)
         assert "not parseable YAML" in res.detail
@@ -1012,48 +697,13 @@ def test_t4_fix_derives_from_source_csv_headers(tmp_path: Path) -> None:
         assert term in keywords
 
 
-def test_t1_fail_fix_names_entity_key_and_template_path(tmp_path: Path) -> None:
-    csv = _write(
-        tmp_path / "papers.csv",
-        """
-        SID,DOI
-        1,10.1/a
-        1,10.1/b
-        """,
-    )
-    mie = _write(tmp_path / "mie.yaml", "shape_expressions: |\n  sdr:paper/{SID}\n")
-    res = _check_t1_uniqueness(SchemaBundle(mie_yaml=mie, source_csvs=[csv]))
-    assert res.status == "fail"
-    assert "subject.template" in res.fix  # WHAT to edit
-    assert "§9" in res.fix  # WHERE
-    assert "paper" in res.fix  # the colliding entity, named
-    assert "SID" in res.fix  # the current (insufficient) key, named
-
-
 def test_t2_fail_fix_prescribes_utf8_sig(tmp_path: Path) -> None:
     csv = _write_bytes(tmp_path / "bom.csv", b"\xef\xbb\xbfSID,a\n1,x\n")
-    spec = _write(tmp_path / "mapping.yaml", _bom_spec("utf-8"))
+    spec = _write(tmp_path / "mapping.yaml", _bom_spec("latin-1"))
     res = _check_t2_bom(SchemaBundle(mapping_ir_yaml=spec, source_csvs=[csv]))
     assert res.status == "fail"
     assert "utf-8-sig" in res.fix
     assert "§9" in res.fix
-
-
-def test_t3_fail_fix_prescribes_iri_templates(tmp_path: Path) -> None:
-    ttl = _write(
-        tmp_path / "schema.ttl",
-        """
-        @prefix owl: <http://www.w3.org/2002/07/owl#> .
-        @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-        @prefix sd:  <https://example.com/o#> .
-        sd:Paper a owl:Class ;
-            rdfs:subClassOf [ a owl:Restriction ; owl:onProperty sd:title ; owl:maxCardinality 1 ] .
-        """,
-    )
-    res = _check_t3_bnode_free(SchemaBundle(tbox_ttl=ttl))
-    assert res.status == "fail"
-    assert res.fix
-    assert "template" in res.fix.lower()
 
 
 def test_t5_fail_fix_points_to_diagram_labels(tmp_path: Path) -> None:
@@ -1080,23 +730,6 @@ def test_t5_warn_lint_fix_points_to_diagram(tmp_path: Path) -> None:
     res = _check_t5_mermaid_escape(SchemaBundle(diagram_md=md))
     assert res.status == "warn"
     assert "§1" in res.fix
-
-
-def test_t6_fail_fix_prescribes_verbatim_row_values(tmp_path: Path) -> None:
-    csv = _write(tmp_path / "papers.csv", "SID,title\n6,Real\n")
-    mie = _write(
-        tmp_path / "mie.yaml",
-        """
-        sample_rdf_entries:
-          - title: Hallucinated
-            rdf: |
-              sdr:paper/999999 a sd:Paper .
-        """,
-    )
-    res = _check_t6_fake_iri(SchemaBundle(mie_yaml=mie, source_csvs=[csv]))
-    assert res.status == "fail"
-    assert "sample_rdf_entries" in res.fix
-    assert "§7" in res.fix
 
 
 def test_t7_warn_fix_lists_missing_subsections(tmp_path: Path) -> None:
@@ -1132,7 +765,7 @@ def test_broken_mie_fix_prescribes_yaml_repair(tmp_path: Path) -> None:
     )
     csv = _write(tmp_path / "d.csv", "SID\n1\n")  # T6 needs a source to run at all
     bundle = SchemaBundle(mie_yaml=mie, source_csvs=[csv])
-    for check in (_check_t4_keywords, _check_t6_fake_iri, _check_t7_rationale):
+    for check in (_check_t4_keywords, _check_t7_rationale):
         res = check(bundle)
         assert res.status == "fail"
         assert "§7" in res.fix, check.__name__

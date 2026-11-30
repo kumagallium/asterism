@@ -63,6 +63,7 @@ from typing import Any
 from asterism_step0.dialect import (
     LEGACY_SUFFIXES,
     SourceDialect,
+    _skip_bom,
     describe_dialect,
     detect_dialect,
     detect_preamble_form,
@@ -839,6 +840,7 @@ def _sniff_preamble_form(path: Path, dialect: SourceDialect) -> str | None:
     Best-effort (``errors="replace"``): a preamble sniff never fails inspection."""
     try:
         with path.open(encoding=dialect.encoding, errors="replace", newline="") as fh:
+            _skip_bom(fh)
             lines = [line for line in (fh.readline() for _ in range(dialect.skip_rows)) if line]
     except OSError:
         return None

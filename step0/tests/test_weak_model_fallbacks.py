@@ -119,7 +119,7 @@ def test_truncated_proposal_completes_from_the_mapping_spec(tmp_path: Path) -> N
     mie = yaml.safe_load(result.mie_yaml or "")
     assert len(mie["schema_info"]["keywords"]) >= 5
     assert mie["schema_info"]["categories"] == ["dataset"]
-    # Never a fabricated example row (T6's whole point).
+    # Never a fabricated example row.
     assert "sample_rdf_entries" not in mie
 
 
@@ -200,7 +200,7 @@ def test_synthesized_bundle_clears_the_traps_that_stop_the_wizard(tmp_path: Path
 
 
 # ---------------------------------------------------------------------------
-# validate: the §9 dialect is the only encoding T2 can judge
+# validate: T2 reads the header the way the §9 dialect reads it
 # ---------------------------------------------------------------------------
 
 
@@ -210,10 +210,12 @@ def test_t2_fails_when_the_spec_itself_reads_a_bom_file_unsafely(tmp_path: Path)
     csv = tmp_path / "data.csv"
     csv.write_bytes(b"\xef\xbb\xbfid,name\n1,a\n")
     spec = tmp_path / "demo-mapping.yaml"
-    spec.write_text(IR_BLOCK + 'dialects:\n  data.csv:\n    encoding: "cp932"\n', encoding="utf-8")
+    spec.write_text(
+        IR_BLOCK + 'dialects:\n  data.csv:\n    encoding: "latin-1"\n', encoding="utf-8"
+    )
     result = _check_t2_bom(SchemaBundle(source_csvs=[csv], mapping_ir_yaml=spec))
     assert result.status == "fail"
-    assert "cp932" in " ".join(result.evidence)
+    assert "latin-1" in " ".join(result.evidence)
 
 
 def test_t2_passes_on_the_spec_default_encoding(tmp_path: Path) -> None:

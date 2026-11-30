@@ -374,8 +374,8 @@ export function plainAdvisories(advisories: string[], labels?: TermLabels): Plai
  * canonical sentence. Counting them all as "その他" hid exactly that.
  */
 const ISSUE_MARKERS: { marker: string; key: string }[] = [
-  { marker: 'referenced by the mapping is not in', key: 'kantan:s5.trap.T8' }, // rml_validate
-  { marker: "' is not in ", key: 'kantan:s5.trap.T8' }, // mapping_ir compile
+  { marker: 'referenced by the mapping is not in', key: 'kantan:s5.trap.missingColumn' }, // rml_validate
+  { marker: "' is not in ", key: 'kantan:s5.trap.missingColumn' }, // mapping_ir compile
   { marker: 'does not accept parameter', key: 'kantan:s5.trap.function' },
   { marker: 'is missing required parameter', key: 'kantan:s5.trap.function' },
   { marker: 'referenced by rml:source does not exist', key: 'kantan:s5.trap.source' },

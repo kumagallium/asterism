@@ -313,6 +313,8 @@ Phase 3 で追加予定: ノード単位のコメント機能を持つ専用 UI 
 
 これらが **Phase 3 の AI-assisted builder の必須 validator** になる。
 
+> **2026-11-30 追記**: この表は Phase 1 の観測の記録。検査としては 1・3・6・8（T1・T3・T6・T8）を外し、2（T2）は読んだ見出しで決める形に改めた。理由と実行結果は [`trap-checks-tidy.md`](trap-checks-tidy.md)。番号は詰めていない。
+
 ---
 
 ## 7. 人間の必須介入ポイント (NEVER skip)

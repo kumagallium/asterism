@@ -17,6 +17,8 @@ Asterism の既存の検証は 2 層あり、どちらも**実データを見て
 | 設計の自己整合 | `asterism_step0.validate` の T1–T10 | 設計文書どうしの一貫性（ID 一意性・BOM・bnode・§7 例クエリ…） |
 | 設計 vs ソース | `asterism.rml_validate`（`validate_rml_design` / `design_advisories`） | RML が参照する**列**が実 CSV にあるか・Tier 0 関数の引数・エンティティの接続性 |
 
+（2026-11-30 追記: 設計の検査は T2・T4・T5・T7・T9・T10 の 6 つになった。ID の重なりは骨格の確認の証拠が見る。[`trap-checks-tidy.md`](trap-checks-tidy.md)）
+
 つまり「**取り込みが完了したグラフが、設計の宣言どおりの形をしているか**」は
 誰も見ていない。RML が構文的に正しく、列も実在し、Morph-KGC が例外なく完走
 しても、出来上がったグラフは次のように壊れうる:

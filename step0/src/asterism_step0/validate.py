@@ -1,29 +1,32 @@
-"""Schema validator for asterism Phase 3 (trap checks T1-T10).
+"""Schema validator for asterism (trap checks T1-T10 — six of them live).
 
-Validates a schema bundle (TBox TTL + Mermaid + MIE YAML + §9 mapping spec +
-the source CSVs) against the 8 traps from
-``docs/architecture/ai-assisted-step0-workflow.md`` §6, plus **T9** (Phase 5):
-the declarative RML mapping references only vetted Tier 0 functions — see
-``docs/architecture/step0-rml-emission.md`` §5.2 — plus **T10**: the MIE's
-example queries must actually run.
+Validates a schema bundle (Mermaid diagram doc + MIE YAML + §9 mapping spec +
+compiled RML + the source files the spec names) the way ``/api/materialize``
+and the design self-correction loop do.
 
-The traps and how this module checks each:
+The trap ids are NAMES, not a count. They are keyed by the UI copy, the
+auto-repair routing and the ADRs, so a retired trap leaves a gap instead of
+renumbering the rest. Retired on 2026-11-30 (ADR ``trap-checks-tidy.md``):
 
-* **T1 ID uniqueness** — collect candidate IRI keys from *two* sources: the
-  ``subject.template`` of every map in the §9 mapping spec (the IRIs the ingest
-  actually mints) **and** the composite IRI patterns documented in the MIE
-  (e.g. ``sdr:sample/{SID}-{sample_id}``). For each, re-run
-  :mod:`asterism_step0.inspect` on the source CSVs and confirm the key combination
-  is globally unique. The spec is the safety net: if the MIE documents a key the
-  mapping does not actually mint, a full-CSV validate still catches the real one —
-  and because each map names its own ``source:``, the key is tested against the
-  right file instead of a filename guess (dogfood Round 3).
-* **T2 BOM** — read the per-source ``encoding`` from the §9 ``dialects:`` block
-  (the encoding the ingest really opens with) and check that no source file's
-  BOM can leak into its first column name.
-* **T3 bnode-free** — parse the TBox TTL with rdflib and assert
-  ``len(g.bnodes())`` is zero. On the declarative path every subject is minted
-  from a §9 template, so blank nodes cannot arise at ingest by construction.
+* **T1 ID uniqueness** — judged every key collision a failure. Entities minted
+  from a repeating column (one node per distinct value) and file-scoped cards
+  collide BY DESIGN, so a count cannot tell the accident from the intent. The
+  skeleton gate's evidence (:mod:`asterism_step0.skeleton_annotate`) already
+  reads the same uniqueness — through the pinned dialect, with non-ASCII column
+  names — and shows a person which rows merge. One mechanism, not two.
+* **T3 bnode-free** — only ever inspected a TBox Turtle file, and no stage of
+  the pipeline produces one. ABox subjects come from a §9 template or constant,
+  which is an IRI by construction.
+* **T6 fake sample_rdf_entries** — matched ``sdr:`` IRIs only (one dataset's
+  prefix), so it could not fail on any other design.
+* **T8 hallucination test** — a never-implemented slot that always skipped.
+
+The live traps and how this module checks each:
+
+* **T2 BOM** — open every source the §9 spec names through the SAME dialect
+  reader the ingest uses, with the dialect §9 pins, and fail if a byte-order
+  mark is inside a column name. The reader itself drops a leading BOM; this is
+  the last line of defence behind it.
 * **T4 MIE keywords / categories** — YAML parse the MIE; require
   ``schema_info.keywords`` and ``schema_info.categories`` lists with ≥ 5
   entries each, and a configurable Japanese/synonym subset. On failure the
@@ -37,41 +40,36 @@ The traps and how this module checks each:
   charset, relation-arrow shape, colon/paren danger) reports the AI-generated
   breakage that renders as a "bomb icon" in the UI as a non-blocking ``warn``
   (dogfood 2026-07-08).
-* **T6 fake sample_rdf_entries** — for every ``sdr:<entity>/<key>`` IRI in the
-  MIE's ``sample_rdf_entries``, confirm ``key`` appears in the corresponding
-  CSV column. Catches hallucinated SIDs / sample_ids.
 * **T7 Why / Alternatives / Trade-offs** — YAML parse
   ``architectural_notes`` and check that every "decision-like" bullet has
   ``Why`` / ``Alternatives`` / ``Trade-offs`` keywords (heuristic; not
   enforced if the section is missing).
-* **T8 hallucination test** (opt-in, requires API key) — invoke an
-  :class:`LLMClient` with a curated list of natural-language questions plus
-  the connected MCP tool surface. Compare the LLM's answers against SPARQL
-  ground truth. Returns a soft pass/warn — flaky by nature.
+* **T9 RML closed set** (``docs/architecture/step0-rml-emission.md`` §5.2) —
+  the declarative RML mapping references only vetted Tier 0 functions.
 * **T10 MIE query examples** — every §7 ``sparql_query_examples`` entry must
   parse with the SAME engine the store runs (pyoxigraph), and — when the
   materialized draft Turtle is supplied (``--draft-ttl``) — must return rows
-  against it. Closes the gap T1/T6 leave open: they check the MIE against the
-  source CSVs, but nothing checked the example QUERIES an agent imitates at
+  against it. Nothing else checks the example QUERIES an agent imitates at
   runtime (the 2026-06-01 stale-ZT-example incident: a drifted example led an
   agent to fabricate an answer). On failure the recipe replaces the query with
   a broad probe over a predicate the draft provably contains.
 
 Return shape: :class:`ValidationReport`. The CLI ``asterism-validate`` returns
-exit code 0 if all required (non-skipped) traps pass, else 1 — suitable for
-CI integration on PRs that touch ``docs/ontology/``, ``data/togomcp/mie/``,
-or ``ingest/src/asterism/``.
+exit code 0 if no trap fails, else 1 — suitable for CI.
 """
 from __future__ import annotations
 
 import contextlib
+import csv
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from asterism_step0.inspect import _check_uniqueness, _stream_rows
+from asterism_step0.dialect import SourceDialect, iter_rows
+from asterism_step0.inspect import _stream_rows
+from asterism_step0.mapping_ir import _is_tabular_source
 
 # ----------------------------------------------------------------------------
 # Report dataclasses
@@ -82,7 +80,7 @@ from asterism_step0.inspect import _check_uniqueness, _stream_rows
 class TrapResult:
     """One trap check's outcome."""
 
-    trap_id: str  # "T1" through "T9"
+    trap_id: str  # "T2", "T4", … — a name, not an index (see the module docstring)
     name: str
     status: str  # "pass" | "fail" | "warn" | "skip"
     detail: str  # human-readable explanation
@@ -136,353 +134,77 @@ class SchemaBundle:
     Typical layout matches Phase 1 starrydata:
     """
 
-    tbox_ttl: Path | None = None  # docs/ontology/{name}.ttl
     diagram_md: Path | None = None  # docs/ontology/diagram.md
     mie_yaml: Path | None = None  # data/togomcp/mie/{name}.yaml
     rml_ttl: Path | None = None  # {name}-mapping.rml.ttl (declarative substrate, T9)
     mapping_ir_yaml: Path | None = None  # {name}-mapping.yaml (§9 spec; feeds T4's fix)
     draft_ttl: Path | None = None  # materialized draft Turtle (T10 executes §7 queries)
     source_csvs: list[Path] = field(default_factory=list)
-    fk_hint_columns: list[str] = field(default_factory=list)
 
 
 # ----------------------------------------------------------------------------
-# Trap T1: ID uniqueness
+# Source files the design reads
 # ----------------------------------------------------------------------------
 
-# Match composite-IRI patterns in MIE shape_expressions:
-#   sdr:sample/{SID}-{sample_id}
-#   sdr:curve/{SID}-{figure_id}-{sample_id}
-# We extract the placeholders ({SID}, {sample_id}, ...) and treat them as the
-# composite key columns to test for global uniqueness.
-_IRI_TEMPLATE = re.compile(r"sdr:([a-zA-Z_]+)/((?:\{[A-Za-z_][A-Za-z0-9_]*\}[-/]?)+)")
-_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
+def spec_source_files(mapping_ir_yaml: Path | None, source_dir: Path | None) -> list[Path]:
+    """The files in ``source_dir`` that the §9 mapping spec names as a ``source:``.
 
-def _extract_composite_keys_with_entity(mie_text: str) -> list[tuple[str, tuple[str, ...]]]:
-    """Pull every ``(entity, placeholder-tuple)`` pair from MIE-style text."""
-    seen: set[tuple[str, tuple[str, ...]]] = set()
-    out: list[tuple[str, tuple[str, ...]]] = []
-    for match in _IRI_TEMPLATE.finditer(mie_text):
-        entity = match.group(1)
-        placeholders = tuple(_PLACEHOLDER.findall(match.group(2)))
-        if placeholders and (entity, placeholders) not in seen:
-            seen.add((entity, placeholders))
-            out.append((entity, placeholders))
-    return out
-
-
-def _extract_composite_keys(mie_text: str) -> list[tuple[str, ...]]:
-    """Pull every composite-IRI placeholder tuple from MIE-style text."""
-    seen: set[tuple[str, ...]] = set()
-    out: list[tuple[str, ...]] = []
-    for _entity, placeholders in _extract_composite_keys_with_entity(mie_text):
-        if placeholders not in seen:
-            seen.add(placeholders)
-            out.append(placeholders)
-    return out
-
-
-# Sections that document what NOT to do. IRI templates appearing here are
-# negative examples ("do not mint sdr:sample/{sample_id}"), so scanning them
-# for T1 produces false positives — exclude them.
-_NEGATIVE_SECTIONS = ("anti_patterns", "common_errors")
-
-
-def _mie_text_for_iri_scan(mie_path: Path) -> str:
-    """Return the MIE text with negative-example sections stripped.
-
-    A well-written MIE documents the *bad* single-key IRI in ``anti_patterns``
-    (e.g. "do NOT mint sdr:sample/{sample_id}"). Naively regexing the whole
-    file would extract that negative example and flag T1 — a false positive.
-    We drop ``anti_patterns`` / ``common_errors`` before scanning.
-
-    Falls back to the raw text if the YAML does not parse as a mapping.
+    This is what a caller passes as :attr:`SchemaBundle.source_csvs` on the
+    ingest path. Only files the design itself declares are returned — a source
+    directory also holds what the design does NOT read as a table (the JSON
+    behind a tabularized ``<stem>.csv``, a workbook, a PDF), and feeding those to
+    a text reader produces garbage column names rather than evidence. For the
+    same reason a declared source that is not tabular (``.json`` / ``.xml``) is
+    left out. A missing
+    spec, an unreadable spec, or a missing directory is simply ``[]``: the traps
+    that need sources then report ``skip``, exactly as before.
     """
-    raw = mie_path.read_text(encoding="utf-8")
+    if mapping_ir_yaml is None or source_dir is None:
+        return []
+    import yaml  # lazy
+
     try:
-        import yaml  # lazy
-
-        data = yaml.safe_load(raw)
+        doc = yaml.safe_load(Path(mapping_ir_yaml).read_text(encoding="utf-8"))
     except Exception:
-        return raw
-    if not isinstance(data, dict):
-        return raw
-    filtered = {k: v for k, v in data.items() if k not in _NEGATIVE_SECTIONS}
-    import yaml
-
-    return yaml.safe_dump(filtered, allow_unicode=True, sort_keys=False)
+        return []
+    if not isinstance(doc, Mapping) or not isinstance(doc.get("maps"), list):
+        return []
+    out: list[Path] = []
+    for m in doc["maps"]:
+        name = m.get("source") if isinstance(m, Mapping) else None
+        # A bare filename only — a declared source never reaches outside the
+        # dataset's own directory (the ingest gate rejects that separately).
+        if not isinstance(name, str) or not name or Path(name).name != name:
+            continue
+        # Tabular text only: a source the design reads as JSON/XML is not a
+        # table, and reading it as one yields garbage "column names".
+        if not _is_tabular_source(name):
+            continue
+        path = Path(source_dir) / name
+        if path.is_file() and path not in out:
+            out.append(path)
+    return out
 
 
 def _source_columns(csvs: list[Path]) -> list[str]:
-    """Union of header column names across the source CSVs (first-seen order)."""
+    """Union of header column names across the source CSVs (first-seen order).
+
+    Best-effort: this only feeds T4's keyword candidates, so a file that does
+    not read as UTF-8 CSV (a cp932 export, an instrument file with a preamble)
+    contributes nothing instead of failing the whole validation.
+    """
     cols: list[str] = []
     for path in csvs:
-        first = next(iter(_stream_rows(path)), None)
+        try:
+            first = next(iter(_stream_rows(path)), None)
+        except (OSError, UnicodeError, csv.Error):
+            continue
         if first:
             for c in first:
-                if c not in cols:
+                if c is not None and c not in cols:
                     cols.append(c)
     return cols
-
-
-# A §9 ``subject.template`` is a CURIE-shaped IRI recipe — ``sdr:sample/{SID}-{sample_id}``.
-# We only need its entity segment and its placeholders, so the prefix (whatever
-# it is named) is skipped and the rest is read the same way as an MIE template.
-_SUBJECT_TEMPLATE = re.compile(r"^[A-Za-z][\w.-]*:([A-Za-z_][A-Za-z0-9_]*)/(.+)$")
-
-
-def _ir_subject_keys(path: Path) -> tuple[list[tuple[str, tuple[str, ...], str]], list[str]]:
-    """Read every map's ``subject.template`` from the §9 mapping spec.
-
-    Returns ``(keys, notes)`` where each key is
-    ``(entity, placeholder-columns, declared source filename)``. The declared
-    source is what makes this reading strictly better than any text scan: the
-    spec states which file a map iterates, so its key is tested against THAT
-    file instead of being matched to one by filename resemblance.
-
-    Templates the regex cannot read (a ``constant:`` subject, a template with no
-    placeholders, an unusual shape) are reported in ``notes`` and left out of the
-    uniqueness check rather than guessed at.
-    """
-    import yaml  # lazy
-
-    keys: list[tuple[str, tuple[str, ...], str]] = []
-    notes: list[str] = []
-    try:
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except Exception as exc:  # pragma: no cover - defensive
-        return [], [f"§9 mapping spec parse failed: {exc}"]
-    if not isinstance(doc, Mapping) or not isinstance(doc.get("maps"), list):
-        return [], notes
-    for m in doc["maps"]:
-        if not isinstance(m, Mapping):
-            continue
-        name = str(m.get("name") or "?")
-        source = str(m.get("source") or "")
-        subject = m.get("subject")
-        template = subject.get("template") if isinstance(subject, Mapping) else None
-        if not isinstance(template, str):
-            # A `constant:` subject mints exactly one IRI — uniqueness is trivial.
-            continue
-        match = _SUBJECT_TEMPLATE.match(template.strip())
-        placeholders = tuple(_PLACEHOLDER.findall(match.group(2))) if match else ()
-        if not placeholders:
-            notes.append(
-                f"§9 map {name}: subject template {template!r} has no column "
-                "placeholder — skipped"
-            )
-            continue
-        keys.append((match.group(1), placeholders, source))
-    return keys, notes
-
-
-def _collect_t1_candidates(
-    bundle: SchemaBundle,
-) -> tuple[
-    dict[tuple[str, tuple[str, ...]], list[str]],
-    list[str],
-    dict[tuple[str, tuple[str, ...]], str],
-]:
-    """Gather candidate IRI keys from the §9 mapping spec *and* the MIE templates.
-
-    Returns ``(candidates, notes, declared_sources)`` where ``candidates`` maps
-    an ``(entity, column-tuple)`` pair to the human-readable sources that
-    produced it, ``notes`` records templates that were not resolvable to columns
-    (left out of the uniqueness check), and ``declared_sources`` carries the
-    source filename the §9 map named for that key. The entity drives which
-    source CSV the key is checked against — a ``paper`` key belongs in
-    ``papers.csv``, not in ``samples.csv`` where its column happens to repeat by
-    design — and a declared source overrides that guess outright.
-    """
-    candidates: dict[tuple[str, tuple[str, ...]], list[str]] = {}
-    declared: dict[tuple[str, tuple[str, ...]], str] = {}
-    notes: list[str] = []
-
-    def add(entity: str, cols: tuple[str, ...], label: str) -> None:
-        if not cols:
-            return
-        sources = candidates.setdefault((entity, cols), [])
-        if label not in sources:
-            sources.append(label)
-
-    if bundle.mie_yaml:
-        # Scan everything EXCEPT anti_patterns / common_errors — those document
-        # negative examples and would cause false positives (dogfood Finding 3).
-        mie_text = _mie_text_for_iri_scan(bundle.mie_yaml)
-        for entity, key in _extract_composite_keys_with_entity(mie_text):
-            add(entity, key, "MIE template")
-
-    if bundle.mapping_ir_yaml and bundle.mapping_ir_yaml.exists():
-        ir_keys, ir_notes = _ir_subject_keys(bundle.mapping_ir_yaml)
-        notes += ir_notes
-        for entity, key, source in ir_keys:
-            add(entity, key, f"§9 subject template → {entity}")
-            if source:
-                declared.setdefault((entity, key), source)
-
-    return candidates, notes, declared
-
-
-def _pick_csv_for_key(
-    entity: str,
-    key: tuple[str, ...],
-    csvs: list[Path],
-    rows_of: Any,
-    declared_source: str | None = None,
-) -> Path | None:
-    """Choose which source CSV to test ``key`` against.
-
-    When the §9 map that mints this IRI declared its own ``source:``, that file
-    IS the answer — the spec states which rows the template iterates, so there
-    is nothing to infer. Otherwise, among CSVs that contain *all* of the key's
-    columns, prefer one whose filename matches ``entity`` (``paper`` →
-    ``papers.csv``). This stops a single-column key like ``(SID,)`` from being
-    judged against the wrong file where the column repeats legitimately. Falls
-    back to the first match.
-    """
-    matching = [
-        p
-        for p in csvs
-        if (rows := rows_of(p)) and all(c in rows[0] for c in key)
-    ]
-    if not matching:
-        return None
-    if declared_source:
-        for p in matching:
-            if p.name == declared_source:
-                return p
-    ent = entity.lower().rstrip("s")
-    if ent:
-        for p in matching:
-            if ent in p.stem.lower().rstrip("s"):
-                return p
-    return matching[0]
-
-
-# Fix recipes (T1). Deterministic, domain-independent: they name the design
-# section + YAML path to edit and the shape to paste; the colliding entity and
-# its current key columns are inlined from the check's own findings.
-_T1_FIX_NO_TEMPLATE = (
-    "Declare each entity's IRI template so uniqueness can be checked: in §9 (mapping "
-    "spec) give every map a `subject.template` built from source key column(s) — "
-    'placeholders in braces, e.g. "prefix:entity/{keyColumn}" — and mirror it in §2 '
-    "(IRI scheme)."
-)
-_T1_FIX_UNMATCHED = (
-    "The IRI template placeholders do not match any source file's header columns. In §9 "
-    "(mapping spec) `subject.template`, use column names EXACTLY as the source header "
-    "spells them (case-sensitive); do not invent or rename columns."
-)
-
-
-def _t1_fix_collisions(failed_keys: list[tuple[str, tuple[str, ...]]]) -> str:
-    lines = [
-        "In §9 (mapping spec), find the map that mints each entity below and extend its "
-        "`subject.template` with additional source column(s) — composite form "
-        '"prefix:entity/{colA}-{colB}" — until the combination is unique across the '
-        "source rows; update the matching §2 (IRI scheme) template to stay consistent:"
-    ]
-    for entity, key in failed_keys:
-        lines.append(
-            f"- {entity}: the current key ({', '.join(key)}) collides — add a "
-            "discriminating column from the same source file's header."
-        )
-    lines.append(
-        "Use only real header columns (the workbench skeleton gate lists verified-unique "
-        "candidate key combinations as chips)."
-    )
-    return "\n".join(lines)
-
-
-def _check_t1_uniqueness(bundle: SchemaBundle) -> TrapResult:
-    if not bundle.source_csvs:
-        return TrapResult(
-            "T1",
-            "ID uniqueness (composite key globally unique)",
-            "skip",
-            "Need source_csvs to run.",
-        )
-    if not bundle.mie_yaml and not bundle.mapping_ir_yaml:
-        return TrapResult(
-            "T1",
-            "ID uniqueness",
-            "skip",
-            "Need mie_yaml or mapping_ir_yaml to derive IRI keys.",
-        )
-
-    candidates, notes, declared = _collect_t1_candidates(bundle)
-    if not candidates:
-        detail = "No composite IRI templates found in MIE"
-        if bundle.mapping_ir_yaml:
-            detail += " and no resolvable subject template in the §9 mapping spec"
-        return TrapResult(
-            "T1",
-            "ID uniqueness",
-            "warn",
-            detail + " (no sdr:<entity>/{...} patterns).",
-            evidence=notes,
-            fix=_T1_FIX_NO_TEMPLATE,
-        )
-
-    # Cache each CSV's rows — the same file backs several candidate keys.
-    row_cache: dict[Path, list[dict[str, str]]] = {}
-
-    def rows_of(path: Path) -> list[dict[str, str]]:
-        if path not in row_cache:
-            row_cache[path] = list(_stream_rows(path))
-        return row_cache[path]
-
-    failures: list[str] = []
-    failed_keys: list[tuple[str, tuple[str, ...]]] = []
-    passes: list[str] = []
-    for (entity, key), sources in candidates.items():
-        src = "; ".join(sources)
-        csv_path = _pick_csv_for_key(
-            entity, key, bundle.source_csvs, rows_of, declared.get((entity, key))
-        )
-        if csv_path is None:
-            notes.append(
-                f"sdr:{entity} ({', '.join(key)}) [{src}] → no source CSV has all these columns"
-            )
-            continue
-        report = _check_uniqueness(rows_of(csv_path), key)
-        label = f"{csv_path.name}: sdr:{entity} ({', '.join(key)}) [{src}]"
-        if report.is_unique:
-            passes.append(f"{label} → 0 collisions ({report.total_rows_considered:,} rows)")
-        else:
-            failures.append(
-                f"{label} → {report.collision_count:,} collisions "
-                f"({report.distinct_tuples:,} of "
-                f"{report.total_rows_considered:,} rows distinct)"
-            )
-            failed_keys.append((entity, key))
-
-    if failures:
-        return TrapResult(
-            "T1",
-            "ID uniqueness",
-            "fail",
-            f"{len(failures)} composite key(s) collide in source CSVs.",
-            evidence=failures + passes + notes,
-            fix=_t1_fix_collisions(failed_keys),
-        )
-    if not passes:
-        return TrapResult(
-            "T1",
-            "ID uniqueness",
-            "warn",
-            "Derived IRI key(s) could not be matched to any source CSV's columns.",
-            evidence=notes,
-            fix=_T1_FIX_UNMATCHED,
-        )
-    return TrapResult(
-        "T1",
-        "ID uniqueness",
-        "pass",
-        f"All {len(passes)} composite key(s) globally unique.",
-        evidence=passes + notes,
-    )
 
 
 # ----------------------------------------------------------------------------
@@ -490,18 +212,17 @@ def _check_t1_uniqueness(bundle: SchemaBundle) -> TrapResult:
 # ----------------------------------------------------------------------------
 
 
-_BOM_BYTE = b"\xef\xbb\xbf"
-
-# Encodings that strip / cannot carry a leading BOM into the first column name.
-_BOM_SAFE_ENCODINGS = {"utf-8-sig", "utf_8_sig", "utf8-sig", "utf-16", "utf_16"}
+_BOM_CHAR = "\ufeff"
 
 # Fix recipe (T2): where (§9 dialects) + the exact key to set. There is only one
-# reader on the ingest path — the RML substrate, opening each source with the
+# reader on the ingest path — the dialect reader, opening each source with the
 # encoding §9 pins — so there is only one place to fix.
 _T2_FIX_DIALECT = (
     "In §9 (mapping spec) `dialects:`, set `encoding: utf-8-sig` for the source(s) listed "
-    "in evidence — that is the encoding the ingest actually reads with, and utf-8-sig "
-    "strips a leading BOM so it can never leak into the first column name."
+    "in evidence (or remove the `encoding:` line — utf-8-sig is the default). A byte-order "
+    "mark must never become part of a column name. If the mark sits INSIDE the header row "
+    "rather than at the start of the file (two files pasted together), no encoding removes "
+    "it — say so instead of editing §9: the source file itself has to be cleaned."
 )
 
 
@@ -510,16 +231,20 @@ def _declarative_mapping(bundle: SchemaBundle) -> bool:
     return bundle.mapping_ir_yaml is not None and bundle.mapping_ir_yaml.exists()
 
 
-def _spec_encodings(bundle: SchemaBundle) -> dict[str, str]:
-    """Per-source read encoding declared in §9 ``dialects:`` (default utf-8-sig).
+def _spec_dialects(bundle: SchemaBundle) -> dict[str, SourceDialect]:
+    """Per-source read dialect declared in §9 (default dialect when unstated).
 
-    Mirrors the IR parser's own default (``mapping_ir`` reads
-    ``fields.get("encoding", "utf-8-sig")``), so "the spec says nothing" means
-    "the ingest reads BOM-safely", not "unknown".
+    Parsed with the IR parser's own ``dialects:`` reading, so "the spec says
+    nothing" means "the ingest reads with the default dialect" (utf-8-sig), not
+    "unknown" — and a malformed field falls back the same way the parser does.
+    Lenient on purpose: a spec that does not compile is the compiler's finding
+    (T9 / the mapping-spec issues), not a reason for this check to go blind.
     """
     if bundle.mapping_ir_yaml is None:
         return {}
     import yaml  # lazy
+
+    from asterism_step0.mapping_ir import _parse_dialects
 
     try:
         doc = yaml.safe_load(bundle.mapping_ir_yaml.read_text(encoding="utf-8"))
@@ -527,61 +252,100 @@ def _spec_encodings(bundle: SchemaBundle) -> dict[str, str]:
         return {}
     if not isinstance(doc, Mapping):
         return {}
-    dialects = doc.get("dialects")
-    out: dict[str, str] = {}
-    if isinstance(dialects, Mapping):
-        for source, fields in dialects.items():
-            encoding = fields.get("encoding") if isinstance(fields, Mapping) else None
-            out[str(source)] = str(encoding) if isinstance(encoding, str) else "utf-8-sig"
+    out: dict[str, SourceDialect] = dict(_parse_dialects(doc.get("dialects"), (), []))
     if isinstance(doc.get("maps"), list):
         for m in doc["maps"]:
             if isinstance(m, Mapping) and isinstance(m.get("source"), str):
-                out.setdefault(m["source"], "utf-8-sig")
+                out.setdefault(m["source"], SourceDialect())
     return out
 
 
-def _check_t2_bom(bundle: SchemaBundle) -> TrapResult:
-    """Does a BOM leak into a column name?
+def _utf8_bom_file(path: Path) -> bool:
+    with contextlib.suppress(OSError), path.open("rb") as fh:
+        return fh.read(3) == b"\xef\xbb\xbf"
+    return False
 
-    The ENCODING THAT RUNS is the §9 dialect's, so that is what decides T2. A
-    source pinned to a non-BOM-safe encoding whose file really starts with a BOM
-    is the genuine failure; anything else is evidence for the reader.
+
+def _is_utf8_codec(name: str) -> bool:
+    import codecs
+
+    try:
+        return codecs.lookup(name).name in {"utf-8", "utf-8-sig"}
+    except LookupError:
+        return False
+
+
+def _check_t2_bom(bundle: SchemaBundle) -> TrapResult:
+    """Does a byte-order mark end up inside a column name?
+
+    Answered by READING: each source the §9 spec names is opened through the
+    SAME dialect reader the design and the ingest use, with the dialect §9 pins,
+    and the header row it yields is inspected. The reader itself drops a leading
+    BOM whatever encoding was pinned (``dialect.iter_rows``), so this is the
+    last line of defence behind that — it fails only if a BOM really reaches a
+    column name, by whatever route, and never on a declaration that merely
+    looks risky. The one shape the reader cannot rescue is also caught here: a
+    UTF-8 file with a BOM that §9 reads with a non-UTF-8 codec which happens to
+    decode it (latin-1, gbk — the mark turns into ordinary characters). A codec
+    that cannot decode the mark at all (cp932) is not a leak: the ingest refuses
+    it and re-reads with an encoding that works.
     """
     if not _declarative_mapping(bundle):
-        return TrapResult("T2", "BOM", "skip", "Need the §9 mapping spec to know the encoding.")
+        return TrapResult(
+            "T2", "BOM", "skip", "Need the §9 mapping spec to know how sources are read."
+        )
     if not bundle.source_csvs:
         return TrapResult("T2", "BOM", "skip", "Need source files to check.")
 
     evidence: list[str] = []
-    spec_issues: list[str] = []
-    encodings = _spec_encodings(bundle)
+    leaks: list[str] = []
+    dialects = _spec_dialects(bundle)
     checked = 0
     for csv_path in bundle.source_csvs:
-        encoding = encodings.get(csv_path.name)
-        if encoding is None:
+        dialect = dialects.get(csv_path.name)
+        if dialect is None:
+            continue
+        foreign = _utf8_bom_file(csv_path) and not _is_utf8_codec(dialect.encoding)
+        try:
+            header = next(iter(iter_rows(csv_path, dialect)), [])
+        except (OSError, UnicodeError, csv.Error) as exc:
+            # Unreadable with the pinned dialect is a different defect (wrong
+            # encoding), not a BOM leak: the ingest refuses the pinned codec and
+            # re-reads with one that decodes (``substrate.normalize_dialect_sources``),
+            # so no column name is ever built from this reading.
+            evidence.append(
+                f"{csv_path.name}: not readable as {dialect.encoding} ({exc}) — not checked"
+            )
             continue
         checked += 1
-        has_bom = False
-        with contextlib.suppress(OSError), csv_path.open("rb") as fh:
-            has_bom = fh.read(3) == _BOM_BYTE
-        if encoding.lower().replace("_", "-") in _BOM_SAFE_ENCODINGS:
-            note = " (file has a BOM; the encoding strips it)" if has_bom else ""
-            evidence.append(f"{csv_path.name}: §9 reads it as {encoding} ✓{note}")
-        elif has_bom:
-            spec_issues.append(
-                f"{csv_path.name}: §9 dialect encoding {encoding!r} keeps the "
-                "file's BOM in the first column name"
+        tainted = [c for c in header if _BOM_CHAR in c]
+        if foreign:
+            # The file announces itself as UTF-8, §9 pins another codec, and that
+            # codec DID decode it: the three BOM bytes became ordinary characters
+            # glued onto the first column name. There is no U+FEFF to drop, so
+            # the reader cannot rescue this one.
+            first = repr(header[0]) if header else "(no header)"
+            leaks.append(
+                f"{csv_path.name}: the file starts with a UTF-8 byte-order mark but §9 "
+                f"reads it as {dialect.encoding} — the mark's bytes became part of the "
+                f"first column name {first}"
+            )
+        elif tainted:
+            shown = ", ".join(repr(c) for c in tainted[:3])
+            leaks.append(
+                f"{csv_path.name}: read as {dialect.encoding}, the header carries a "
+                f"byte-order mark inside column name(s) {shown}"
             )
         else:
-            evidence.append(f"{csv_path.name}: §9 reads it as {encoding}; file has no BOM ✓")
+            evidence.append(f"{csv_path.name}: read as {dialect.encoding}; no BOM in the header ✓")
 
-    if spec_issues:
+    if leaks:
         return TrapResult(
             "T2",
-            "BOM (§9 dialect encoding)",
+            "BOM (header as the ingest reads it)",
             "fail",
-            "A source is read with an encoding that leaves its BOM in the column names.",
-            evidence=spec_issues + evidence,
+            "A source's byte-order mark ends up inside a column name.",
+            evidence=leaks + evidence,
             fix=_T2_FIX_DIALECT,
         )
     if not checked:
@@ -589,76 +353,14 @@ def _check_t2_bom(bundle: SchemaBundle) -> TrapResult:
             "T2",
             "BOM",
             "skip",
-            "No source in the bundle is named by the §9 mapping spec.",
+            "No readable source in the bundle is named by the §9 mapping spec.",
+            evidence=evidence,
         )
     return TrapResult(
         "T2",
-        "BOM (§9 dialect encoding)",
+        "BOM (header as the ingest reads it)",
         "pass",
-        "Every source is read with a BOM-safe encoding.",
-        evidence=evidence,
-    )
-
-
-# ----------------------------------------------------------------------------
-# Trap T3: bnode-free
-# ----------------------------------------------------------------------------
-
-
-# Fix recipe (T3): every anonymous node gets a stable IRI template instead.
-_T3_FIX = (
-    "Give every entity a stable IRI instead of a blank node: in §9 (mapping spec) every "
-    "map's `subject` needs a `template:` (or `constant:`); declare the per-class IRI "
-    "template in §2 (IRI scheme); and avoid TBox constructs that create anonymous nodes "
-    "(e.g. owl:Restriction cardinality blocks — state cardinality in §6 model.yaml "
-    "instead). Blank nodes break re-ingest idempotency."
-)
-
-
-def _check_t3_bnode_free(bundle: SchemaBundle) -> TrapResult:
-    """Can this design emit a blank node?
-
-    Only the TBox can: on the declarative path every ABox subject is minted from
-    a §9 ``subject.template`` (or ``constant:``), which is an IRI by
-    construction — there is no code path that could produce an anonymous node.
-    Absent a subject term the compiler rejects the spec outright (T9), so T3
-    checks the one artifact where a bnode is still expressible.
-    """
-    if not bundle.tbox_ttl:
-        return TrapResult("T3", "bnode-free", "skip", "Need TBox TTL to check.")
-
-    issues: list[str] = []
-    evidence: list[str] = []
-
-    if bundle.tbox_ttl:
-        import rdflib  # lazy; optional dep used only by validator
-
-        g = rdflib.Graph()
-        g.parse(str(bundle.tbox_ttl), format="turtle")
-        bnodes = {s for s, _, _ in g.triples((None, None, None)) if isinstance(s, rdflib.BNode)}
-        bnodes |= {o for _, _, o in g.triples((None, None, None)) if isinstance(o, rdflib.BNode)}
-        if bnodes:
-            issues.append(
-                f"{bundle.tbox_ttl.name}: {len(bnodes)} blank node(s) in TBox "
-                "(LinkML-style cardinality restrictions, or hand-written bnodes)"
-            )
-        else:
-            evidence.append(f"{bundle.tbox_ttl.name}: 0 bnodes in TBox ✓")
-
-    if issues:
-        return TrapResult(
-            "T3",
-            "bnode-free",
-            "fail",
-            "Blank nodes break re-ingest idempotency (Phase 1 design-rationale §2).",
-            evidence=issues + evidence,
-            fix=_T3_FIX,
-        )
-    return TrapResult(
-        "T3",
-        "bnode-free",
-        "pass",
-        "No blank nodes in the TBox.",
+        "No source's header carries a byte-order mark.",
         evidence=evidence,
     )
 
@@ -671,7 +373,7 @@ def _check_t3_bnode_free(bundle: SchemaBundle) -> TrapResult:
 _MIN_KEYWORDS = 5
 _MIN_CATEGORIES = 1
 
-# Fix recipe (broken §7 YAML — shared by T4/T6/T7 via _mie_broken).
+# Fix recipe (broken §7 YAML — shared by T4/T7/T10 via _mie_broken).
 _MIE_BROKEN_FIX = (
     "Re-emit the WHOLE §7 (MIE YAML extras) block as valid YAML — the file must parse "
     "before any content check can run. Common causes: an unterminated quoted string, a "
@@ -1234,98 +936,6 @@ def _check_t5_mermaid_escape(bundle: SchemaBundle) -> TrapResult:
 
 
 # ----------------------------------------------------------------------------
-# Trap T6: fake sample_rdf_entries
-# ----------------------------------------------------------------------------
-
-
-# Match e.g. `sdr:paper/6`, `sdr:sample/6-113`, `sdr:curve/6-79-113`.
-_ABOX_IRI = re.compile(r"sdr:([a-zA-Z_]+)/([A-Za-z0-9._/-]+)")
-
-# Fix recipes (T6): examples must be verbatim copies of real source rows.
-_T6_FIX_FAKE = (
-    "In §7 (MIE YAML extras) `sample_rdf_entries`, replace each invented ID listed in "
-    "evidence with a value copied VERBATIM from a real source row (open the source file "
-    "and copy the key column's value character-for-character into the example IRI). "
-    "Never invent example IDs."
-)
-_T6_FIX_MISSING = (
-    "Add 1-3 `sample_rdf_entries` to §7 (MIE YAML extras), each with a `title:` and an "
-    "`rdf:` block showing real triples — build every example IRI from values copied "
-    "verbatim out of a real source row (never invented)."
-)
-
-
-def _check_t6_fake_iri(bundle: SchemaBundle) -> TrapResult:
-    if not bundle.mie_yaml or not bundle.source_csvs:
-        return TrapResult(
-            "T6",
-            "fake sample_rdf_entries",
-            "skip",
-            "Need both mie_yaml and source_csvs.",
-        )
-    data, err = _load_mie_yaml(bundle)
-    if err:
-        return _mie_broken("T6", "fake sample_rdf_entries", bundle, err)
-    entries = (data.get("sample_rdf_entries") if isinstance(data, dict) else None) or []
-    if not entries:
-        return TrapResult(
-            "T6",
-            "fake sample_rdf_entries",
-            "warn",
-            "MIE has no sample_rdf_entries — humans / AI lose grounding examples.",
-            fix=_T6_FIX_MISSING,
-        )
-
-    # Extract every sdr:<entity>/<key> IRI from every entry's `rdf:` block.
-    found_iris: list[tuple[str, str]] = []
-    for e in entries:
-        rdf_text = e.get("rdf") or ""
-        for entity, key in _ABOX_IRI.findall(rdf_text):
-            found_iris.append((entity, key))
-
-    if not found_iris:
-        return TrapResult(
-            "T6",
-            "fake sample_rdf_entries",
-            "warn",
-            "sample_rdf_entries exist but contain no sdr:<entity>/<key> IRIs.",
-            fix=_T6_FIX_MISSING,
-        )
-
-    # For each IRI, extract the first key component (the supposed primary ID)
-    # and check that it appears somewhere in the source CSVs. Cheap and
-    # catches the common "AI invented a SID" bug.
-    csv_values: set[str] = set()
-    for csv_path in bundle.source_csvs:
-        for row in _stream_rows(csv_path):
-            for v in row.values():
-                if v and len(v) <= 64:  # avoid loading huge JSON literals
-                    csv_values.add(v.strip())
-
-    missing: list[str] = []
-    for entity, composite_key in found_iris:
-        head = composite_key.split("-", 1)[0].split("/", 1)[0]
-        if head not in csv_values:
-            missing.append(f"{entity}/{composite_key} → '{head}' not in any source CSV")
-
-    if missing:
-        return TrapResult(
-            "T6",
-            "fake sample_rdf_entries",
-            "fail",
-            f"{len(missing)} IRI(s) reference IDs absent from source CSVs (fake examples).",
-            evidence=missing[:10],
-            fix=_T6_FIX_FAKE,
-        )
-    return TrapResult(
-        "T6",
-        "fake sample_rdf_entries",
-        "pass",
-        f"All {len(found_iris)} sample IRI head(s) trace to real CSV values.",
-    )
-
-
-# ----------------------------------------------------------------------------
 # Trap T7: Why / Alternatives / Trade-offs in architectural_notes
 # ----------------------------------------------------------------------------
 
@@ -1397,38 +1007,6 @@ def _check_t7_rationale(bundle: SchemaBundle) -> TrapResult:
 
 
 # ----------------------------------------------------------------------------
-# Trap T8: hallucination test (opt-in)
-# ----------------------------------------------------------------------------
-
-
-def _check_t8_hallucination(
-    bundle: SchemaBundle,
-    *,
-    llm: Any = None,
-    nl_questions: list[str] | None = None,
-) -> TrapResult:
-    """Skip by default; needs an LLM client + curated NL questions.
-
-    Real impl belongs in a separate module that wires :class:`asterism_step0.propose.LLMClient`
-    to ``find_databases`` / ``run_sparql`` via the MCP transport. Here we
-    just provide the slot so the CLI can opt in once the harness exists.
-    """
-    if llm is None:
-        return TrapResult(
-            "T8",
-            "AI hallucination test",
-            "skip",
-            "Pass --llm to opt in. Requires API key + curated NL questions.",
-        )
-    return TrapResult(
-        "T8",
-        "AI hallucination test",
-        "skip",
-        "Not implemented yet — placeholder for Phase 3 #6 follow-up.",
-    )
-
-
-# ----------------------------------------------------------------------------
 # Trap T9: RML closed-set (declarative substrate) — step0-rml-emission.md §5.2
 # ----------------------------------------------------------------------------
 
@@ -1460,7 +1038,7 @@ def _check_t9_rml_closed_set(
     """The declarative RML must reference only vetted Tier 0 functions (no new code).
 
     Skips when no ``--rml`` is given, or when ``asterism`` (the canonical function
-    registry) is not importable in this environment — like T8, enforcement is
+    registry) is not importable in this environment — enforcement is
     best-effort and never blocks merely because a dependency is absent.
     ``allowed_fn_iris`` may be injected (tests) instead of loading the registry.
     """
@@ -1520,9 +1098,9 @@ def _check_t9_rml_closed_set(
 # ----------------------------------------------------------------------------
 #
 # The 2026-06-01 ZT incident: an MIE example drifted from the data and an agent,
-# imitating the stale example, fabricated an answer. T1/T6 check the MIE against
-# the *source CSVs*; nothing checked the example QUERIES themselves. T10 closes
-# that: every §7 ``sparql_query_examples`` entry must parse with the SAME engine
+# imitating the stale example, fabricated an answer. Nothing checked the example
+# QUERIES themselves. T10 closes that: every §7 ``sparql_query_examples`` entry
+# must parse with the SAME engine
 # the store runs (pyoxigraph — the query_tools lint precedent), and when the
 # materialized draft Turtle is supplied it must return rows against it — the
 # bundle is validated at design time, before anything is published.
@@ -1762,24 +1340,18 @@ def _check_t10_query_examples(bundle: SchemaBundle) -> TrapResult:
 def validate_schema(
     bundle: SchemaBundle,
     *,
-    llm: Any = None,
     allowed_fn_iris: set[str] | None = None,
 ) -> ValidationReport:
-    """Run all 10 trap checks against ``bundle``. Returns a :class:`ValidationReport`."""
+    """Run every live trap check against ``bundle``. Returns a :class:`ValidationReport`."""
     results = [
-        _check_t1_uniqueness(bundle),
         _check_t2_bom(bundle),
-        _check_t3_bnode_free(bundle),
         _check_t4_keywords(bundle),
         _check_t5_mermaid_escape(bundle),
-        _check_t6_fake_iri(bundle),
         _check_t7_rationale(bundle),
-        _check_t8_hallucination(bundle, llm=llm),
         _check_t9_rml_closed_set(bundle, allowed_fn_iris=allowed_fn_iris),
         _check_t10_query_examples(bundle),
     ]
     bundle_paths = {
-        "tbox_ttl": str(bundle.tbox_ttl) if bundle.tbox_ttl else "",
         "diagram_md": str(bundle.diagram_md) if bundle.diagram_md else "",
         "mie_yaml": str(bundle.mie_yaml) if bundle.mie_yaml else "",
         "rml_ttl": str(bundle.rml_ttl) if bundle.rml_ttl else "",
@@ -1846,12 +1418,11 @@ def _build_arg_parser():  # type: ignore[no-untyped-def]
     p = argparse.ArgumentParser(
         prog="asterism-validate",
         description=(
-            "Run the trap validator (T1-T10) on a schema bundle "
-            "(TBox / diagram / MIE / mapping spec / RML / draft TTL / CSVs). "
+            "Run the trap validator on a schema bundle "
+            "(diagram / MIE / mapping spec / RML / draft TTL / source files). "
             "Returns exit 0 if all required traps pass, else 1. Suitable for CI."
         ),
     )
-    p.add_argument("--tbox", type=Path, default=None, help="TBox TTL path")
     p.add_argument("--diagram", type=Path, default=None, help="Mermaid diagram .md path")
     p.add_argument("--mie", type=Path, default=None, help="MIE YAML path")
     p.add_argument(
@@ -1864,7 +1435,7 @@ def _build_arg_parser():  # type: ignore[no-untyped-def]
         "--mapping-ir",
         type=Path,
         default=None,
-        help="§9 mapping spec .yaml path (improves T4's derived fix recipe).",
+        help="§9 mapping spec .yaml path (T2 reads its dialects; improves T4's fix recipe).",
     )
     p.add_argument(
         "--draft-ttl",
@@ -1876,9 +1447,8 @@ def _build_arg_parser():  # type: ignore[no-untyped-def]
         ),
     )
     p.add_argument(
-        "--csv", type=Path, action="append", default=[], help="Source CSV (repeatable)"
+        "--csv", type=Path, action="append", default=[], help="Source file (repeatable)"
     )
-    p.add_argument("--fk", action="append", default=[], help="FK column hint (repeatable)")
     p.add_argument(
         "--output",
         type=Path,
@@ -1891,14 +1461,12 @@ def _build_arg_parser():  # type: ignore[no-untyped-def]
 def _main(argv: list[str] | None = None) -> int:
     args = _build_arg_parser().parse_args(argv)
     bundle = SchemaBundle(
-        tbox_ttl=args.tbox,
         diagram_md=args.diagram,
         mie_yaml=args.mie,
         rml_ttl=args.rml,
         mapping_ir_yaml=args.mapping_ir,
         draft_ttl=args.draft_ttl,
         source_csvs=args.csv,
-        fk_hint_columns=args.fk,
     )
     report = validate_schema(bundle)
     md = render_report(report)

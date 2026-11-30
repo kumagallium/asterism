@@ -132,7 +132,7 @@ from asterism_step0.staged_propose import (
     propose_skeleton,
     remove_stale_column_includes_from_document,
 )
-from asterism_step0.validate import SchemaBundle, validate_schema
+from asterism_step0.validate import SchemaBundle, spec_source_files, validate_schema
 from fastapi import (
     Depends,
     FastAPI,
@@ -3129,7 +3129,7 @@ class Settings:
         # propose). Per-request ``?autocorrect=N`` overrides this default.
         #
         # 5, not 3, since 2026-08-16: the loop now also has to clear the bundle
-        # traps (T1-T10) that used to be left to the human's repeated "AI に直し
+        # traps that used to be left to the human's repeated "AI に直し
         # てもらう" click. The observed live count on a small XRD file was ~5
         # clicks; giving the machine fewer rounds than the human was making
         # would just hand the tail back to the human.
@@ -4190,10 +4190,11 @@ def _read_source_preamble_origins(path: Path, dialect: SourceDialect, *, log_tag
     """
     if dialect.preamble == "drop" or dialect.skip_rows <= 0:
         return []
-    from asterism_step0.dialect import read_preamble_origins
+    from asterism_step0.dialect import _skip_bom, read_preamble_origins
 
     try:
         with path.open(encoding=dialect.encoding, newline="") as fh:
+            _skip_bom(fh)  # 読む段（iter_rows）と同じ: 先頭の BOM は前置きの名前に入れない
             preamble_lines: list[str] = []
             for _ in range(dialect.skip_rows):
                 line = fh.readline()
@@ -8171,10 +8172,11 @@ def build_app(
         """Phase 4 (M1d): split a proposal into the 3 artifacts and validate.
 
         Synchronous (no LLM): extracts diagram / rdf-config model / MIE
-        from the Markdown, then runs the 8-trap validator on the
-        extracted bundle. Source CSVs are not attached here, so CSV-dependent
-        traps (T1 / T6) report ``skip``; the structural traps (T2-T5 / T7)
-        run. Returns the artifact contents (for client-side download) plus the
+        from the Markdown, then runs the trap validator on the extracted
+        bundle. When the dataset's source files are readable (a staging area or
+        an existing dataset), the ones the §9 spec names are passed too, so T2
+        reads each header the way the ingest will; without them T2 reports
+        ``skip``. Returns the artifact contents (for client-side download) plus the
         trap report. The temp dir is removed before returning.
         """
         if not body.proposal_md.strip():
@@ -8278,6 +8280,12 @@ def build_app(
                         # names — present even when the spec failed to compile to
                         # RML (the very case where the one-click AI fix runs).
                         mapping_ir_yaml=paths.get("mapping_ir"),
+                        # 設計が名指しした元データ（あれば）。T2 が、取り込みと同じ読み方で
+                        # 見出しを読んで BOM が列名に残っていないかを確かめる。
+                        source_csvs=spec_source_files(
+                            paths.get("mapping_ir"),
+                            src_dir if src_dir is not None and src_dir.is_dir() else None,
+                        ),
                     )
                 )
                 artifacts = {
