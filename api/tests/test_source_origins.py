@@ -314,11 +314,11 @@ def test_attach_from_source_runs_the_same_walker_and_records_the_home(tmp_path: 
 
 
 def test_attach_from_source_refuses_what_the_browser_path_refuses(tmp_path: Path) -> None:
-    app = _chat_app(tmp_path, _Stub(), {"price.csv": PRICES, "note.txt": b"hi"})
+    app = _chat_app(tmp_path, _Stub(), {"price.csv": PRICES, "note.md": b"hi"})
     with TestClient(app, headers=_AUTH) as client:
         sid = _new(client)
         assert _from_source(client, sid, "g", []).status_code == 422
-        assert _from_source(client, sid, "g", ["note.txt"]).status_code == 422  # 表でない
+        assert _from_source(client, sid, "g", ["note.md"]).status_code == 422  # 表でも論文でもない
         assert _from_source(client, sid, "off", ["price.csv"]).status_code == 409  # 未有効
         assert _from_source(client, sid, "nope", ["price.csv"]).status_code == 404
         assert _from_source(client, sid, "g", ["missing.csv"]).status_code == 502
