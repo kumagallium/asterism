@@ -220,12 +220,13 @@ def test_deleting_a_dataset_leaves_its_upper_line_and_it_is_not_a_human_line(
             (ns + "Sample", SV + "specimen", "equivalentClass"),
         }
         assert line_ids() == both
-        # データセットが在るとき: 当てはめの線は機械が足した物・人が作った線は人が決めた
+        # データセットが在るとき: 当てはめの線は機械が足した物。人が作った線も、データセットの語を
+        # 端点に持つ線は人だと言えない（当てはめの項目が置き換えで消えた線と区別が付かない）
         res = oracle(app, client)
         _clean(res)
         line = res["out"]["summary"]["line"]
-        assert line == {"decided": 1, "machine-added": 1}
-        assert set(res["got"]) == set(res["truth"]) and len(res["got"]) == 2  # 人が作った線と版
+        assert line == {"unknown:dataset-line-no-batch": 1, "machine-added": 1}
+        assert set(res["got"]) <= set(res["truth"]) and len(res["got"]) == 1  # 版だけ
         # 削除の口を実際に叩く。線は残る（ontology のグラフ・registry だけが無くなる）
         r = client.delete(f"/api/datasets/{dsid}?force=true")
         assert r.status_code == 200, r.text

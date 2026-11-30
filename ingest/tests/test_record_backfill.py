@@ -1038,6 +1038,8 @@ async def test_x5_fails_when_broken_on_purpose(client: Any) -> None:
         "count": 0,
         "implemented": True,
         "applies": False,
+        "deep": False,
+        "c_checked": False,
     }
 
 

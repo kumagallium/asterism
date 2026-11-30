@@ -103,7 +103,7 @@ async def test_a_deleted_datasets_upper_line_is_not_a_human_line(client: Any) ->
     )  # 当てはめの時刻と同じ
     f["human_alive"] = await _put_line(
         client, alive + "w2", "equivalentProperty", V + "pr", by="human", at=_t(6)
-    )  # 当てはめの時刻と違う＝人が作った
+    )  # 当てはめの時刻と違う（人が作ったのかも知れないが、そう言える根拠は無い）
     f["both_vocab"] = await _put_line(client, V + "th", "isPartOf", V + "pr", by="human", at=_t(7))
     f["deleted"] = await _put_line(
         client, dead + "w3", "equivalentProperty", V + "pr", by="human", at=_t(5)
@@ -120,10 +120,12 @@ async def test_a_deleted_datasets_upper_line_is_not_a_human_line(client: Any) ->
     await _first_copy(client, w)
     p = await bf.make_plan(client, _reader(w))
     _one_reading(p, f["applied"], rec.ORIGIN_MACHINE_ADDED, "upper-applied:human")
-    _one_add(p, f["human_alive"], entry=rec.ENTRY_MANUAL_LINE)
+    # データセットの語を端点に持つ、まとまりの無い線は、当てはめの控えと合わなくても人にしない
+    # （``PUT .../upper`` の置き換えで項目が消えた当てはめの線と区別が付かない）
+    _one_reading(p, f["human_alive"], rec.ORIGIN_UNKNOWN, "dataset-line-no-batch")
     _one_add(p, f["both_vocab"], entry=rec.ENTRY_MANUAL_LINE)
     _one_reading(p, f["deleted"], rec.ORIGIN_UNKNOWN, "dataset-gone")
-    _one_reading(p, f["no_upper"], rec.ORIGIN_UNKNOWN, "dataset-gone")
+    _one_reading(p, f["no_upper"], rec.ORIGIN_UNKNOWN, "dataset-line-no-batch")
     _one_reading(p, f["deleted_suggest"], rec.ORIGIN_UNKNOWN, "dataset-gone")
     _one_reading(p, f["standard"], rec.ORIGIN_UNKNOWN, "unmapped-row")
 
