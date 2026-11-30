@@ -31,7 +31,21 @@
     "attach": "添える",
     "cancel": "やめる",
     "failed": "取り込み元のファイルを取得できませんでした",
-    "from": "{{server}} から選びます"
+    "from": "{{server}} から選びます",
+    "searchLabel": "ファイル名で探す",
+    "searchPlaceholder": "ファイル名で探す",
+    "kindLabel": "種類で絞る",
+    "kind": {
+      "all": "すべて",
+      "table": "表",
+      "document": "論文"
+    },
+    "selectVisible": "表示中の {{n}} 件をすべて選ぶ",
+    "shiftHint": "Shift を押しながら選ぶと、間もまとめて選べます",
+    "noMatch": "条件に合うファイルがありません",
+    "selected": "{{n}} 件を選択中",
+    "clear": "選択を外す",
+    "truncated": "新しい順に {{n}} 件までを出しています。これより古いファイルは出ていません"
   },
   "reply": {
     "byMachine": "自動（名前の一致）",

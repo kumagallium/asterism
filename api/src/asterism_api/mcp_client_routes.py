@@ -68,6 +68,10 @@ MAX_CALL_BODY_BYTES = 64 * 1024
 #: 口になる（レビュー M3）。
 CALL_ARGS_ALLOWED = {"list": {"exts", "folder", "limit"}, "get": {"id", "inline"}}
 
+#: 取り込み元のファイルの一覧で、相手に頼む件数の上限。渡さないと相手の既定（Graphium は
+#: 新しい順に 100 件）で切れ、古いファイルが一覧に出ない。画面はこの中を名前で探す。
+SOURCE_LIST_LIMIT = 1000
+
 
 def _require_write_auth(cfg: Settings):
     """``cards_routes._require_write_auth`` の verbatim コピー。"""
@@ -161,7 +165,10 @@ class McpServerRegistry:
                 409, "取り込み元の一覧の道具 (sourceProvider.list) が設定されていません"
             )
         result = await _call_or_http_error(
-            self.client, cfg, provider.list, {"exts": [e.lower() for e in exts]}
+            self.client,
+            cfg,
+            provider.list,
+            {"exts": [e.lower() for e in exts], "limit": SOURCE_LIST_LIMIT},
         )
         return [item.public() for item in parse_source_items(result.data)]
 
@@ -363,6 +370,7 @@ def register_mcp_client_routes(
             items = await reg.list_source_items(name, exts_raw)
         except McpToolError as exc:
             raise HTTPException(502, str(exc)) from exc
-        return {"server": name, "items": items}
+        # 上限ちょうど返ってきたら、相手にはまだ続きがあるかもしれない（画面がそう断る）。
+        return {"server": name, "items": items, "truncated": len(items) >= SOURCE_LIST_LIMIT}
 
     return registry
