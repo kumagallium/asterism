@@ -17,8 +17,9 @@
 # data moves); the OUTER store is new (`oxigraph-outer`) and is built from the inner one
 # by api's mirror. Outside readers (togomcp, the standalone MCP, a Crucible-registered MCP)
 # reach the outer facts ONLY through `oxigraph` — a tiny read-only relay that serves /query
-# and forwards it to api's door (/outer/query; the door reads the query, refuses SERVICE and
-# the caller's own FROM, and scopes the read to what is published).
+# and forwards it to api's door (/outer/query; the door reads the query, refuses SERVICE, takes the
+# caller's own top-level FROM / FROM NAMED only as a PRODUCT with its published scope — a name
+# outside it is a 400 — and scopes every read to what is published).
 #
 # Networks keep the stores off the public edge:
 #   web    = caddy <-> api

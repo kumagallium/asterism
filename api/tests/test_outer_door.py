@@ -692,10 +692,10 @@ def test_unreadable_queries_are_never_sent_upstream(text: str) -> None:
 def test_a_scope_that_cannot_be_placed_or_reread_is_refused_not_passed_through(monkeypatch: pytest.MonkeyPatch) -> None:
     app, sent = _counting_door()
     with TestClient(app) as c:
-        # 足す位置を決められない（位置が壊れる）→ 足したあとの読み直しで合わず、断る
+        # 足す位置が壊れる → 足したあとの読み直しで合わない（読めない・範囲が違う）→ 断る
         monkeypatch.setattr(outer_door, "dataset_clause_position", lambda canon, kind: len(canon.tokens))
         r = q(c, "SELECT * WHERE { ?s ?p ?o } LIMIT 1")
-        assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.scope_failed"
+        assert r.status_code == 400 and r.json()["detail"]["code"] in ("outer_door.scope_failed", "outer_door.unreadable_query")
         # 足す位置の処理が例外を出す → 元の問いを流す fallback は無い（500・送らない）
         def boom(canon: object, kind: str) -> int:
             raise RuntimeError("boom")
@@ -703,20 +703,18 @@ def test_a_scope_that_cannot_be_placed_or_reread_is_refused_not_passed_through(m
         monkeypatch.setattr(outer_door, "dataset_clause_position", boom)
         r = q(c, "SELECT * WHERE { ?s ?p ?o }")
         assert r.status_code == 500
-        # 足したあとの文が読み手で読み直せない → 断る
+        # 読み手が最終の文を読めない（例外）→ 断る（読むのは最終の文の 1 回だけ）
         monkeypatch.undo()
-        real_parse = outer_door.parseQuery
         calls = {"n": 0}
 
         def flaky(text: str):  # type: ignore[no-untyped-def]
             calls["n"] += 1
-            if calls["n"] >= 2:  # 1 回目＝入口の検査・2 回目＝足したあとの読み直し
-                raise ValueError("cannot reread")
-            return real_parse(text)
+            raise ValueError("cannot read")
 
         monkeypatch.setattr(outer_door, "parseQuery", flaky)
         r = q(c, "SELECT * WHERE { ?s ?p ?o }")
-        assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.scope_failed"
+        assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.unreadable_query"
+        assert calls["n"] == 1  # rdflib で読むのは最終の文の 1 回だけ
     assert sent == []
 
 

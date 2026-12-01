@@ -87,5 +87,16 @@ def test_speed_one_megabyte() -> None:
     big = "SELECT * WHERE { " + " ".join(f'?s <http://x/p{i}> "val {i} é" . # c\n' for i in range(25000)) + "}"
     assert len(big) > 1_000_000
     t = time.perf_counter()
-    canonicalize(big)
+    canonicalize(big, max_tokens=10**7)  # 既定の字句の上限は戸口が付ける。ここは速さだけを見る
     assert time.perf_counter() - t < 3.0
+
+
+def test_default_limits_refuse_too_many_tokens_and_too_deep() -> None:
+    with pytest.raises(CanonError) as ei:
+        canonicalize("SELECT * WHERE { " + " ".join(f"?s ?p ?o{i} ." for i in range(3000)) + " }")
+    assert ei.value.code == "too_complex"
+    with pytest.raises(CanonError) as ei:
+        canonicalize("SELECT * WHERE " + "{ " * 50 + "?s ?p ?o" + " }" * 50)
+    assert ei.value.code == "too_complex"
+    with pytest.raises(CanonError):  # 孤立サロゲート
+        canonicalize('SELECT * WHERE { ?s ?p "\ud800" }')
