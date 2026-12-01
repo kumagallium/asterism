@@ -1,4 +1,4 @@
-# ruff: noqa: E501, RUF001
+# ruff: noqa: E501
 """壊しても通っていた変異を落とす検査（反証 1 回目の 8）。
 
 どれも、実装を 1 か所だけ壊すと落ちる事を確かめてある（``tests/test_outer_mutations.py`` の各検査の
@@ -15,11 +15,10 @@ from test_confirmed_store import _Client as RelClient
 from test_themes import _Client as ThemeClient
 from test_themes import _heat
 
-from asterism import outer_marks, substrate
+from asterism import outer_marks, substrate, themes
 from asterism import record_ticket as rt
 from asterism import relation_store as rs
 from asterism import source_store as ss
-from asterism import themes
 from asterism.outer_mirror import OuterWithdrawError
 from asterism.records_testing import testing_ticket as _testing_ticket
 
@@ -79,8 +78,9 @@ async def test_catalog_replace_goes_outer_first_and_fails_with_inner_untouched()
 
 async def test_relation_delete_goes_outer_first_and_fails_with_inner_untouched() -> None:
     # 変異: relation_store の削除の outer_first を消す → 外側が落ちていても消える
-    from asterism import relation_catalog as rc
     from test_relation_human import _spec
+
+    from asterism import relation_catalog as rc
 
     rc.set_human((), ())
     try:
@@ -165,7 +165,7 @@ async def test_mark_writing_marks_before_the_write_even_when_the_write_fails(oxi
 
 async def test_a_stale_plan_does_not_copy_a_version_retracted_meanwhile(oxi_pair) -> None:  # type: ignore[no-untyped-def]
     # 変異: _still_wanted を常に真にする → 取り下げた版の本体が外側へ写る
-    st, n = await _world(oxi_pair)
+    st, _ = await _world(oxi_pair)
     try:
         vg = await publish(st.inner_client, "ds-n", 1, triples=f"<{EX}n/1> <{EX}p> {lit('n')} .")
         stale = await st.mirror.plan()  # 公開中の姿

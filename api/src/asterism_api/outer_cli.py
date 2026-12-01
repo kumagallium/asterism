@@ -10,6 +10,9 @@
 内側・外側の URL は ``--inner-url``／``--outer-url``（なければ ``ASTERISM_INNER_STORE_URL``・
 ``CSV2RDF_OXIGRAPH_URL``・``ASTERISM_OUTER_STORE_URL``）。ハブの設定は ``--registry``
 （``CSV2RDF_REGISTRY_ROOT``）から読む。巨大なストアでは、アプリを上げる前にこれで外側を作っておける。
+
+**アプリが動いている間は、この道具でなく ``/api/outer/*`` の口を使う。** 2 つのプロセスが同時に
+全部を作ると、両方が失敗する（走らせ直せば直る）。
 """
 
 from __future__ import annotations
