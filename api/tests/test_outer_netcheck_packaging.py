@@ -1,4 +1,4 @@
-# ruff: noqa: E501
+# ruff: noqa: E501, RUF001
 """外側の Oxigraph を「HTTP クライアントなし」にする配り方の固定（P0 Step 4d・契約 §11.2）。
 
 束ね方（デスクトップ）・Dockerfile（サーバ）・compose・CI・Tauri の殻が、**同じ版・同じ組み方**を
