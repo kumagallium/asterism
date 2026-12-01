@@ -418,3 +418,57 @@ async def test_an_outer_store_without_the_built_mark_is_built_in_the_background_
         assert rep["mismatch"] == 0 and rep["lag"] == 0
     finally:
         await s.aclose()
+
+
+async def test_hub_contribution_returns_when_the_inner_step_of_a_withdraw_failed(
+    st: Stores,
+) -> None:
+    """取り下げは外側で成功・内側が失敗 → 次の合わせで外側のハブの寄与が戻る（f3）。"""
+    hub = substrate.CANONICAL_GRAPH_BASE + "crosswalk"
+    await put(st.inner_client, hub, f"<{EX}hub/x> <{EX}fromGraph> <{EX}x> .")
+    async with _machine(st) as t:
+        await substrate.mark_graph_promoted(st.inner_client, hub, ticket=t)
+    await publish(st.inner_client, "ds-h1", 1, triples=f"<{EX}h/1> <{EX}p/name> {lit('a')} .")
+    await publish(st.inner_client, "ds-h2", 1, triples=f"<{EX}h/2> <{EX}p/name> {lit('b')} .")
+    await st.mirror.sync()
+    await st.mirror.drain()
+    assert await triples_of(st.outer, hub) == 2
+    await st.mirror.withdraw_dataset("ds-h2")  # 外側は成功。内側は（失敗した形で）公開のまま
+    assert await triples_of(st.outer, hub) == 1
+    await st.mirror.sync()
+    await st.mirror.drain()
+    assert await triples_of(st.outer, hub) == 2  # 寄与が戻った
+    await _clean(st)
+
+
+async def test_a_hub_rebuild_that_died_midway_is_a_lag_and_the_next_sync_fixes_it(
+    st: Stores,
+) -> None:
+    """ハブの作り直しの途中で落ちる（旗は在るがハブが空）→ 合わせで遅れ 0（f2c）。"""
+    hub = substrate.CANONICAL_GRAPH_BASE + "crosswalk"
+    await put(st.inner_client, hub, f"<{EX}hub/x> <{EX}fromGraph> <{EX}x> .")
+    async with _machine(st) as t:
+        await substrate.mark_graph_promoted(st.inner_client, hub, ticket=t)
+    await publish(st.inner_client, "ds-h1", 1, triples=f"<{EX}h/1> <{EX}p/name> {lit('a')} .")
+    await st.mirror.sync()
+    await st.mirror.drain()
+    good = st.mirror.hub_builder
+
+    async def dying(io, pid, ticket):  # type: ignore[no-untyped-def]
+        await substrate.drop_graph(io, hub)
+        raise ConnectionError("died after dropping the hub")
+
+    st.mirror.hub_builder = dying
+    with pytest.raises(ConnectionError):
+        await st.mirror._rebuild_hubs(
+            await st.mirror.plan(),
+            __import__("asterism.outer_mirror", fromlist=["x"]).SyncResult(),
+            only=None,
+        )
+    st.mirror.hub_builder = good
+    assert await triples_of(st.outer, hub) == 0
+    assert (await st.mirror.check(deep=False))["lag"] >= 1
+    await st.mirror.sync()
+    await st.mirror.drain()
+    assert await triples_of(st.outer, hub) == 1
+    await _clean(st)

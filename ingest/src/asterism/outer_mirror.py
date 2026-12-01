@@ -659,17 +659,17 @@ class OuterMirror:
             "ok" if want_c == have_c else "lag",
             present=substrate.CONTROL_GRAPH_IRI in names,
         )
-        # ハブ
+        # ハブ: 署名の控えが無い・旗に無い・外側に無い／空（内側は中身が在る）・署名が違う、の
+        # どれでも遅れ（ハブは「遅れてよい物」。合わせで作り直す）
+        sig_now = await self._hub_signature(plan, synced)
+        sig_rec = synced.get(HUB_SIGNATURE_KEY, {}).get(SYNCED_PRINT)
         for hk in sorted(plan.hubs):
-            if hk in hub_keys and hk in names:
-                st = "ok"
-                if (
-                    synced.get(HUB_SIGNATURE_KEY, {}).get(SYNCED_PRINT)
-                ) != await self._hub_signature(plan, synced):
-                    st = "lag"
-                add(hk, "hub", st, present=True)
-            else:
-                add(hk, "hub", "lag", present=hk in names)
+            st = "ok"
+            if hk not in hub_keys or hk not in names or sig_rec is None or sig_rec != sig_now:
+                st = "lag"
+            elif await _has_triples(self.inner, hk) and not await _has_triples(self.outer, hk):
+                st = "lag"
+            add(hk, "hub", st, present=hk in names)
         # 在るべきでない物
         expected = plan.expected_graphs()
         leaks = sorted(n for n in names if n not in expected)
@@ -734,6 +734,10 @@ class OuterMirror:
         """ハブの元（外側の版と線と語彙）が変わったかを見る署名。"""
         synced = synced if synced is not None else await self._synced()
         parts: list[str] = []
+        # 外側の旗（公開中の鍵と指す版）: 外側の旗が変われば、ハブの元が変わった
+        for k, lg in sorted((await self._outer_control()).items()):
+            if not substrate.is_hub_graph(k):
+                parts.append(f"flag:{k}|{lg or ''}")
         for g in sorted(plan.versions):
             r = synced.get(g, {})
             parts.append(f"{g}|{r.get(SYNCED_MARK, '')}|{r.get(SYNCED_COUNT, '')}")
@@ -948,6 +952,10 @@ class OuterMirror:
         else:
             out_ctl = await self._outer_control()
             missing = [h for h in plan.hubs if h not in out_ctl]
+            for h in plan.hubs:  # 旗は在るが、外側のハブが空（作り直しの途中で落ちた）
+                if h not in missing and await _has_triples(self.inner, h):
+                    if not await _has_triples(self.outer, h):
+                        missing.append(h)
             if missing and not defer_hub:
                 await self._rebuild_hubs(plan, res, only=missing)
         # 6. 在るべきでない物を消す（旗を切り替えたあと・消すのは最後）
@@ -1215,7 +1223,11 @@ class OuterMirror:
         try:
             async with self._lock:
                 plan = await self.plan(exclude={dataset_id})
-                stmts = [f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{key}> ?p ?o }} }}"]
+                stmts = [
+                    f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{key}> ?p ?o }} }}",
+                    # ハブの署名の控えも消す（内側が失敗したとき、次の合わせでハブの寄与が戻る）
+                    f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{HUB_SIGNATURE_KEY}> ?p ?o }} }}",
+                ]
                 for g in names:
                     stmts.append(f"DROP SILENT GRAPH <{g}>")
                     stmts.append(f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{g}> ?p ?o }} }}")
