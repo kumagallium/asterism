@@ -466,11 +466,50 @@ async def test_a_hub_rebuild_that_died_midway_is_a_lag_and_the_next_sync_fixes_i
             only=None,
         )
     st.mirror.hub_builder = good
-    assert await triples_of(st.outer, hub) == 0
-    assert (await st.mirror.check(deep=False))["lag"] >= 1
+    # 作り直しは仮のグラフへ作ってから 1 回で差し替える: 途中で落ちても、読み手の見るハブは前の姿のまま
+    # （空にならない）・仮のグラフは残らない
+    assert await triples_of(st.outer, hub) == 1
+    assert not [g for g in await graph_names(st.outer) if "/outer-tmp/" in g]
     await st.mirror.sync()
     await st.mirror.drain()
     assert await triples_of(st.outer, hub) == 1
+    await _clean(st)
+
+
+async def test_a_hub_rebuild_never_shows_an_empty_hub_to_readers(st: Stores) -> None:
+    """作っている間、外側のハブは前の姿のまま読める（空・半端を見せない）。作り終えたら 1 回で替わる。"""
+    import asyncio
+
+    hub = substrate.CANONICAL_GRAPH_BASE + "crosswalk"
+    await put(st.inner_client, hub, f"<{EX}hub/x> <{EX}fromGraph> <{EX}x> .")
+    async with _machine(st) as t:
+        await substrate.mark_graph_promoted(st.inner_client, hub, ticket=t)
+    await publish(st.inner_client, "ds-h2", 1, triples=f"<{EX}h/1> <{EX}p/name> {lit('a')} .")
+    await st.mirror.sync()
+    await st.mirror.drain()
+    before = await triples_of(st.outer, hub)
+    assert before >= 1
+    gate, started = asyncio.Event(), asyncio.Event()
+    seen: list[int] = []
+
+    async def slow(io, pid, ticket):  # type: ignore[no-untyped-def]
+        await substrate.drop_graph(io, hub)
+        await io.post_turtle_bytes(f"<{EX}hub/new> <{EX}fromGraph> <{EX}n> .".encode(), graph_iri=hub)
+        started.set()
+        await gate.wait()
+        await substrate.mark_graph_promoted(io, hub, ticket=ticket)
+
+    st.mirror.hub_builder = slow
+    from asterism.outer_mirror import SyncResult
+
+    task = asyncio.create_task(st.mirror._rebuild_hubs(await st.mirror.plan(), SyncResult(), only=None))
+    await started.wait()
+    seen.append(await triples_of(st.outer, hub))  # 作っている間
+    gate.set()
+    await task
+    after = await triples_of(st.outer, hub)
+    assert seen == [before] and after == 1
+    assert not [g for g in await graph_names(st.outer) if "/outer-tmp/" in g]
     await _clean(st)
 
 

@@ -215,11 +215,11 @@ async def collect(work: Path, inner: str, outer: str | None, ids: dict[str, str]
 
     # MCP の読む道具（同じ読み手＝前は内側のクライアント・後は外側の戸口と同じ読み手）
     import fastmcp
-    from asterism_mcp.server import Settings as McpSettings
-    from asterism_mcp.server import build_server
 
     # 知識の問い（kq_a）を持つテーマ。実際に知識の問いを走らせる（空の答えでも found の形で比べる）
     from asterism import shared_vocab as sv
+    from asterism_mcp.server import Settings as McpSettings
+    from asterism_mcp.server import build_server
 
     themes = sv._dir(work / "registry") / "themes.json"
     themes.parent.mkdir(parents=True, exist_ok=True)

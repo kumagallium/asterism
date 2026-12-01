@@ -1,4 +1,4 @@
-# ruff: noqa: E501, RUF001
+# ruff: noqa: E501
 """正準形の文を、自前の字句分けと本物の Oxigraph が同じに読む（実行の確認）。
 
 * コードの所の語（``SERVICE`` など）は実行される・文字列の中・コメントの中の物は実行されない
@@ -6,8 +6,6 @@
 """
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import httpx
 import pytest

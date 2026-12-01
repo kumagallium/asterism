@@ -1,4 +1,4 @@
-# ruff: noqa: E501, RUF001
+# ruff: noqa: E501
 """アプリ内 ``/mcp``（実際の ``attach_mcp`` の配線）が、外側の戸口と同じ読み手だけを読む。
 
 テストが自分で store を組むのでなく、``build_local_app`` が配線した ``/mcp`` を JSON-RPC で呼ぶ。

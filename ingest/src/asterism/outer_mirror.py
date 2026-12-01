@@ -352,6 +352,31 @@ def alignment_where(published_ontologies: list[str]) -> str:
     )
 
 
+class _HubStage:
+    """外側のハブを作る間だけの IO。ハブのグラフへの書き込み（消す・入れる）を、仮のグラフへ向ける。
+    作り終えたら、写す役が 1 回の ``MOVE`` で差し替える（読み手に、空のハブ・半端なハブを見せない）。
+    旗（control）などハブ以外への書き込み・読みは、そのまま外側へ通す。"""
+
+    is_outer = True
+
+    def __init__(self, io: OuterIO, hub_graph: str, tmp_graph: str) -> None:
+        self._io = io
+        self._hub = hub_graph
+        self._tmp = tmp_graph
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._io, name)
+
+    async def sparql_update(self, update: str) -> None:
+        if update.strip() == f"DROP SILENT GRAPH <{self._hub}>":
+            update = f"DROP SILENT GRAPH <{self._tmp}>"
+        await self._io.sparql_update(update)
+
+    async def post_turtle_bytes(self, payload: bytes, graph_iri: str | None = None) -> int:
+        target = self._tmp if graph_iri == self._hub else graph_iri
+        return await self._io.post_turtle_bytes(payload, target)
+
+
 # ---------------------------------------------------------------------------
 # 写す役
 
@@ -1228,7 +1253,19 @@ class OuterMirror:
             self.hub_skipped.clear()
         for hk in targets:
             t = _rt.RecordTicket(kind=_rt.TICKET_MACHINE, entry=_rt.ENTRY_HUB_REBUILD)
-            made = await self.hub_builder(self.outer, self._perspective_of(hk), t)
+            tmp = f"{OUTER_TMP_BASE}hub-{_sha([hk])[:16]}"
+            stage = _HubStage(self.outer, hk, tmp)
+            await self.outer.sparql_update(f"DROP SILENT GRAPH <{tmp}>")
+            try:
+                made = await self.hub_builder(stage, self._perspective_of(hk), t)  # type: ignore[arg-type]
+                if made is not False:
+                    # 作り終えた物を 1 回の更新で差し替える（空なら、ハブを空にする）
+                    if await _has_triples(self.outer, tmp):
+                        await self.outer.sparql_update(f"MOVE SILENT <{tmp}> TO <{hk}>")
+                    else:
+                        await self.outer.sparql_update(f"DROP SILENT GRAPH <{hk}>")
+            finally:
+                await self.outer.sparql_update(f"DROP SILENT GRAPH <{tmp}>")
             if made is False:
                 self.hub_skipped[hk] = "ハブの設定が無い（作る物が無い）"
                 continue

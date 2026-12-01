@@ -21,7 +21,7 @@ import pytest
 from asterism.store_outer import OuterReadError, OuterStore
 from fastapi import FastAPI
 
-from asterism_api.outer_door import DoorSettings, DoorTransport, OuterDoor, register_outer_door
+from asterism_api.outer_door import DoorTransport, OuterDoor
 from asterism_api.outer_routes import register_outer_routes
 from tests.outer_door_queries import Q
 from tests.outer_door_world import *  # noqa: F403
@@ -154,7 +154,7 @@ def test_an_empty_scope_reads_nothing_but_the_void_name(tmp_path: Path) -> None:
         ups = [_ins(g, d) for g, d in OUT.items()]  # noqa: F405
         ups.append(f"INSERT DATA {{ {OUT_DEFAULT} }}")  # noqa: F405
         ups.append(_ins(STORE_ROLE_GRAPH, f'<{STORE_SUBJECT}> <{STORE_ROLE_PREDICATE}> "outer"'))  # noqa: F405
-        ups.append(_ins(BUILT, f'<{BUILT_SUBJECT}> <{outer_door._BUILT_AT}> "2026-12-01T00:00:00Z"'))  # noqa: F405,SLF001
+        ups.append(_ins(BUILT, f'<{BUILT_SUBJECT}> <{outer_door._BUILT_AT}> "2026-12-01T00:00:00Z"'))  # noqa: F405
         for u in ups:
             x.update(u)
         load_y(y, [], [])  # noqa: F405
