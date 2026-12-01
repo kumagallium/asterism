@@ -235,11 +235,20 @@ _TEXT: dict[str, dict[str, str]] = {
 }
 
 
+#: 言語は、この表の**定数**だけを使う（要求の値をそのまま HTML・URL・辞書の鍵に入れない）
+_LANG_CANON: dict[str, str] = {"ja": "ja", "en": "en"}
+
+
+def canon_lang(lang: str | None) -> str:
+    """知らない言語（要求の値）は ``ja``。返すのは定数だけ（``<html lang>`` や href に入る値）。"""
+    return _LANG_CANON.get((lang or "").lower(), "ja")
+
+
 def pick_language(explicit: str | None, accept_language: str | None) -> str:
     """``?lang=`` wins, then ``Accept-Language``, then Japanese (§1 of the UI
     guidelines: Japanese-first)."""
-    if explicit and explicit.lower() in LANGUAGES:
-        return explicit.lower()
+    if explicit and explicit.lower() in _LANG_CANON:
+        return _LANG_CANON[explicit.lower()]
     for part in (accept_language or "").split(","):
         tag = part.split(";", 1)[0].strip().lower()
         if tag.startswith("en"):
@@ -250,7 +259,7 @@ def pick_language(explicit: str | None, accept_language: str | None) -> str:
 
 
 def _t(lang: str) -> dict[str, str]:
-    return _TEXT.get(lang, _TEXT["ja"])
+    return _TEXT[canon_lang(lang)]
 
 
 def shared_terms_label(lang: str) -> str:
@@ -258,10 +267,19 @@ def shared_terms_label(lang: str) -> str:
     return _t(lang)["shared_terms"]
 
 
+#: Turtle・SPARQL の ``<…>`` の中に使えない文字（``IRIREF`` の決まり）と制御文字・空白
+_IRI_FORBIDDEN = re.compile(r'[\x00-\x20<>"{}|^`\\\x7f]')
+
+
+def turtle_iri_ok(iri: str) -> bool:
+    """``<iri>`` として Turtle・SPARQL に書いても、``<…>`` を抜けない IRI か。"""
+    return _IRI_FORBIDDEN.search(iri) is None
+
+
 def valid_iri(iri: str) -> bool:
     """Only absolute http(s) IRIs are dereferenceable here (matches what the
     pipeline mints; also keeps injection surface at zero — see ``_ref``)."""
-    return bool(_ABSOLUTE_IRI.match(iri)) and "<" not in iri and ">" not in iri
+    return bool(_ABSOLUTE_IRI.match(iri)) and turtle_iri_ok(iri)
 
 
 def _ref(iri: str) -> str:
@@ -502,12 +520,11 @@ def _iri_cell(iri: str, ctx: _Ctx, *, force_link: bool = False) -> str:
     """One IRI cell: its human name, linked only when this install can answer."""
     inner = _term_name(iri, ctx)
     title = html.escape(iri, quote=True)
-    if force_link or _is_local(iri, ctx.bases):
+    # リンクにするのは http／https の IRI だけ（``javascript:`` などは、リンクにせず文字として出す）
+    if (force_link or _is_local(iri, ctx.bases)) and _ABSOLUTE_IRI.match(iri):
         href = html.escape(_urlquote(iri), quote=True)
-        return (
-            f'<a href="/describe?iri={href}&amp;lang={ctx.lang}" '
-            f'title="{title}">{inner}</a>'
-        )
+        lang_q = html.escape(canon_lang(ctx.lang), quote=True)
+        return f'<a href="/describe?iri={href}&amp;lang={lang_q}" title="{title}">{inner}</a>'
     return f'<span title="{title}">{inner}</span>'
 
 
@@ -632,8 +649,9 @@ _PAGE_STYLE = """
 
 def _shell(*, lang: str, title: str, body: str, script: str = "") -> str:
     tail = f"<script>{script}</script>" if script else ""
+    lang_attr = html.escape(canon_lang(lang), quote=True)
     return f"""<!DOCTYPE html>
-<html lang="{lang}">
+<html lang="{lang_attr}">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -932,8 +950,13 @@ def moved_turtle(iri: str, targets: list[str]) -> str:
     of a v1→v2→v3 chain are not echoed: they name graphs that no longer exist, so
     forwarding a client to them would just move the dead end.
     """
+    if not turtle_iri_ok(iri):
+        raise ValueError("iri cannot be written as a Turtle IRI")
+    # ``<…>`` を抜ける文字を含む IRI は書かない（Turtle の決まり）
     return "".join(
-        f"<{iri}> <{ID_MOVED_PREDICATE}> <{target}> .\n" for target in targets
+        f"<{iri}> <{ID_MOVED_PREDICATE}> <{target}> .\n"
+        for target in targets
+        if turtle_iri_ok(target)
     )
 
 
@@ -964,8 +987,8 @@ def render_moved(
         )
     heading = t["moved_heading_one"] if len(targets) == 1 else t["moved_heading_many"]
     items = "".join(
-        f'<li><a href="/describe?iri={html.escape(target, quote=True)}'
-        f'&amp;lang={html.escape(lang, quote=True)}">'
+        f'<li><a href="/describe?iri={html.escape(_urlquote(target), quote=True)}'
+        f'&amp;lang={html.escape(canon_lang(lang), quote=True)}">'
         f"<code>{html.escape(target)}</code></a></li>"
         for target in targets
     )

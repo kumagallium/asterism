@@ -2212,7 +2212,10 @@ async def canonical_merge_query(client: SupportsSparql, query: str) -> str:
         if outside:
             raise ValueError(
                 "FROM/FROM NAMED may only reference promoted canonical, ontology or "
-                f"shared-vocab graphs; rejected: {', '.join(outside)}"
+                f"shared-vocab graphs; rejected: {', '.join(outside)}. "
+                # 取り下げ・未公開・無い名前のどれでも同じ文（在った事を漏らさず、次の一手を言う）
+                "指定した範囲は、いま読める範囲にありません。"
+                "データセットの一覧を取り直してください"
             )
         return query
     clause = canonical_from_clauses(await canonical_graphs(client), named=True)

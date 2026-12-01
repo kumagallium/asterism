@@ -111,7 +111,13 @@ DEFAULT_UPSTREAM_TIMEOUT_S: Final[float] = 60.0
 
 #: 戸口の返事には必ず付ける印。単体の MCP が、つないだ先が戸口か（生の Oxigraph でないか）を確かめる
 DOOR_HEADER: Final[str] = "X-Asterism-Door"
-DOOR_HEADERS: Final[dict[str, str]] = {DOOR_HEADER: "1"}
+DOOR_HEADERS: Final[dict[str, str]] = {DOOR_HEADER: "1", "X-Content-Type-Options": "nosniff"}
+
+
+#: 範囲の外の名前を ``FROM``／``FROM NAMED`` に書いたときの文。名前の種類（取り下げた・未公開・無い）で変えない
+OUTSIDE_SCOPE_MESSAGE: Final[str] = (
+    "指定した範囲は、いま読める範囲にありません。データセットの一覧を取り直してください"
+)
 
 
 class DoorError(Exception):
@@ -813,7 +819,8 @@ class OuterDoor:
                 if any(g not in allowed for g in asked):
                     raise _bad(
                         "outside_scope",
-                        "FROM／FROM NAMED に、読める範囲の外の名前が含まれています",
+                        # 取り下げた・未公開・下書き・もともと無い名前のどれでも同じ文（在った事を漏らさない）
+                        OUTSIDE_SCOPE_MESSAGE,
                     )
                 default = list(dict.fromkeys(shape.user_default or ()))
                 named = list(dict.fromkeys(shape.user_named or ()))
@@ -966,6 +973,10 @@ async def _read_request(request: Request) -> DoorRequest:
 
 
 def to_response(shape: QueryShape, body: str, ctype: str) -> Response:
+    """戸口の返事の出口。種類（と文字コード）を宣言し、``nosniff`` と戸口の印を付ける。"""
+    base = ctype.split(";", 1)[0].strip().lower()
+    if base in ("text/turtle", "application/n-triples"):
+        ctype = f"{base}; charset=utf-8"
     return Response(body, media_type=ctype, headers=DOOR_HEADERS)
 
 

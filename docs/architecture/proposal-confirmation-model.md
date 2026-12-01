@@ -769,6 +769,9 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
   - 専用のスレッドはスタックを 256 MB（仮想）で起こし、1 つの `{}` に文が数百本在る正当な問いが通る。**`sys.setrecursionlimit` はプロセス全体の値で、戸口が最初に読むとき、20,000 より低ければ 1 度だけ 20,000 に上げる**（呼び出しの深いコードを別の所で書くときの前提になる）。
 - 残す穴（直さない）: 範囲が空のとき・`FROM` だけ書いたとき `GRAPH ?g {}` に捨て値の名前が 1 件出る（データは出ない）／`<` の直後に文字列が来る式（`?v<'x>'`）は、仕様の IRI の字句に当たるので断る（書き直し方は `<` の後ろに空白を入れる）／IRI の中の `\u` は断る／非 BMP の変数名は Oxigraph が断る／守りは **rdflib 7.2.1 と Oxigraph 0.5.9 の組**で確かめた物で、どちらかの版を上げるときは突き合わせの検査（`test_outer_door_checker.py`・`test_outer_door_canon_oxigraph.py`）を通す／**鍵なしの外の呼び手は、外向きの枠（同時 2・待ち 8）を重い問いで埋められる**（外の読み手どうしの取り合い。回数の制限は入れていない。中の呼び手は別の枠なので待たされない）／外側の URL が内側を指すと、起動が失敗する（503 ではなく止まる）／受け口（`/api/inbox/rows`）の鍵なしの判定は、TCP の相手が loopback かだけ。
 
+- **範囲の外の名前は種類によらず同じ返事**: `FROM`／`FROM NAMED` に、取り下げた版・取り下げたデータセットの ontology・置き換えられた版・未公開の meta・下書き・記録・控え・出来た印・仮のグラフ・旗・もともと無い名前を書くと、どれも**状態コード・本文・ヘッダが完全に同じ** 400 `outside_scope`（文は固定で、在った事・取り下げた事を言わない。「指定した範囲は、いま読める範囲にありません。データセットの一覧を取り直してください」）。断るのは上流へ問う前なので、時間にも差が出ない。`GRAPH <名前>` で名指した場合は、どれも同じ空の答え。取り下げの直後に古い一覧を持つ MCP の呼び手（`sparql_query`・型つきの道具）には、同じ文（次の一手＝一覧の取り直し）が誤り（`isError`、`sparql_query` は前の形の `{error, …}`）で届く。
+- **中継（nginx）の「準備中」**: api が落ちている・起きていない間に中継が自分で作る 502／503／504 は、nginx の HTML でなく、戸口の準備中と同じ形の **503 の JSON**（`{"detail":{"code":"outer_store.not_ready","message":…}}`・`application/json`・`Retry-After: 5`・`nosniff`）で返す（`error_page 502 503 504 = @not_ready;`）。戸口が返した 503／504 の JSON はそのまま通す。開発・本番の compose の中継は同じテンプレートを使う。**設定の本文は検査で固定したが、nginx を動かしては確かめていない（設計側の Docker の下見で確かめる）**。
+
 ### 14.2 型
 
 `OuterStore` は 2 つの作り方を持つ。**戸口越し**（`via_door`／`over`・外の部品とアプリ内の口）と**直に**（`wrap`／`open`／`raw`・写す役と束の手元のストア）。`mcp` の `build_server` は `store`／`get_store`（`OuterStore`）だけを受ける（`OxigraphClient` を作らない）。答える処理の本体は `asterism.answer_tools`（`ingest`）に置き、`asterism_mcp`（外側）と `demo-agent`（プロセスごと内側・`asterism_mcp` を import しない）の薄い結び目から呼ぶ。`substrate.canonical_graphs` は、戸口越しの読み手なら戸口が見せる範囲から公開中の版を返す（旗は読めない）。取り込みの検査 3 つは `api/tests/test_outer_parts_isolation.py`。
@@ -827,6 +830,11 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | 26 | 符号化できない文字（孤立サロゲート）を含む `/api/sparql` | 500／502 | 400 | 番号なし |
 | 27 | 単体の MCP が戸口でない先につながっている | （前は直につなぐ） | 道具は区分（`outer_door.not_a_door`）と直し方（戸口の URL を渡す）の誤りを返す（URL は出さない） | C22 |
 | 28 | MCP の「準備中」の確認 | 道具 1 回ごとに問う | 出来ていると分かった結果を 2 秒覚える | 番号なし |
+| 29 | `/describe`・`/api/sparql`・`/api/auth/check`・`/outer/query` の返事のヘッダ | `Content-Type` のみ（Turtle は `text/turtle`） | 全部の返事（成功・誤り・503）に `X-Content-Type-Options: nosniff`。Turtle は `text/turtle; charset=utf-8`・HTML は `text/html; charset=utf-8`（CodeQL py/reflective-xss への対応。値の逃がしはテンプレートの関数で必ず通す） | 番号なし |
+| 30 | `/describe` の IRI の決まり | `<`・`>`・空白以外は通った | `"`・`{`・`}`・`|`・`^`・`` ` ``・バックスラッシュ・制御文字を含む IRI は 400（Turtle の `<…>` を抜けるため）。移った ID の HTML のリンクは `?iri=` を URL エンコードする（同じ先へ着く）。知らない言語は `ja` | 番号なし |
+| 31 | MCP `sparql_query` の「数を文字として並べ替える」警告の拾い方 | 正規表現（長い入力で 2 乗に遅い） | 字句分け（コメント・文字列・IRI を分ける）。警告は同じ（代表の問い 37 本で前の実装と同じ警告を固定）。読めない形は警告なし | 番号なし |
+| 32 | 範囲の外の名前を `FROM` に書いた問いの返事 | 名前が取り下げた物かで文が違いうる（前の `/api/sparql` は英語の文に名前を足す） | 種類によらず同じ 400 `outside_scope`・同じ固定の文（次の一手つき）。MCP の道具は同じ文の誤りを返す | 番号なし |
+| 33 | api が落ちている間の中継の返事 | nginx の 502 の HTML | 準備中と同じ形の 503 の JSON（`Retry-After: 5`） | 番号なし（C19 の形） |
 
 ## 15. 読み口に鍵を付ける（Step 4c）
 
