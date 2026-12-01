@@ -975,14 +975,14 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 ## 16. 外側のストアを、外へつなげない形にする（Step 4d）
 
-契約 §11（H30 への答え）。読むだけの戸口（§14）が破られたとき、外側の Oxigraph が SPARQL の `SERVICE`／`LOAD` で内側へ届くと、内側が読めてしまう。Oxigraph 0.5.9 に、起動の引数でこれを止める設定は無い。そこで**外側の Oxigraph そのものを、他のサーバへ届かない物にする**。
+契約 §11（H30 への答え）。読むだけの戸口（§14）が破られたとき、外側の Oxigraph が SPARQL の `SERVICE`／`LOAD` で内側へ届くと、内側が読めてしまう。Oxigraph（0.5.9・0.5.13 とも）に、起動の引数でこれを止める設定は無い。そこで**外側の Oxigraph そのものを、他のサーバへ届かない物にする**。
 
 ### 16.1 守り（3 枚になった）
 
 | 枚 | 何 | どこ |
 |---|---|---|
 | 1 | 読むだけの戸口（呼び手の文字列を送らず、正準形に書き直す） | §14.1・`outer_door.py` |
-| 2 | **外側の Oxigraph を HTTP クライアントの機能なしで組む**（`cargo install oxigraph-cli --version 0.5.9 --locked --no-default-features --features geosparql,rdf-12`）。`SERVICE` は not supported・`LOAD <http…>` は 500。通常の問い・更新・Graph Store・起動の引数（`serve --location --bind --timeout-s`）は公式の物と同じ | デスクトップ＝`desktop/scripts/build-outer-oxigraph.sh`・サーバ＝`infra/oxigraph-outer/Dockerfile` |
+| 2 | **外側の Oxigraph を HTTP クライアントの機能なしで組む**（`cargo install oxigraph-cli --version 0.5.13 --locked --no-default-features --features geosparql,rdf-12`）。`SERVICE` は not supported・`LOAD <http…>` は 500。通常の問い・更新・Graph Store・起動の引数（`serve --location --bind --timeout-s`）は公式の物と同じ | デスクトップ＝`desktop/scripts/build-outer-oxigraph.sh`・サーバ＝`infra/oxigraph-outer/Dockerfile` |
 | 3 | **起動のたびの確かめ**（束ねたファイルの名前・版では信じず、いま動いている物の返事で決める） | `ingest/src/asterism/outer_netcheck.py`（写す役の側。戸口は答えの語だけを受ける） |
 
 ### 16.2 確かめ
@@ -993,7 +993,7 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
   - **外側の URL が loopback（デスクトップ・手元）**: 確かめの間、**api 自身が loopback の空きポートに受け口を開いて握る**（先取りされない）。受け口は、つながれた回数を数え、何も返さずに閉じる（`LOAD` が何かを書く事も無い）。**受け口に 1 回でもつながれたら `open`**（返事の文言に依らない）。`sealed` は「受け口に 1 回もつながれず、返事が決まった形」のときだけ。旧い作り（閉じたポートを取って宛先にする）は、そのポートを先取りした偽の受け口が 500 で決まった文を返すと公式の物が `sealed` と判定され、200 で Turtle を返すと `LOAD` が外側に 1 文書いた（検査役の再現）ため、これに替えた。
   - **外側の URL が loopback でない（compose）**: いま閉じているポート（`127.0.0.1:<閉じたポート>`）。**前提: 宛先の loopback は外側のコンテナの中で、そこには Oxigraph しか居ない（先取りする物が居ない）**。`127.0.0.1:1` は使わない（公式の物が「ポート 1 は HTTP に使えない」という別の文で断る＝見分けが濁るため）。
 - `LOAD <…>`（`INTO` なし・`SILENT` なし）と `ASK { SERVICE <…> { ?s ?p ?o } }`（`SILENT` なし）。`SILENT` を付けると 204／空で、失敗の文が見えない。確かめは外側に何も書かない（公式の物でも、閉じたポートで終わる。グラフ・文が増えない事を検査で固定）。
-- **本物の返事（Oxigraph 0.5.9・2026-12-01・宛先は閉じた loopback のポート）**:
+- **本物の返事（Oxigraph 0.5.9 と 0.5.13 で同じ言い回し・2026-12-01・宛先は閉じた loopback のポート）**:
 
 | 物 | `LOAD` | `SERVICE`（`ASK`） | 結果 |
 |---|---|---|---|
@@ -1022,7 +1022,7 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 ### 16.4 配り方
 
 - **デスクトップ**: `bundle-backend.sh` が `build-outer-oxigraph.sh` を呼び、`backend/oxigraph-outer` を束ねる（版 0.5.9・`--locked`・組んだ物を実際に起こして LOAD／SERVICE が届かない事を確かめてから置く）。内側は今までどおり公式の物（`backend/oxigraph`）。組む機械に cargo と clang が要る（CI の macOS ランナーには在る・約 3 分・キャッシュ無し）。**ターゲットはその機械のものだけ**（クロスのビルドはしない）。Windows の分岐は無い（`bundle-backend.sh` が元々 Windows を扱わない）。`lib.rs` が `ASTERISM_OXIGRAPH_OUTER_BIN` と `ASTERISM_OUTER_NET_POLICY=require` を渡す。`tauri.conf.json` の resources は `backend` ごとなので変更なし。署名は既存の走査（`Contents/Resources` の実行できる物を全部深く署名）に載る。
-- **サーバ**: 外側の image を自前の `infra/oxigraph-outer/Dockerfile`（多段・組む段と `distroless/cc` の動かすだけの段・基の image は digest まで固定）に。内側は `ghcr.io/oxigraph/oxigraph:0.5.9`（`latest` をやめた）。`compose.yaml`・`compose.prod.yaml`。`ENTRYPOINT` は公式の image と同じ形なので、`command:` はそのまま。
+- **サーバ**: 外側の image を自前の `infra/oxigraph-outer/Dockerfile`（多段・組む段と `distroless/cc` の動かすだけの段・基の image は digest まで固定）に。内側は `ghcr.io/oxigraph/oxigraph:0.5.13`（`latest` をやめた）。`compose.yaml`・`compose.prod.yaml`。`ENTRYPOINT` は公式の image と同じ形なので、`command:` はそのまま。
 - ライセンス: `desktop/third-party/oxigraph/`（MIT／Apache-2.0 の本文・依存の一覧）を `backend/licenses/oxigraph/` に同梱。
 
 ### 16.5 外から見えて変わる動き（前 → 後）
@@ -1033,7 +1033,7 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | N2 | 外側の口（`/outer/query`・`/api/sparql`・`/describe`・アプリ内 `/mcp`・束・単体の MCP）の答え | 外側が出来ていれば開く | **製品の形では、外側の Oxigraph が外へつなげないと確かめられるまで 503**（`outer_store.not_ready`・「準備中」と同じ文）。開発の形は変わらず開く（警告のログ） |
 | N3 | `GET /api/outer/check`（鍵つき） | 食い違い・遅れ・漏れ | 上に **`net_check`**（`policy`・`result`・`load`／`service` の結果・返事の頭の文・`opens_door`）を足す |
 | N4 | デスクトップの外側の子 | 内側と同じ公式の Oxigraph | **HTTP クライアントなしで組んだ物**（束ねた形）。外側用が無ければ起こさない（口は開かない） |
-| N5 | サーバの compose | 内側・外側とも `ghcr.io/oxigraph/oxigraph:latest` | 内側は **`:0.5.9`**・外側は **自前で組んだ image**（`asterism-oxigraph-outer:0.5.9`）。外側の Oxigraph が SERVICE／LOAD で内側・api へ届かない |
+| N5 | サーバの compose | 内側・外側とも `ghcr.io/oxigraph/oxigraph:latest` | 内側は **`:0.5.13`**・外側は **自前で組んだ image**（`asterism-oxigraph-outer:0.5.13`）。外側の Oxigraph が SERVICE／LOAD で内側・api へ届かない |
 | N6 | 画面（`outerStatus.ts`） | 上の 4 語 | 新しい 3 語も「準備中」として扱う（文言は変えない） |
 | N7 | `ASTERISM_OUTER_NET_POLICY`（新） | — | `require`（既定）／`warn`（開発）。compose が `require` を明示 |
 | N8 | `ASTERISM_OXIGRAPH_OUTER_BIN`（新） | — | 外側の子を起こす Oxigraph（デスクトップの殻が渡す。`ASTERISM_OXIGRAPH_BIN` に並ぶ） |
@@ -1052,7 +1052,7 @@ W1（守りが戸口 1 枚）は**開発の形だけ**になった。製品の�
 | 物 | 状態 | 確かめ方 |
 |---|---|---|
 | サーバの形で、外側のストアから api・内側へ届く道が無い事（compose の網＋HTTP クライアントなしの物） | **確かめていない**（Docker が動かない環境だった） | `docker compose build oxigraph-outer && docker compose up -d` のあと、外側の Oxigraph の口へ直に（外側はホストのポートを持たないので api の container から）: `docker compose exec upload-api curl -s -X POST -H 'Content-Type: application/sparql-query' --data 'ASK { SERVICE <http://upload-api:8080/health> { ?s ?p ?o } }' http://oxigraph-outer:7878/query` が `is not supported`、同じく `/update` へ `LOAD <http://upload-api:8080/health>` が `HTTP client is not available`（api の image に curl が無ければ python の `httpx` で同じ POST）。`GET /api/outer/check`（鍵つき）の `net_check.result` が `sealed`。外側の container に api・内側へ届く別の経路が無い事は `docker network inspect <プロジェクト名>_outer`（`Internal: true`・載っているのは api と外側だけ）。 |
-| `infra/oxigraph-outer/Dockerfile` が組める事・distroless/cc で動く事 | **確かめていない**（Docker が動かない。基の image の tag と digest は registry に在る事を確かめた。同じ crate・同じ引数の組みは scratch でデスクトップ用に確かめた） | `docker build -t asterism-oxigraph-outer:0.5.9 infra/oxigraph-outer` のあと、`docker run --rm asterism-oxigraph-outer:0.5.9 --version` が `oxigraph 0.5.9` |
+| `infra/oxigraph-outer/Dockerfile` が組める事・distroless/cc で動く事 | **確かめていない**（Docker が動かない。基の image の tag と digest は registry に在る事を確かめた。同じ crate・同じ引数の組みは scratch でデスクトップ用に確かめた） | `docker build -t asterism-oxigraph-outer:0.5.13 infra/oxigraph-outer` のあと、`docker run --rm asterism-oxigraph-outer:0.5.13 --version` が `oxigraph 0.5.9` |
 | macOS の Developer ID の署名・公証に `oxigraph-outer` が通る事 | **確かめていない**（証明書と Apple の資格情報が要る） | 手順は `oxigraph-upgrade.md` の「ライセンス・署名」 |
 | `ci.yml` の `outer-nohttp` ジョブ・`Desktop Build` のスモークの追加分 | **CI 上で未実行**（構文だけ確かめた） | PR の CI の結果 |
 | `ui/src/outerStatus.ts` の検査 | 手元に `node_modules` が無く未実行 | `cd ui && npm install && npx vitest run src/outerStatus.test.ts` |
@@ -1065,5 +1065,14 @@ W1（守りが戸口 1 枚）は**開発の形だけ**になった。製品の�
 - 内側の公式の Oxigraph は HTTP クライアントありのまま（内側は外へ読みに行く必要が無いが、内側の更新の口は外側の守りの対象外）。
 - 単一ユーザーの形（`ASTERISM_SINGLE_USER=1`）では、開発の印なしで `warn` が通る（デスクトップを手で起こす形と同じ扱い。束ねた形は殻が `require` を渡す）。
 - 外側が重くて確かめが時間切れになる（各 10 秒）と `unknown` になり、外側の口が最大 30 秒閉じる（次の取り直しまで）。
-- サーバの最終のイメージ（`distroless/cc`）は root で動く。公式のイメージと同じかは未確認（確かめ方: `docker image inspect ghcr.io/oxigraph/oxigraph:0.5.9 --format '{{.Config.User}}'` と、自前の image の同じ値を比べる。既存のボリュームの持ち主を変えないため、今は root のまま）。
+- サーバの最終のイメージ（`distroless/cc`）は root で動く。公式のイメージと同じかは未確認（確かめ方: `docker image inspect ghcr.io/oxigraph/oxigraph:0.5.13 --format '{{.Config.User}}'` と、自前の image の同じ値を比べる。既存のボリュームの持ち主を変えないため、今は root のまま）。
 - 確かめを走らせるのは**外側へつなげる api 側**で、受け口を握る形は loopback の外側にだけ効く。compose の形の「先取りする物が居ない」前提が崩れる構成（外側のコンテナに別のサーバを同居させる等）では、この確かめでは足りない。
+
+### 16.10 版を 0.5.9 から 0.5.13 へそろえた（2026-12-01）
+
+最新の安定版（crates.io の `oxigraph-cli`・GitHub のリリースの両方）は 0.5.13。本番は `latest` で動いていたので、最新へそろえれば版を下げない（0.5.10 の `CLEAR NAMED` の直しは、版の本体を消す道に効く）。macOS・Linux の arm64／x86_64 の配布物と `ghcr.io/oxigraph/oxigraph:0.5.13` が在る事を確かめた。features の名前（`geosparql`・`rdf-12`）は同じ。
+
+- 確かめの返事: 新しい公式の物・組んだ物とも、0.5.9 と**同じ言い回し**（`Connection refused`／受け口では `Connection reset by peer`・`HTTP client is not available…`・`…is not supported`）。固定の値・判定の語は変えていない。
+- 戸口の突き合わせの検査（`test_outer_door*`）・4a の写す役・外側の関係（`test_outer_*`・`test_store_roles_app`・`test_local*`・`test_read_keys*`）: 新しい 2 つの物で 692 件通過（skip 0）。ingest 全件: 3,236 件通過・4 件 skip（rdflib の既定グラフ・morph-kgc の欠落の検査・`fastapi` 無しの環境。いずれも版に無関係）。
+- ストア: 0.5.9 の公式の物で作ったストア（約 17.5 万文・名前つきグラフ 7・旗のグラフ・blank node・言語タグ）を、0.5.13 の公式の物・組んだ物のそれぞれで開き、全部の文の dump（sha256）と 7 つの問いが 0.5.9 と同じ。上げた後に 0.5.9 で開き直せた（下げる向き・1 文を書き足した後でも読めた）。保存の形式が実データでも同じとは限らない（本番の写しでの確かめは `production-deployment.md` の手順）。
+- 0.5.9 の事実として本文に書いた Oxigraph の挙動（同時の更新・`serve-read-only` など）は 0.5.9 で確かめた物。0.5.13 で変わっていないかは、上の検査（外側の関係・写す役）が通る範囲でだけ確かめた。

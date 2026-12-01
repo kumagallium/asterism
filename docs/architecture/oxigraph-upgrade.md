@@ -19,6 +19,12 @@ Oxigraph の版を上げると、この 3 枚の前提が変わりうる。**下
 
 `api/tests/test_outer_netcheck_packaging.py` が、これらが同じ版（と同じ組み方）である事を固定している（上げるときは、この検査の定数も一緒に直す）。
 
+## 版を 0.5.9 → 0.5.13 に上げたときに確かめた事（2026-12-01・scratch・実データは使っていない）
+
+- 外へつなげない事の確かめ: 新しい公式の物・組んだ物の返事は 0.5.9 と**同じ言い回し**（固定の値は変えていない）。features の名前（`geosparql`・`rdf-12`）も同じ。組み方は変えない。
+- ストア: 0.5.9 の公式の物で作った（約 17.5 万文・名前つきグラフ 7・旗のグラフ・blank node・言語タグ `ja`／`en-GB`）ストアを、0.5.13 の公式の物と HTTP クライアントなしの物のそれぞれで開き、全部の文の dump（sha256）と 7 つの問いの答えが 0.5.9 と同じ。上げた後に 0.5.9 で開き直した（下げる向き）ら、開けて、書き足した 1 文も含めて読めた。
+- 戸口の突き合わせの検査・外側の関係の検査・ingest 全件の結果は ADR §16.10。
+
 ## 手順
 
 1. 版を上げる前に、上流の変更を読む: `SERVICE`・`LOAD`・`http-client` の feature・`serve` の引数・SPARQL の字句の変更。
@@ -53,12 +59,13 @@ Oxigraph の版を上げると、この 3 枚の前提が変わりうる。**下
 
 ## 版は 1 か所で決める
 
-`compose.yaml`・`compose.prod.yaml` は変数 `OXIGRAPH_VERSION`（既定 `0.5.9`）で、内側の image のタグ・外側の image のタグ・
+`compose.yaml`・`compose.prod.yaml` は変数 `OXIGRAPH_VERSION`（既定 `0.5.13`）で、内側の image のタグ・外側の image のタグ・
 外側の組みの引数を同時に決める。デスクトップは `bundle-backend.sh` の `OXI_VERSION`・`build-outer-oxigraph.sh` の
 `OXI_CRATE_VERSION`、外側の Dockerfile の `ARG OXIGRAPH_CLI_VERSION`、`ci.yml` の `OXI_VERSION`。
 `test_every_oxigraph_version_is_the_same_everywhere`（`test_outer_netcheck_packaging.py`）が、これらが全部同じである事を固定する。
-**既に動いている本番の内側が `0.5.9` より新しい版なら、固定は版を下げる事になる**（保存の形式が下がっても開けるかは未確認）。
-手順は [`production-deployment.md`](production-deployment.md) の「Oxigraph の版の固定（最初に）」。
+**今の版は 0.5.13**（2026-12-01・crates.io の `oxigraph-cli` と GitHub のリリースの両方で最新の安定版。macOS・Linux の arm64／x86_64 の配布物と、`ghcr.io/oxigraph/oxigraph:0.5.13` が在る事を確かめた）。本番は `latest` で動いていたので、最新へそろえれば版を下げない（0.5.10 の `CLEAR NAMED` の直しは、版の本体を消す道に効く）。
+**歯止め**: 本番の今の内側の版が、そろえる先より**新しければ止まる**（固定は版を下げる事になる。保存の形式が下がっても開けるかは未確認）。手順は [`production-deployment.md`](production-deployment.md) の「Oxigraph の版の固定（最初に）」。
+
 
 ## ライセンス・署名（確かめた物・確かめていない物）
 

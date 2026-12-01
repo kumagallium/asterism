@@ -47,7 +47,7 @@ services:
     # 内側のストア＝今までのストア。今のボリューム oxigraph-data をそのまま載せる（データを動かさない）。
     # 版を固定する（`latest` にしない）。外側と同じ版（変数 OXIGRAPH_VERSION・1 か所で決まる）。上げるときは
     # docs/architecture/oxigraph-upgrade.md の手順に従う。
-    image: ghcr.io/oxigraph/oxigraph:${OXIGRAPH_VERSION:-0.5.9}
+    image: ghcr.io/oxigraph/oxigraph:${OXIGRAPH_VERSION:-0.5.13}
     container_name: asterism_prod_oxigraph_inner
     command: ["serve", "--location", "/data", "--bind", "0.0.0.0:7878"]
     volumes:
@@ -59,13 +59,13 @@ services:
 
   oxigraph-outer:
     # 外側のストア＝公開済みの写しだけを置く新しいストア（api の写す役が作る）。新しいボリューム。
-    # HTTP クライアントの機能なしで組んだ Oxigraph 0.5.9（SPARQL の SERVICE／LOAD で他のサーバ＝
+    # HTTP クライアントの機能なしで組んだ Oxigraph 0.5.13（SPARQL の SERVICE／LOAD で他のサーバ＝
     # 内側のストア・api へ届かない・infra/oxigraph-outer/Dockerfile）。公式の image にしない。
     build:
       context: infra/oxigraph-outer
       args:
-        OXIGRAPH_CLI_VERSION: ${OXIGRAPH_VERSION:-0.5.9}
-    image: asterism-oxigraph-outer:${OXIGRAPH_VERSION:-0.5.9}
+        OXIGRAPH_CLI_VERSION: ${OXIGRAPH_VERSION:-0.5.13}
+    image: asterism-oxigraph-outer:${OXIGRAPH_VERSION:-0.5.13}
     container_name: asterism_prod_oxigraph_outer
     # 重い問いは呼び手が諦めても走り続けるので時間の上限を付ける。`--union-default-graph` は付けない。
     command: ["serve", "--location", "/data", "--bind", "0.0.0.0:7878", "--timeout-s", "60"]

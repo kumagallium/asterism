@@ -2,7 +2,7 @@
 """外側の Oxigraph が外へつなげない物かの確かめ（P0 Step 4d・契約 §11.2）。
 
 3 層:
-1. **固定の返事**（CI でも必ず走る）: 本物の Oxigraph 0.5.9 の 2 種類（公式の物・HTTP クライアント
+1. **固定の返事**（CI でも必ず走る）: 本物の Oxigraph（0.5.9・0.5.13 で同じ返事）の 2 種類（公式の物・HTTP クライアント
    なしの物）の返事の実物を値に固定し、返事 → 3 つの結果（sealed／open／unknown）の見分けを確かめる。
 2. **公式の物**（``ASTERISM_OXIGRAPH_BIN`` か PATH の ``oxigraph``）: 確かめが「つなげる」・外側の口が
    503・宛先が外へ出ない・外側に何も書かない。
@@ -30,7 +30,8 @@ from asterism_api.main import Settings, build_app
 from tests.outer_real import Proc, nohttp_binary, oxigraph_binary
 
 # ---------------------------------------------------------------------------
-# 1. 固定の返事（本物の Oxigraph 0.5.9 から取った実物。宛先は閉じた loopback のポート）
+# 1. 固定の返事（本物の Oxigraph から取った実物。0.5.9 と 0.5.13 で言い回しは同じ（2026-12-01 に取り直した）。
+# 宛先は閉じた loopback のポート）
 
 #: 公式の物（HTTP クライアントあり）。接続の失敗の文になる
 OFFICIAL_LOAD = nc.ProbeReply(500, "Connection refused (os error 61)")

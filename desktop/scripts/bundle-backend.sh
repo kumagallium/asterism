@@ -6,7 +6,7 @@
 #                                      python-build-standalone: relocatable)
 #   backend/…/site-packages            asterism api+ingest[substrate]+step0+mcp
 #   backend/oxigraph                   single-binary Oxigraph server (official release; the INNER store)
-#   backend/oxigraph-outer             the same Oxigraph 0.5.9 built WITHOUT the HTTP client (the OUTER
+#   backend/oxigraph-outer             the same Oxigraph 0.5.13 built WITHOUT the HTTP client (the OUTER
 #                                      store; SERVICE/LOAD cannot reach other servers). Built from source by
 #                                      build-outer-oxigraph.sh — needs cargo + clang (P0 Step 4d)
 #   backend/pandoc                     pandoc (unmodified official release; Word -> JATS)
@@ -25,7 +25,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."          # desktop/
 REPO="$(cd .. && pwd)"
 DEST="$PWD/src-tauri/backend"
-OXI_VERSION="v0.5.9"
+OXI_VERSION="v0.5.13"
 PANDOC_VERSION="3.12"
 
 mkdir -p "$DEST"

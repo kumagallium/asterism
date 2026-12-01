@@ -2,7 +2,7 @@
 # 外側のストア用の Oxigraph を、HTTP クライアントの機能なしで組む（P0 Step 4d・契約 §11.2）。
 #
 # なぜ: 外側の Oxigraph は、SPARQL の SERVICE／LOAD で他のサーバ（内側のストアを含む）へ届いては
-# ならない。Oxigraph 0.5.9 に、起動の引数でこれを止める設定は無い。HTTP クライアントの機能
+# ならない。Oxigraph 0.5.13 に、起動の引数でこれを止める設定は無い。HTTP クライアントの機能
 # （既定で入る `http-client`）を外して組むと、SERVICE は "not supported"・LOAD は
 # "HTTP client is not available" になる。通常の問い・更新・Graph Store・起動の引数
 # （serve --location --bind --timeout-s）は公式の物と同じ。
@@ -17,7 +17,7 @@
 # （戸口の突き合わせの検査と、起動時の確かめの検査を必ず通す）に従う。
 set -euo pipefail
 
-OXI_CRATE_VERSION="0.5.9"
+OXI_CRATE_VERSION="0.5.13"
 OXI_FEATURES="geosparql,rdf-12"
 
 OUT="${1:?usage: build-outer-oxigraph.sh <output file>}"
