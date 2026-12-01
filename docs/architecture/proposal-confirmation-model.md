@@ -743,3 +743,36 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 - **知識の台帳の同期**（`sync_ledger`・`catch_up`）は `OuterWithdrawError` を握らず上げる（route は 503）。裏の仕事（取り込みの最後の追い付き）は警告して次回に回す（内側は外していない）
 - **停止**: 写す役の裏の仕事（ハブ・追い付き・遅れて作る全部）を `OuterMirror.aclose` で止めて待ってから、クライアントを閉じる
 - **実行時の見張り**: `ASTERISM_ASSERT_OUTER_MARKS=1` のときだけ、内側の `OxigraphClient` の書き込み（更新・グラフへの書き込み）の書き先が外側へ写す小さいグラフ（`ontology/`・`meta/`・`moved/`・線・共通の語彙・3 つの目録。版のグラフと旗は対象外）なのに、そのグラフを印で挟んでいなければ `AssertionError`（`outer_marks.assert_marked`。書き先は更新の文から、読むだけの `WHERE` の中を除いて拾う）。本番では効かない。試験が直に流す準備の書き込み（呼び元が `/tests/`）は対象外。外側へ書く型（`OuterStoreWriter`）も対象外。ingest と api のテストの conftest で立てる
+
+## 14. 外側の口を、外側のストアへ付け替える（Step 4b）
+
+外側の口（`/outer/query`・`POST /api/sparql`・`GET /describe`・アプリ内 `/mcp` の読む道具・持ち帰りの束・togomcp の配り物・単体の MCP）は、**外側のストアだけを、読むだけの戸口越しに**読む。内側へは読みに行かない。実装は `api/src/asterism_api/outer_door.py`（戸口）・`outer_routes.py`（`/api/sparql`・`/describe`）・`inbox_routes.py`（提案を届ける口）。
+
+### 14.1 戸口
+
+- 通す形: `rdflib` の読み手で SELECT／ASK／CONSTRUCT／DESCRIBE のどれかと読め、`SERVICE`（入れ子・`OPTIONAL`・`EXISTS`・部分問いの中も）と利用者の `FROM`／`FROM NAMED` を含まない問いだけ。読めない・更新・複数の文・空は 400（`outer_door.*` の決まった形）。長さの上限（413）・同時数の上限（429）は設定（`ASTERISM_OUTER_DOOR_MAX_QUERY_CHARS`・`…_MAX_CONCURRENT`）で変えられる。
+- 読み範囲は戸口が `FROM`／`FROM NAMED` を種類ごとの正しい位置に足して決める（E6）。足したあとを `rdflib` で読み直し、範囲がちょうど付いていなければ**送らずに断る**（`scope_failed`・素通しの fallback は無い。送った回数 0 を検査で固定）。範囲が空なら捨て値の名前（E3）。外側の Oxigraph へは POST の本文で送る。
+- 範囲: 既定グラフ（`FROM`）＝外側の旗が公開と言う版（`liveGraph`）とハブ・線（今までの口の既定の読み方と同じ）。名前つき（`FROM NAMED`）＝既定の全部＋その ID の `ontology/`・`meta/`・`moved/`＋共通の語彙＋3 つの目録。控え・出来た印・つないだ先の印・仮のグラフ・旗（`control`）・旗の外れた版は入れない。旗を外した瞬間から範囲を出る（版の本体が残っていても）。
+- 狭める引数（自分で決めた物）: 型つきの道具は、1 つのデータセットだけを読むために `FROM` を組み立てる。戸口は問いの `FROM` を断るので、`OuterStore`（戸口越し）が道具の `FROM` を問いの本文から外して、`scope-default`／`scope-named`（範囲との積。**広げられない**）として渡す。HTTP の戸口も同じ引数を受ける。
+- 外側の状態: 出来た印が在り・つないだ先の印が外側のとき `ok`、届くが出来ていないとき `building`、届かない・印が違うとき `down`、URL 無しは `unset`。`ok` 以外は外側の口が 503「準備中」（`outer_store.not_ready`）。`/health` の `outer_store` はこの 4 つ。
+- 時間切れ（200 のまま本文が切れる＝反証の事実）: JSON として読めない・graph の本文が行の途中で切れている・時間の上限まで走った物は 504（`outer_door.timeout`）。外側の Oxigraph の `--timeout-s` と同じ値を `ASTERISM_OUTER_DOOR_UPSTREAM_TIMEOUT_S` に置く。
+- `/api/sparql`: 利用者の `FROM` は断る（前は許可リストの中なら可）。CONSTRUCT／DESCRIBE は Turtle（H29 の直し）。`/describe`: 知らない ID の Turtle は 404（C5）。取り下げた ID の札は Step 5。
+
+### 14.2 型
+
+`OuterStore` は 2 つの作り方を持つ。**戸口越し**（`via_door`／`over`・外の部品とアプリ内の口）と**直に**（`wrap`／`open`／`raw`・写す役と束の手元のストア）。`mcp` の `build_server` は `store`／`get_store`（`OuterStore`）だけを受ける（`OxigraphClient` を作らない）。答える処理の本体は `asterism.answer_tools`（`ingest`）に置き、`asterism_mcp`（外側）と `demo-agent`（プロセスごと内側・`asterism_mcp` を import しない）の薄い結び目から呼ぶ。`substrate.canonical_graphs` は、戸口越しの読み手なら戸口が見せる範囲から公開中の版を返す（旗は読めない）。取り込みの検査 3 つは `api/tests/test_outer_parts_isolation.py`。
+
+### 14.3 提案を届ける口
+
+`append_rows`・`resync_rows` はストアのクライアントもアプリの鍵も持たず、`POST /api/inbox/rows`（決まった形だけ・送り手は自己申告）を呼ぶ。取り込み・公開・回の記録は受け口が書く（動きは今と同じ）。鍵なしで開くのは**単一ユーザーの形で loopback から来た要求だけ**。サーバの形は鍵が要る（D7）。
+
+### 14.4 配布の形
+
+- compose（開発・本番）: 外側の Oxigraph は `oxigraph-outer`（内部の網 `outer`・ホストのポート無し・届くのは api だけ）。今までの名前 `oxigraph` は nginx の中継（`infra/outer-relay/default.conf.template`）で、`/query` だけを返し api の戸口へ流す（問いは読まない）。togomcp・単体の MCP・外に登録した MCP は今までの名前のまま読むだけになる。本番は、外から入る MCP 用の網 `reader` に中継だけが居る。**Docker は走らせていない（構文・引数を検査で固定）**。
+- デスクトップ: アプリ内 `/mcp` は戸口と同じ読み手。外へ登録する stdio の MCP へ渡す URL は `ASTERISM_OUTER_DOOR_URL`（`<アプリ>/outer`）。
+- 外の部品の設定・環境変数・エラー文に、内側の在りか・外側の更新の口を出さない（C6・C7）。外側の Oxigraph は `--union-default-graph` で起こさない（E5。付けると戸口の `FROM` が無視されることを本物で固定）。
+- 持ち帰りの束（`POST /api/subjects/export`）は、操作は鍵が要る内側の口・中身は外側の読み手だけで作る（E12 の表示名の穴が閉じる）。束の手元のストア（`asterism-agent serve`）は外側のストアとして直に読む（D5・`ASTERISM_OUTER_LOCAL_URL`）。togomcp の説明ファイルは、例の問いの `FROM` を外す（戸口が範囲を決める）。
+
+### 14.5 検査と、残す物
+
+付け替えの前後で同じ答え（`api/tests/test_outer_equivalence.py`・金のファイルは前の枝で作る）。違うのは C5・H29・名前を挙げた ontology／語彙が範囲に入る事だけ。内側の物が外側のどの口からも読めない検査は `test_outer_no_leak.py`・`test_outer_door.py`（戸口単体は、外側に在ってはならない物を置いても読めない）。残す物: W1（デスクトップ・開発は守りが戸口の 1 枚）・W2・W5（registry を読む＝Step 6）・外側のストアが `ok` になるまでの 503（C19）。

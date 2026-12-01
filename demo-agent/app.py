@@ -947,8 +947,8 @@ async def _llm_answer_via(
     contract and usage is the accumulated token counts (for the ledger). All store
     access is read-only, so the LLM cannot mutate the store.
     """
-    from asterism.query_tools import run_query_tool
     from asterism.answer_tools import schema_summary, sparql_query
+    from asterism.query_tools import run_query_tool
 
     client = _client()
     schema = await schema_summary(

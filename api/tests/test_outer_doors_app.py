@@ -131,3 +131,12 @@ def test_without_an_outer_url_the_outer_doors_are_503(
         assert c.post("/api/sparql", json={"query": "ASK { ?s ?p ?o }"}, headers=_AUTH).status_code == 503
         # 内側へは読みに行かない（内側にデータが在っても答えない）
         assert c.get("/describe", params={"iri": f"{EX}p/1"}).status_code == 503
+
+
+def test_the_key_check_route_does_not_touch_the_outer_store(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    inner, _outer = real_pair
+    with TestClient(_app(tmp_path, inner, None)) as c:  # 外側が無くても、鍵の合否だけを返す
+        assert c.get("/api/auth/check").status_code == 401
+        assert c.get("/api/auth/check", headers=_AUTH).status_code == 200

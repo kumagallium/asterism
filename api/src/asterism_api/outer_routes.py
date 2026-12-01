@@ -227,6 +227,12 @@ def register_outer_routes(app: FastAPI, cfg: Settings, *, write_auth: list[Any])
             )
         )
 
+    @app.get("/api/auth/check", dependencies=write_auth)
+    async def auth_check() -> dict[str, bool]:
+        """鍵だけを見る軽い口（設定の「鍵の確認」）。外側のストアには触れない
+        （外側が準備中でも、鍵の合否だけを 200／401／503 で返す）。"""
+        return {"ok": True}
+
     @app.post("/api/sparql", dependencies=write_auth)
     async def sparql(body: SparqlRequest) -> Response:
         """Read-only SPARQL relay over the OUTER store, through the same door and the

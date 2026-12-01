@@ -1,4 +1,4 @@
-# ruff: noqa: E501, RUF001
+# ruff: noqa: E501
 """内側に置いた物（下書き・記録・取り下げたデータ・未公開のデータ）が、外側のどの口からも読めない
 （契約 §2.6・§8.2）。本物の Oxigraph 2 つ（内側・外側）＋アプリ。
 
@@ -95,7 +95,7 @@ def _wide_queries() -> list[str]:
         f"SELECT * WHERE {{ ?s (<{RDFS_LABEL}>|<{EX}name>)+ ?o }}",
         f"DESCRIBE <{SECRET_DRAFT}>",
         f"DESCRIBE ?s WHERE {{ GRAPH ?g {{ ?s <{RDFS_LABEL}> ?o }} }}",
-        f"CONSTRUCT {{ ?s ?p ?o }} WHERE {{ GRAPH ?g {{ ?s ?p ?o }} }}",
+        "CONSTRUCT { ?s ?p ?o } WHERE { GRAPH ?g { ?s ?p ?o } }",
         f"CONSTRUCT WHERE {{ ?s <{RDFS_LABEL}> ?o }}",
     ]
     out += [f"SELECT * WHERE {{ GRAPH <{g}> {{ ?s ?p ?o }} }}" for g in graphs]

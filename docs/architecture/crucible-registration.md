@@ -116,7 +116,7 @@ Crucible UI（`http://127.0.0.1:8081`）の登録フォーム、または API �
 
 | env | 値 | 意味 |
 |---|---|---|
-| `CSV2RDF_OXIGRAPH_URL` | `http://asterism_prod_oxigraph_inner:7878` | store の在り処。**外側のストアが作られる段までは内側**を指す（今までの `asterism_prod_oxigraph` は新しい外側＝空のストアの名前になった。付け替えないと名前が引けないか、空の外側に届く）。既定は `http://oxigraph-inner:7878` だが、明示する |
+| `CSV2RDF_OXIGRAPH_URL` | `http://asterism_prod_oxigraph:7878` | 外側の読むだけの戸口（`asterism_prod_oxigraph` は `/query` だけを返す中継）。**内側のストアの名前（`…_oxigraph_inner`）は渡さない**。この MCP のコンテナは網 `reader`（compose.prod.yaml）に載せる。内側の網 `data` には載せない |
 | `ASTERISM_EXPOSE_RAW_SPARQL` | `false` | **任意 SPARQL の escape を出さない**。typed tool だけを公開する |
 | `ASTERISM_BUNDLED_TOOLS` | `1` | 同梱データセット（starrydata ほか）の宣言クエリツールを公開する。省略時は出ない（下記「宣言クエリツール」参照） |
 
@@ -132,7 +132,7 @@ curl -X POST http://127.0.0.1:8080/api/servers \
     "dify_auto_register": false,
     "auto_update": false,
     "env_vars": {
-      "CSV2RDF_OXIGRAPH_URL": "http://asterism_prod_oxigraph_inner:7878",
+      "CSV2RDF_OXIGRAPH_URL": "http://asterism_prod_oxigraph:7878",
       "ASTERISM_EXPOSE_RAW_SPARQL": "false",
       "ASTERISM_BUNDLED_TOOLS": "1"
     }

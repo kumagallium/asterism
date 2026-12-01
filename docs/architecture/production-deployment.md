@@ -204,3 +204,10 @@ PY
 - 全 starrydata 数百万トリプルの一括取り込みは対話 ingest 向きでない（本番バッチ側）。
 - authgate のセッション Cookie ログインは MVP。組織 SSO/forward-auth へ寄せる余地あり。
 - root 実行（upload-api イメージのコメント参照）の非 root 化は別途。
+
+## 外側のストアと読むだけの戸口（Step 4b）
+
+- `oxigraph-outer`（外側の Oxigraph）は内部の網 `outer` にだけ在り、ホストのポートを持たない。届くのは api（写す役と戸口）だけ。
+- 今までの名前 `oxigraph` は nginx の中継で、`/query` だけを api の戸口 `/outer/query` へ流す。外から入る MCP（Crucible に登録した物・togomcp）は、網 `reader` に載せ、`CSV2RDF_OXIGRAPH_URL=http://asterism_prod_oxigraph:7878` を向ける（内側の網 `data` には載せない）。
+- 外側が出来るまで（既存のインスタンスを上げた最初の起動）、外側の口は 503「準備中」。進み具合は `GET /api/outer/check`、`/health` の `outer_store`（`building`→`ok`）。大きいストアは上げる前に `asterism-outer rebuild` で作っておける。
+- **確かめていない**: Docker を走らせての `down`→`up`（今のボリュームを持つ作り物）。構文と引数は `api/tests/test_outer_launch.py` で固定した。
