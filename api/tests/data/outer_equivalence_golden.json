@@ -36,7 +36,19 @@
   }
  },
  "export": {
-  "status": 400
+  "facts": {},
+  "names": [
+   "alpha-sample-0/AGENT.md",
+   "alpha-sample-0/README.md",
+   "alpha-sample-0/cards/card-1.json",
+   "alpha-sample-0/facts/control.trig",
+   "alpha-sample-0/facts/facts.trig",
+   "alpha-sample-0/materials.json",
+   "alpha-sample-0/mcp.json",
+   "alpha-sample-0/tools/_builtin/meta.json",
+   "alpha-sample-0/tools/_builtin/query_tools.yaml"
+  ],
+  "status": 200
  },
  "mcp": {
   "answer_knowledge_question {\"tool_name\": \"kq_a\"}": {

@@ -1,3 +1,4 @@
+# ruff: noqa: E501, RUF001
 """FastMCP server entry point for asterism self-built tools.
 
 We keep this module thin on purpose: tool *bodies* live in
@@ -38,7 +39,7 @@ from asterism.query_tools import (
     ToolParam,
     run_query_tool,
 )
-from asterism.store_outer import OuterStore
+from asterism.store_outer import OuterReadError, OuterStore
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware
@@ -70,30 +71,49 @@ logger = logging.getLogger(__name__)
 NOT_READY_MESSAGE = "外側のストアは準備中です。出来てから、もう一度お試しください"
 
 
+#: 「出来ている」の確認を覚えておく秒数。準備中 → 出来た、の切り替わりは遅れてよい。出来た → 準備中 は、
+#: 次の問い自体が 503 になって誤りで終わるので害が無い（空の答えは返らない）。
+READY_MEMORY_S = 2.0
+
+
 class _ReadyGate(Middleware):
     """外側のストアが準備中・停止・未設定のとき、道具の呼び出しは**全部**が同じ「準備中」の誤りで終わる。
-    store に触れない道具（registry・組み込み由来）も、空の答え（0 件・見つからない）で偽らない。"""
-
-    def __init__(self, get_client) -> None:  # type: ignore[no-untyped-def]
-        self._get_client = get_client
+    store に触れない道具（registry・組み込み由来）も、空の答え（0 件・見つからない）で偽らない。
+    つないだ先が戸口でない（生の Oxigraph・別のサーバ）ときは、「準備中」でなく、その区分と直し方
+    （戸口の URL を渡す）を返す。URL そのものは出さない。"""
 
     #: 提案を届ける道具（アプリ内 /mcp だけ）。外側のストアを読まないので、外側の準備に依らない
     WRITE_TOOLS = frozenset({"append_rows", "resync_rows"})
 
+    def __init__(self, get_client) -> None:  # type: ignore[no-untyped-def]
+        self._get_client = get_client
+        self._ready_until = 0.0
+
     async def on_call_tool(self, context, call_next):  # type: ignore[no-untyped-def]
+        import time
+
         if getattr(context.message, "name", None) in self.WRITE_TOOLS:
             return await call_next(context)
-        store = self._get_client()
-        ping = getattr(store, "ping", None)
-        if ping is None:  # 読むだけの代役（テスト）。本物の OuterStore は必ず持つ
-            return await call_next(context)
-        try:
-            ok = await ping()
-        except Exception as exc:
-            logger.warning("outer store readiness check failed: %s", type(exc).__name__)
-            ok = False
-        if not ok:
-            raise ToolError(NOT_READY_MESSAGE)
+        if time.monotonic() >= self._ready_until:
+            store = self._get_client()
+            ping = getattr(store, "ping", None)
+            if ping is not None:  # 読むだけの代役（テスト）は持たない。本物の OuterStore は必ず持つ
+                try:
+                    ok = await ping()
+                except OuterReadError as exc:
+                    logger.warning("outer store refused the readiness check: %s", exc.code)
+                    raise ToolError(
+                        f"外側の戸口につながっていません（{exc.code}）。"
+                        "ASTERISM_OUTER_DOOR_URL に、外側の読むだけの戸口の URL（アプリのアドレスの末尾を "
+                        "/outer にした物）を渡してください"
+                    ) from exc
+                except Exception as exc:
+                    logger.warning("outer store readiness check failed: %s", type(exc).__name__)
+                    ok = False
+                if not ok:
+                    self._ready_until = 0.0
+                    raise ToolError(NOT_READY_MESSAGE)
+                self._ready_until = time.monotonic() + READY_MEMORY_S
         return await call_next(context)
 
 

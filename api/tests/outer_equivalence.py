@@ -266,7 +266,12 @@ async def collect(work: Path, inner: str, outer: str | None, ids: dict[str, str]
                 }
             r = c.post(
                 "/api/subjects/export",
-                json={"subject": {"kind": "individual", "iri": a}, "cards": [], "share": "full", "lang": "ja"},
+                json={
+                    "subject": {"kind": "individual", "iri": a},
+                    "cards": [{"card_id": "card-1", "tool": "subject_facts", "params": {"iri": a}}],
+                    "share": "full",
+                    "lang": "ja",
+                },
             )
             if r.headers.get("content-type", "").startswith("application/zip"):
                 with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
