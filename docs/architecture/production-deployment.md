@@ -97,6 +97,8 @@ docker compose --env-file asterism.env -f compose.prod.yaml down      # 止め�
 docker compose --env-file asterism.env -f compose.prod.yaml up -d --build
 ```
 
+**上げる手順のコマンドは、どれも `--env-file asterism.env` を付けて打つ。** 付け忘れると、`up`・`build`・`config` は変数が足りず止まって何も変わらないが、**`ps`・`restart`・`stop`・`start`・`down` は付けなくても通る**（旧い形の上で付け忘れて `down` を打つと、caddy だけが止まる）。
+
 - `oxigraph-inner` が今のボリュームを開き、api が起動時に内側の印を付ける。`oxigraph-outer`（外側）は新しいボリュームで空のまま起きる。`oxigraph`（今までの名前）は nginx の中継に替わる（Oxigraph ではない）
 ### Oxigraph の版の固定（上げる手順の最初に）
 
@@ -108,7 +110,7 @@ docker compose --env-file asterism.env -f compose.prod.yaml up -d --build
    - (a) ボリューム（`oxigraph-data`）の**写し**を取り、`0.5.13` の image で開けて読めるか確かめる（本番のボリュームで試さない）。
    - (b) 内側・外側・デスクトップの束ねの版をその新しい版へ**そろえる**: `OXIGRAPH_VERSION`（compose）と `bundle-backend.sh`・`build-outer-oxigraph.sh`・Dockerfile・`ci.yml` の版を直し、外側を組み直し、戸口の突き合わせの検査と確かめの検査を通す（[`oxigraph-upgrade.md`](oxigraph-upgrade.md)）。そろえ忘れは `test_every_oxigraph_version_is_the_same_everywhere` が落とす。
 
-- **Oxigraph の版は固定**（`latest` をやめた）: 内側は `ghcr.io/oxigraph/oxigraph:0.5.13`・外側は自前の `infra/oxigraph-outer/Dockerfile`（Oxigraph 0.5.13 を **HTTP クライアントなし**で組む。SPARQL の `SERVICE`／`LOAD` で内側・api へ届かない）。api は `ASTERISM_OUTER_NET_POLICY=require` で起動し、起動のたびに外側が外へつなげないと確かめられたときだけ外側の口を開ける（確かめられなければ 503・`/health` の `outer_store` が `net_open`／`net_unknown`／`net_pending`）。上げる前に、サーバでは `docker compose --env-file asterism.env -f compose.prod.yaml build oxigraph-outer` を通す（**すべての compose コマンドに `--env-file asterism.env` が要る**: サービスごとに要る物だけを名指しで渡す作りになった）（手順と確かめ: [`oxigraph-upgrade.md`](oxigraph-upgrade.md)・[`proposal-confirmation-model.md`](proposal-confirmation-model.md) §16.8）。**Docker での確かめはまだしていない**
+- **Oxigraph の版は固定**（`latest` をやめた）: 内側は `ghcr.io/oxigraph/oxigraph:0.5.13`・外側は自前の `infra/oxigraph-outer/Dockerfile`（Oxigraph 0.5.13 を **HTTP クライアントなし**で組む。SPARQL の `SERVICE`／`LOAD` で内側・api へ届かない）。api は `ASTERISM_OUTER_NET_POLICY=require` で起動し、起動のたびに外側が外へつなげないと確かめられたときだけ外側の口を開ける（確かめられなければ 503・`/health` の `outer_store` が `net_open`／`net_unknown`／`net_pending`）。上げる前に、サーバでは `docker compose --env-file asterism.env -f compose.prod.yaml build oxigraph-outer` を通す（**すべての compose コマンドに `--env-file asterism.env` が要る**: サービスごとに要る物だけを名指しで渡す作りになった）（手順と確かめ: [`oxigraph-upgrade.md`](oxigraph-upgrade.md)・[`proposal-confirmation-model.md`](proposal-confirmation-model.md) §16.8）。**確かめ済み（arm64 の手元の Docker で、この積みの先頭 `9542ae6b`）**: `--env-file` の手順での上げ替え・サービスごとの秘密の分離・確かめの受け口が api の外側の網の住所で届いて「つなげない」と判定される事・公式の物へ差し替えた直後から 503。**amd64 の本番機と、実データの規模では未確認**
 - 外側（`oxigraph-outer`）は `--timeout-s 60` で起こす（`--union-default-graph` は付けない）。api は起動時に外側を内側から作る（出来た印が無ければ全部。裏で走り、画面は先に動く）。巨大なストアで時間が掛かるときは、上げる前に `asterism-outer rebuild`（`--inner-url`・`--outer-url`）で作っておける。`GET /api/outer/check` で食い違い・遅れ・漏れを見る（鍵が要る）。外側へ届かない間、取り下げ・削除・線を外す操作は失敗する（外が答え続けないため）
 - 外に登録済みの MCP（Crucible の `asterism` など）は、**`data` 網から外し、`asterism-prod_reader` につなぎ直す**。向き先 `CSV2RDF_OXIGRAPH_URL=http://asterism_prod_oxigraph:7878` は今までの名前のまま（中継＝戸口）。外側が出来るまでは 503「準備中」を返す（空の答えは返さない）。`asterism_prod_oxigraph_inner` を向けたままにしない（内側の下書きが読めてしまう）。[`crucible-registration.md`](crucible-registration.md) 参照
 - 未確認: 実際の本番機での手順の通し（この文書を書いた時点では手元の compose の構文と、今のボリュームを内側へ載せる定義までを確かめた）
@@ -180,7 +182,7 @@ PY
 2. 設定で `ASTERISM_API_TOKEN` を入力 → CSV/JSON を設計→materialize→ingest→promote。
 3. **PDF をアップロード → docling 変換 → 文まで構造化 → 引用**（PDF 経路の本番確認）。
 4. Ask（Anthropic キー入力）で接地回答＋使用 SPARQL 開示。
-5. `docker compose restart` 後もデータ（昇格済み・証明書）が残ること。
+5. `docker compose --env-file asterism.env -f compose.prod.yaml restart` 後もデータ（昇格済み・証明書）が残ること。
 
 ## プル型自動デプロイ（Dewy・api で PoC 稼働中）
 

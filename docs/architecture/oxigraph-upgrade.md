@@ -45,7 +45,7 @@ Oxigraph の版を上げると、この 3 枚の前提が変わりうる。**下
    `ASTERISM_OXIGRAPH_OUTER_BIN` が無いと、HTTP クライアントなしの物が要る検査は飛ばされる（CI の
    `api` ジョブには入れていない・下の「CI」）。**上げるときは必ず自分で組んで通す。**
 6. 依存の一覧を作り直す（`desktop/third-party/oxigraph/THIRD-PARTY.md` の先頭にコマンドがある）。
-7. サーバの形: `docker compose -f compose.prod.yaml build oxigraph-outer` が通り、手順は [`proposal-confirmation-model.md`](proposal-confirmation-model.md) §16.8。
+7. サーバの形: `docker compose --env-file asterism.env -f compose.prod.yaml build oxigraph-outer` が通り（`--env-file` は付け忘れない）、手順は [`proposal-confirmation-model.md`](proposal-confirmation-model.md) §16.8。
 8. デスクトップ: CI の `Desktop Build` のスモーク（束ねた外側用の物で `/health` の `outer_store` が `ok` になる）が緑。
 
 ## CI

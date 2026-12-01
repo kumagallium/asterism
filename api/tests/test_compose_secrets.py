@@ -133,9 +133,35 @@ def test_every_pass_through_name_of_compose_prod_is_in_asterism_env_example() ->
                 assert k in ex, (name, k)
 
 
+#: compose.prod.yaml を動かすコマンドが書いてある文書・スクリプト（`--env-file asterism.env` を付けた形だけ許す）
+RUN_COMMAND_FILES = (
+    "docs/architecture/production-deployment.md",
+    "docs/architecture/oxigraph-upgrade.md",
+    "docs/architecture/crucible-registration.md",
+    "docs/architecture/proposal-confirmation-model.md",
+    "README.md",
+    "scripts/init-secrets.sh",
+    "compose.prod.yaml",
+    "asterism.env.example",
+)
+
+
 def test_run_commands_pass_env_file() -> None:
-    """各サービスが名前で受け取る値は `--env-file asterism.env` から来る。手順書の compose コマンドは全部それを付ける。"""
+    """各サービスが名前で受け取る値は `--env-file asterism.env` から来る。`ps`・`restart`・`down` は付けなくても通る
+    ので、付け忘れに気づけない。compose.prod.yaml を動かす書き方は、どの文書・案内でも `--env-file` つき。"""
+    for rel in RUN_COMMAND_FILES:
+        for line in (ROOT / rel).read_text().splitlines():
+            if "docker compose" in line and "compose.prod.yaml" in line:
+                assert "--env-file asterism.env" in line, (rel, line)
+    # exec の例は非対話でも通る（-T）
+    adr = (ROOT / "docs/architecture/proposal-confirmation-model.md").read_text()
+    for line in adr.splitlines():
+        if "compose.prod.yaml" in line and " exec " in line:
+            assert " exec -T " in line, line
+
+
+def test_bare_compose_commands_in_the_prod_guide_are_gone() -> None:
     doc = (ROOT / "docs/architecture/production-deployment.md").read_text()
     for line in doc.splitlines():
-        if "docker compose" in line and "compose.prod.yaml" in line and not line.strip().startswith("#"):
-            assert "--env-file asterism.env" in line, line
+        if line.strip().startswith("docker compose") or "`docker compose " in line:
+            assert "--env-file asterism.env" in line or "docker compose up" in line and "Crucible" in line or "crucible" in line.lower(), line

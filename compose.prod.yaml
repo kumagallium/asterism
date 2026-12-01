@@ -40,6 +40,10 @@
 # production stack is amd64:
 #   docker compose --env-file asterism.env -f compose.prod.yaml up -d --build
 #
+# Always pass `--env-file asterism.env`. `up`/`build`/`config` stop without it (missing
+# variables), but `ps`/`restart`/`stop`/`start`/`down` do NOT: forgetting it on `down` against
+# the old layout stops only caddy.
+#
 # Private Crucible is a SEPARATE compose (its own product) brought up alongside
 # this one on the same host once the product is verified — see the ADR.
 
