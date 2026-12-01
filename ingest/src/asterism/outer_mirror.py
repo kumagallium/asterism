@@ -739,6 +739,10 @@ class OuterMirror:
             "mismatch": mismatch,
             "lag": lag,
             "leaks": leaks,
+            #: 消し残り: 旗が無いのに外側に残っている版の本体（読み範囲には入らない・次の合わせが消す）
+            "leftover_bodies": sorted(
+                g for g in leaks if g.startswith(substrate.CANONICAL_GRAPH_BASE) and g not in expected
+            ),
             "probe_hits": probes,
             "w2_unconfirmed_subjects": w2,
             "built": built,
@@ -1367,7 +1371,34 @@ class OuterMirror:
             raise OuterWithdrawError(
                 f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}"
             ) from exc
+        # 旗を外した直後に、版の本体の削除まで試みる（旗が無いので読み範囲には入らない）。失敗・時間切れは
+        # 「消し残り」として数え（check・/health）、次の合わせが消す。操作は失敗にしない。
+        await self._drop_bodies(dataset_id)
         await self._release_pending()
+
+    async def _drop_bodies(self, dataset_id: str, *, timeout_s: float = 60.0) -> list[str]:
+        """そのデータセットの版の本体（旗が無い物）を外側から消す。消し残った名前を返す。"""
+        key = substrate.canonical_graph_iri(dataset_id)
+        left: list[str] = []
+        try:
+            names = [
+                g
+                for g in await _graph_names_with_prefix(self.outer, key)
+                if g == key or g.startswith(key + "/v")
+            ]
+        except Exception:
+            logger.warning("outer: could not list leftover bodies of %s", dataset_id, exc_info=True)
+            return [key]
+        for g in sorted(names):
+            try:
+                await asyncio.wait_for(substrate.chunked_drop_graph(self.outer, g), timeout_s)
+                await self.outer.sparql_update(
+                    f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{g}> ?p ?o }} }}"
+                )
+            except Exception:
+                logger.warning("outer: could not drop leftover body %s (left for the next sync)", g, exc_info=True)
+                left.append(g)
+        return left
 
     async def ensure_reachable(self) -> None:
         """外す向きを含む操作の最初に呼ぶ。外側に届かなければ、何も変える前に失敗にする。"""

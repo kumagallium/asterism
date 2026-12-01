@@ -154,6 +154,7 @@ def test_health_keeps_old_keys_and_adds_outer_store_unset(tmp_path: Path) -> Non
         "status": "ok",
         "oxigraph": True,
         "outer_store": "unset",
+        "outer_leftover": 0,
         "startup_fixes": 0,
     }
 
@@ -167,6 +168,7 @@ def test_health_status_code_follows_the_inner_store_only(tmp_path: Path) -> None
         "status": "degraded",
         "oxigraph": False,
         "outer_store": "unset",
+        "outer_leftover": 0,
         "startup_fixes": 0,
     }
 

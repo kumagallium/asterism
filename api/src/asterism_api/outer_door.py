@@ -389,6 +389,8 @@ class OuterView:
     #: 呼び手の ``FROM``／``FROM NAMED`` に書いてよい名前（読み範囲＋まだ空で在らない固定のグラフ・
     #: 公開中の ID の ontology／meta／moved。付け替えの前の許可リストと同じ広さ）
     allowed: tuple[str, ...] = field(default_factory=tuple)
+    #: 消し残り: 旗が無いのに外側に在る版の本体の数（取り下げ・削除・置き換えの後始末が残った物）
+    leftover: int = 0
 
 
 _VIEW_QUERY: Final[str] = (
@@ -463,6 +465,15 @@ def build_view(rows: list[dict[str, Any]]) -> OuterView:
     for key, lg in flags:
         if key in _FIXED_NAMED and (lg or key) in names:
             default.add(lg or key)
+    leftover = sum(
+        1
+        for g in names
+        if g.startswith(substrate.CANONICAL_GRAPH_BASE)
+        and g not in live
+        and not substrate.is_hub_graph(g)
+        and g != substrate.ALIGNMENT_GRAPH
+        and g not in {k for k, _ in flags}
+    )
     allowed = set(named) | set(default) | set(_FIXED_NAMED)
     for did in ids:
         allowed |= {
@@ -476,6 +487,7 @@ def build_view(rows: list[dict[str, Any]]) -> OuterView:
         named=tuple(sorted(named | default)),
         live_ids=tuple(sorted(ids)),
         allowed=tuple(sorted(allowed)),
+        leftover=leftover,
     )
 
 

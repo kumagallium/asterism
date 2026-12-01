@@ -6628,11 +6628,14 @@ def build_app(
         # デスクトップの殻と CI が見る）。
         # ok＝出来た印が在り読める／building＝届くが出来ていない（準備中）／down＝届かない・
         # つないだ先の印が違う／unset＝外側の URL が無い。外側の口（戸口など）が答えるかの状態。
-        outer = (await app.state.outer_door.view()).state
+        outer_view = await app.state.outer_door.view()
+        outer = outer_view.state
         body: dict[str, Any] = {
             "status": "ok" if ok else "degraded",
             "oxigraph": ok,
             "outer_store": outer,
+            # 消し残り: 旗が無いのに外側に残る版の本体の数（読み範囲の外・次の合わせが消す）
+            "outer_leftover": outer_view.leftover,
             # 起動時にストアの旗に合わせて直した物（取り下げが黙って戻らないように直した物）の件数
             "startup_fixes": len(getattr(app.state, "startup_fixes", []) or []),
         }
