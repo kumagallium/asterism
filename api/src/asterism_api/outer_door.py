@@ -1,0 +1,687 @@
+# ruff: noqa: E501, RUF001
+"""外側のストアを「読むだけ」で開ける戸口（P0 Step 4b・契約 §2.2・§8.2）。
+
+外側のストア（Oxigraph）は、認証なしで更新の口が開く。外の部品（単体の MCP・togomcp・MCP フロント）
+と、外側の口（``POST /api/sparql``・``/describe``・アプリ内 ``/mcp``）は、**この戸口越しにだけ**
+外側を読む。
+
+通す形を並べる（断る物の一覧にしない）:
+
+* ``rdflib`` の SPARQL の読み手で、SELECT／ASK／CONSTRUCT／DESCRIBE のどれかと読めた問い
+* ``SERVICE`` を（入れ子・``OPTIONAL``・``EXISTS``・部分問いの中も）含まない
+* 利用者の ``FROM``／``FROM NAMED`` を含まない
+* 長さが上限以下・同時に走る数が上限以下
+
+読み範囲は、戸口が ``FROM``／``FROM NAMED`` を、種類ごとの正しい位置へ足して決める（E1: プロトコルの
+引数は複数付けても最後の 1 つしか効かない・E6: 今までの足し方は ``CONSTRUCT`` で構文エラー・
+``DESCRIBE <iri>`` に付かない）。範囲が空でも、存在しない名前を捨て値として必ず付ける（E3: 引数も
+``FROM`` も無い問いは全部のグラフが見える）。足したあとは、``rdflib`` で読み直して、足した
+``FROM``／``FROM NAMED`` がちょうど範囲どおりかを確かめる（足し間違いは通さない）。
+
+* 既定グラフ（``FROM``）＝公開中の版・ハブ（今までの口の既定の読み方と同じ）
+* 名前つき（``FROM NAMED``）＝既定グラフの全部＋その ID の ``ontology/``・``meta/``・``moved/``＋線＋
+  共通の語彙＋3 つの目録（名前を挙げた ``GRAPH`` で読める）
+
+控え・出来た印・つないだ先の印・仮のグラフ・旗（``control``）・それ以外は入れない。
+
+外側が出来ていなければ（出来た印が無い・届かない・つないだ先の印が違う）、どの口も 503 で
+「準備中」を返す（内側へ読みに行かない・鍵の有無でも切り替えない）。
+
+外側の Oxigraph が時間切れにすると、200 のまま本文が途中で切れる。JSON として読めない・graph の
+本文が行の途中で切れている・時間の上限まで走ったものは、成功として返さず 504 にする。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import time
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from typing import Any, Final
+from urllib.parse import parse_qs
+
+import httpx
+from asterism import substrate
+from asterism.store_role import (
+    ROLE_OUTER,
+    STORE_ROLE_GRAPH,
+    STORE_ROLE_PREDICATE,
+    STORE_SUBJECT,
+)
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+from rdflib.plugins.sparql.parser import parseQuery
+from rdflib.plugins.sparql.parserutils import CompValue
+
+logger = logging.getLogger(__name__)
+
+# 外側の「出来た印」（outer_mirror が書く）。import すると写す役の部品を引き込むので、値を写す。
+# 値の食い違いは api/tests/test_outer_door.py が固定する。
+_OUTER_BUILT_GRAPH: Final[str] = substrate.LIFECYCLE_GRAPH_BASE + "outer-built"
+_BUILT_SUBJECT: Final[str] = "https://kumagallium.github.io/asterism/store/outer"
+_BUILT_AT: Final[str] = substrate.ASTERISM_NS + "builtAt"
+
+#: 範囲が空のときに付ける、存在しない名前（E3）
+VOID_GRAPH: Final[str] = "https://kumagallium.github.io/asterism/graph/void/outer-door-empty"
+
+QUERY_KINDS: Final[tuple[str, ...]] = ("select", "ask", "construct", "describe")
+_KIND_OF = {
+    "SelectQuery": "select",
+    "AskQuery": "ask",
+    "ConstructQuery": "construct",
+    "DescribeQuery": "describe",
+}
+
+DEFAULT_MAX_QUERY_CHARS: Final[int] = 20_000
+DEFAULT_MAX_CONCURRENT: Final[int] = 8
+DEFAULT_UPSTREAM_TIMEOUT_S: Final[float] = 60.0
+
+
+# ---------------------------------------------------------------------------
+# 断る（決まった形）
+
+
+class DoorError(Exception):
+    """戸口が断る・返せない。``code`` と ``message`` は決まった形で返す（上流の文字列は返さない）。"""
+
+    def __init__(self, status: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+
+    def response(self) -> JSONResponse:
+        return JSONResponse(
+            {"detail": {"code": self.code, "message": self.message}}, status_code=self.status
+        )
+
+
+class OuterNotReady(DoorError):
+    """外側が出来ていない（出来た印が無い・届かない・つないだ先の印が合わない）。"""
+
+    def __init__(self, state: str) -> None:
+        super().__init__(
+            503,
+            "outer_store.not_ready",
+            "外側のストアは準備中です。出来てから、もう一度お試しください",
+        )
+        self.state = state
+
+
+def _bad(code: str, message: str, status: int = 400) -> DoorError:
+    return DoorError(status, f"outer_door.{code}", message)
+
+
+# ---------------------------------------------------------------------------
+# 問いを読む
+
+
+@dataclass(frozen=True)
+class QueryShape:
+    kind: str  # select | ask | construct | describe
+    #: 利用者の ``FROM``／``FROM NAMED``（通さないので、いつも 0 のはず。検査用）
+    dataset_clauses: int = 0
+
+
+def _walk(node: object, found: set[str]) -> None:
+    """読み手が作った木を全部歩いて、部品の名前を集める（入れ子・EXISTS・部分問いの中も）。"""
+    stack: list[object] = [node]
+    seen = 0
+    while stack:
+        n = stack.pop()
+        seen += 1
+        if seen > 2_000_000:  # 病的な入力の保険
+            raise _bad("too_complex", "問いが複雑すぎます")
+        if isinstance(n, CompValue):
+            found.add(n.name)
+            stack.extend(n.values())
+        elif isinstance(n, dict):
+            stack.extend(n.values())
+        elif isinstance(n, (list, tuple, set, frozenset)):
+            stack.extend(n)
+        elif hasattr(n, "asList"):
+            stack.extend(n.asList())
+
+
+def inspect_query(text: str, *, max_chars: int = DEFAULT_MAX_QUERY_CHARS) -> QueryShape:
+    """問いを読んで、通す形かを決める。通さなければ :class:`DoorError`（400／413）。"""
+    q = (text or "").strip()
+    if not q:
+        raise _bad("empty_query", "問いが空です")
+    if len(q) > max_chars:
+        raise _bad(
+            "query_too_long", f"問いが長すぎます（上限 {max_chars} 文字）", status=413
+        )
+    try:
+        parsed = parseQuery(q)
+    except RecursionError as exc:
+        raise _bad("unreadable_query", "問いを読めませんでした") from exc
+    except Exception as exc:
+        # 読めない・更新・複数の文は、ここで落ちる
+        raise _bad(
+            "unreadable_query",
+            "読めない問いです。読むだけの問い（SELECT／ASK／CONSTRUCT／DESCRIBE）を 1 つだけ送ってください",
+        ) from exc
+    form = parsed[1]
+    kind = _KIND_OF.get(getattr(form, "name", ""))
+    if kind is None:
+        raise _bad("unreadable_query", "読むだけの問い（SELECT／ASK／CONSTRUCT／DESCRIBE）だけ送れます")
+    found: set[str] = set()
+    _walk(parsed, found)
+    if "ServiceGraphPattern" in found:
+        raise _bad("service_not_allowed", "SERVICE（他のストアへの問い合わせ）は使えません")
+    if "datasetClause" in form or "DatasetClause" in found:
+        raise _bad(
+            "dataset_clause_not_allowed",
+            "FROM／FROM NAMED は使えません（読める範囲は戸口が決めます）。GRAPH <名前> で名前を挙げて読めます",
+        )
+    return QueryShape(kind=kind)
+
+
+# ---------------------------------------------------------------------------
+# 範囲を足す（種類ごとの正しい位置）
+
+
+def _blank(query: str) -> str:
+    """コメント・文字列・IRI を同じ長さの空白にした写し（キーワードの探索用）。"""
+    return substrate._scan_view(query)
+
+
+_WORD_BOUNDARY_BEFORE = r"(?<![\w:.\-])"
+_WHERE = re.compile(_WORD_BOUNDARY_BEFORE + r"WHERE(?![\w:\-])", re.IGNORECASE)
+_SOLUTION_MODIFIER = re.compile(
+    _WORD_BOUNDARY_BEFORE + r"(?:GROUP|HAVING|ORDER|LIMIT|OFFSET|VALUES)(?![\w:\-])",
+    re.IGNORECASE,
+)
+_KEYWORD_AT = {
+    "construct": re.compile(r"CONSTRUCT(?![\w:\-])", re.IGNORECASE),
+}
+
+
+def _depth0_positions(view: str, pattern: re.Pattern[str], start: int = 0) -> list[int]:
+    """括弧（``()``・``{}``）の外にある ``pattern`` の位置。"""
+    depth = 0
+    out: list[int] = []
+    i = start
+    n = len(view)
+    ms = [m.start() for m in pattern.finditer(view, start)]
+    mset = set(ms)
+    while i < n:
+        ch = view[i]
+        if ch in "({[":
+            depth += 1
+        elif ch in ")}]":
+            depth -= 1
+        elif depth == 0 and i in mset:
+            out.append(i)
+        i += 1
+    return out
+
+
+def _first_top_brace(view: str, start: int) -> int:
+    depth_p = 0
+    for i in range(start, len(view)):
+        ch = view[i]
+        if ch == "(":
+            depth_p += 1
+        elif ch == ")":
+            depth_p -= 1
+        elif ch == "{" and depth_p == 0:
+            return i
+    return -1
+
+
+def _matching_brace(view: str, open_at: int) -> int:
+    depth = 0
+    for i in range(open_at, len(view)):
+        if view[i] == "{":
+            depth += 1
+        elif view[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def dataset_clause_position(query: str, kind: str) -> int:
+    """``FROM``／``FROM NAMED`` を足す位置（文字位置）。文法の ``DatasetClause*`` の場所:
+
+    * SELECT／ASK: 射影の次・``WHERE``（無ければ ``{``）の前
+    * CONSTRUCT: 雛形 ``{ … }`` の次・``WHERE``（無ければ ``{``）の前。``CONSTRUCT WHERE`` は ``WHERE`` の前
+    * DESCRIBE: 変数／IRI の並びの次。``WHERE`` があればその前・無ければ解の修飾（``ORDER`` など）か
+      問いの終わり
+    """
+    view = _blank(query)
+    scan_from = 0
+    if kind == "construct":
+        m = _KEYWORD_AT["construct"].search(view)
+        scan_from = m.end() if m else 0
+        nxt = scan_from
+        while nxt < len(view) and view[nxt].isspace():
+            nxt += 1
+        if nxt < len(view) and view[nxt] == "{":
+            close = _matching_brace(view, nxt)
+            if close != -1:
+                scan_from = close + 1
+    wheres = _depth0_positions(view, _WHERE, scan_from)
+    if wheres:
+        return wheres[0]
+    brace = _first_top_brace(view, scan_from)
+    if brace != -1:
+        return brace
+    if kind == "describe":
+        mods = _depth0_positions(view, _SOLUTION_MODIFIER, scan_from)
+        return mods[0] if mods else len(query)
+    raise _bad("unreadable_query", "問いの形を読めませんでした")
+
+
+def _iri_list(graphs: Iterable[str]) -> list[str]:
+    out: list[str] = []
+    for g in graphs:
+        if any(c in g for c in "<>\"{}|^`\\ \n\r\t"):
+            continue  # 名前に使えない文字（旗の行から来る物。安全側に落とす）
+        out.append(g)
+    return out
+
+
+def dataset_clause_text(default: list[str], named: list[str]) -> str:
+    d = _iri_list(default) or [VOID_GRAPH]
+    n = _iri_list(named) or [VOID_GRAPH]
+    return "".join(f"FROM <{g}>\n" for g in d) + "".join(f"FROM NAMED <{g}>\n" for g in n)
+
+
+def apply_scope(query: str, shape: QueryShape, default: list[str], named: list[str]) -> str:
+    """問いに範囲を足す。足したあとを読み直して、範囲がちょうど意図どおりかを確かめる。"""
+    clause = dataset_clause_text(default, named)
+    pos = dataset_clause_position(query, shape.kind)
+    prefix = query[:pos]
+    if prefix and not prefix[-1].isspace():
+        prefix += "\n"
+    suffix = query[pos:]
+    # DESCRIBE の末尾（WHERE も修飾も無い）の足しは、末尾のコメントの行に食われないように改行を挟む
+    out = f"{prefix}{clause}{suffix}"
+    want_d = _iri_list(default) or [VOID_GRAPH]
+    want_n = _iri_list(named) or [VOID_GRAPH]
+    try:
+        form = parseQuery(out)[1]
+        got = form["datasetClause"] if "datasetClause" in form else []  # noqa: SIM401  CompValue.get は別物
+        got_d = [str(c["default"]) for c in got if "default" in c]
+        got_n = [str(c["named"]) for c in got if "named" in c]
+    except Exception as exc:
+        raise _bad("scope_failed", "読む範囲を問いに足せませんでした", status=400) from exc
+    if got_d != want_d or got_n != want_n:
+        raise _bad("scope_failed", "読む範囲を問いに足せませんでした", status=400)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# 外側の旗から範囲を作る
+
+
+@dataclass(frozen=True)
+class OuterView:
+    """外側の今の姿。``state`` が ``ok`` のときだけ範囲が意味を持つ。"""
+
+    state: str  # ok | building | down
+    default: tuple[str, ...] = ()
+    named: tuple[str, ...] = ()
+    detail: str = ""
+    live_ids: tuple[str, ...] = field(default_factory=tuple)
+
+
+_VIEW_QUERY: Final[str] = (
+    "SELECT ?k ?a ?b WHERE {\n"
+    f"  {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ ?c <{substrate.STATUS_PREDICATE}> "
+    f'"{substrate.STATUS_PROMOTED}" . OPTIONAL {{ ?c <{substrate.LIVE_GRAPH_PREDICATE}> ?lg }} }} '
+    'BIND("c" AS ?k) BIND(?c AS ?a) BIND(?lg AS ?b) }\n'
+    '  UNION { GRAPH ?g {} BIND("g" AS ?k) BIND(?g AS ?a) }\n'
+    f'  UNION {{ GRAPH <{STORE_ROLE_GRAPH}> {{ <{STORE_SUBJECT}> <{STORE_ROLE_PREDICATE}> ?r }} '
+    'BIND("r" AS ?k) BIND(?r AS ?a) }\n'
+    f"  UNION {{ GRAPH <{_OUTER_BUILT_GRAPH}> {{ <{_BUILT_SUBJECT}> <{_BUILT_AT}> ?t }} "
+    'BIND("b" AS ?k) BIND(?t AS ?a) }\n'
+    "}"
+)
+
+_FIXED_NAMED: Final[tuple[str, ...]] = (
+    substrate.ALIGNMENT_GRAPH,
+    substrate.SHARED_VOCAB_GRAPH,
+    substrate.RELATION_CATALOG_GRAPH,
+    substrate.OPERATION_CATALOG_GRAPH,
+    substrate.SOURCE_CATALOG_GRAPH,
+)
+
+
+def build_view(rows: list[dict[str, Any]]) -> OuterView:
+    """1 回の問いで読んだ行から、外側の状態と読み範囲を決める（内側へは行かない）。"""
+    roles: set[str] = set()
+    built = False
+    names: set[str] = set()
+    flags: list[tuple[str, str | None]] = []
+    for b in rows:
+        k = b.get("k", {}).get("value")
+        a = b.get("a", {}).get("value", "")
+        if k == "r":
+            roles.add(a)
+        elif k == "b":
+            built = True
+        elif k == "g":
+            names.add(a)
+        elif k == "c":
+            lg = b.get("b", {}).get("value")
+            flags.append((a, lg))
+    if roles and roles != {ROLE_OUTER}:
+        return OuterView("down", detail="つないだ先の印が外側ではない")
+    if not roles or not built:
+        return OuterView("building", detail="出来た印がまだ無い")
+    live: set[str] = set()
+    ids: set[str] = set()
+    for key, lg in flags:
+        graph = lg or key
+        if graph in names:
+            live.add(graph)
+        did = substrate.dataset_id_of_key(key)
+        if did is not None:
+            ids.add(did)
+    default = set(live)
+    hubs = {g for g in names if substrate.is_hub_graph(g)}
+    default |= hubs
+    named = set(default)
+    for did in ids:
+        for g in (
+            substrate.ontology_graph_iri(did),
+            substrate.meta_graph_iri(did),
+            substrate.moved_graph_iri(did),
+        ):
+            if g in names:
+                named.add(g)
+    for g in _FIXED_NAMED:
+        if g in names:
+            named.add(g)
+    # 旗が公開と言う鍵のうち、版でなく固定のグラフ（線）は、既定グラフにも入れる（今までの読み方）
+    for key, lg in flags:
+        if key in _FIXED_NAMED and (lg or key) in names:
+            default.add(lg or key)
+    return OuterView(
+        "ok",
+        default=tuple(sorted(default)),
+        named=tuple(sorted(named | default)),
+        live_ids=tuple(sorted(ids)),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 戸口の本体
+
+
+@dataclass(frozen=True)
+class DoorSettings:
+    outer_url: str | None
+    max_query_chars: int = DEFAULT_MAX_QUERY_CHARS
+    max_concurrent: int = DEFAULT_MAX_CONCURRENT
+    #: 外側の Oxigraph の ``--timeout-s`` と同じ値（これ以上走ったら切れた物と見る）
+    upstream_timeout_s: float = DEFAULT_UPSTREAM_TIMEOUT_S
+
+    @classmethod
+    def from_env(cls, outer_url: str | None, env: dict[str, str] | None = None) -> DoorSettings:
+        e = env if env is not None else os.environ
+
+        def _num(name: str, default: float) -> float:
+            try:
+                v = float(e.get(name, "") or default)
+            except ValueError:
+                return default
+            return v if v > 0 else default
+
+        return cls(
+            outer_url=outer_url,
+            max_query_chars=int(_num("ASTERISM_OUTER_DOOR_MAX_QUERY_CHARS", DEFAULT_MAX_QUERY_CHARS)),
+            max_concurrent=int(_num("ASTERISM_OUTER_DOOR_MAX_CONCURRENT", DEFAULT_MAX_CONCURRENT)),
+            upstream_timeout_s=_num("ASTERISM_OUTER_DOOR_UPSTREAM_TIMEOUT_S", DEFAULT_UPSTREAM_TIMEOUT_S),
+        )
+
+
+_JSON = "application/sparql-results+json"
+
+
+class OuterDoor:
+    """外側を、範囲つきで読む。戸口の route・``/api/sparql``・``/describe``・アプリ内 MCP が共有する。"""
+
+    def __init__(
+        self,
+        settings: DoorSettings,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self.settings = settings
+        self._client: httpx.AsyncClient | None = None
+        self._owns = False
+        if settings.outer_url:
+            if client is not None:
+                self._client = client
+            else:
+                self._client = httpx.AsyncClient(
+                    base_url=settings.outer_url,
+                    timeout=httpx.Timeout(settings.upstream_timeout_s + 15.0, connect=5.0),
+                )
+                self._owns = True
+        self._active = 0
+
+    async def aclose(self) -> None:
+        if self._owns and self._client is not None:
+            await self._client.aclose()
+
+    # -- 状態 -------------------------------------------------------------------------------
+
+    async def view(self) -> OuterView:
+        if self._client is None:
+            return OuterView("unset", detail="外側のストアが設定されていない")
+        try:
+            r = await self._client.post(
+                "/query",
+                content=_VIEW_QUERY,
+                headers={"Content-Type": "application/sparql-query", "Accept": _JSON},
+            )
+            r.raise_for_status()
+            rows = r.json()["results"]["bindings"]
+        except (httpx.HTTPError, ValueError, KeyError):
+            return OuterView("down", detail="外側のストアに届かない")
+        return build_view(rows)
+
+    async def require_ready(self) -> OuterView:
+        v = await self.view()
+        if v.state != "ok":
+            raise OuterNotReady(v.state)
+        return v
+
+    # -- 読む -------------------------------------------------------------------------------
+
+    async def execute(
+        self,
+        text: str,
+        *,
+        accept_ntriples: bool = False,
+        narrow_default: Iterable[str] | None = None,
+        narrow_named: Iterable[str] | None = None,
+    ) -> tuple[QueryShape, str, str]:
+        """問いを通して外側へ流す。``(形, 本文, 内容の種類)`` を返す。
+
+        ``narrow_default``／``narrow_named`` は、読み範囲を**狭める**だけの引数（範囲との積。広げられない）。
+        型つきの道具が、1 つのデータセットだけを読むために使う（問いの本文には ``FROM`` を書けない）。
+        """
+        shape = inspect_query(text, max_chars=self.settings.max_query_chars)
+        if self._active >= self.settings.max_concurrent:
+            raise DoorError(
+                429, "outer_door.busy", "同時に走っている問いが上限です。少し待ってからもう一度どうぞ"
+            )
+        self._active += 1
+        try:
+            view = await self.require_ready()
+            default = list(view.default)
+            named = list(view.named)
+            if narrow_default is not None:
+                keep = set(narrow_default)
+                default = [g for g in default if g in keep]
+            if narrow_named is not None:
+                keep = set(narrow_named)
+                named = [g for g in named if g in keep]
+            scoped = apply_scope(text.strip(), shape, default, named)
+            return await self._send(scoped, shape, accept_ntriples=accept_ntriples)
+        finally:
+            self._active -= 1
+
+    async def _send(
+        self, scoped: str, shape: QueryShape, *, accept_ntriples: bool
+    ) -> tuple[QueryShape, str, str]:
+        assert self._client is not None
+        graph_kind = shape.kind in ("construct", "describe")
+        if graph_kind:
+            ctype = "application/n-triples" if accept_ntriples else "text/turtle"
+        else:
+            ctype = _JSON
+        started = time.monotonic()
+        try:
+            r = await self._client.post(
+                "/query",
+                content=scoped.encode("utf-8"),
+                headers={"Content-Type": "application/sparql-query", "Accept": ctype},
+            )
+        except httpx.TimeoutException as exc:
+            raise _bad("timeout", "外側のストアが時間内に答えませんでした", status=504) from exc
+        except httpx.HTTPError as exc:
+            raise OuterNotReady("down") from exc
+        elapsed = time.monotonic() - started
+        if r.status_code in (400, 413):
+            raise _bad("bad_query", "問いを実行できませんでした")
+        if r.status_code >= 500:
+            raise _bad("upstream_error", "外側のストアが問いに失敗しました", status=502)
+        if r.status_code != 200:
+            raise _bad("upstream_error", "外側のストアが問いに失敗しました", status=502)
+        body = r.text
+        if graph_kind:
+            truncated = elapsed >= self.settings.upstream_timeout_s - 1.0 or (
+                bool(body) and not body.endswith("\n")
+            )
+        else:
+            truncated = elapsed >= self.settings.upstream_timeout_s - 1.0
+            if not truncated:
+                try:
+                    r.json()
+                except ValueError:
+                    truncated = True
+        if truncated:
+            raise _bad(
+                "timeout",
+                "外側のストアの時間切れで、答えが途中で切れました。問いを絞ってください",
+                status=504,
+            )
+        return shape, body, ctype
+
+
+# ---------------------------------------------------------------------------
+# route
+
+
+def _door_of(app: FastAPI) -> OuterDoor:
+    door = getattr(app.state, "outer_door", None)
+    assert isinstance(door, OuterDoor)
+    return door
+
+
+_PROTO_DATASET_PARAMS: Final[tuple[str, ...]] = (
+    "default-graph-uri",
+    "named-graph-uri",
+    "using-graph-uri",
+    "using-named-graph-uri",
+)
+#: 読み範囲を狭めるだけの引数（範囲との積）。型つきの道具が、1 つのデータセットだけを読むのに使う
+NARROW_DEFAULT: Final[str] = "scope-default"
+NARROW_NAMED: Final[str] = "scope-named"
+
+
+@dataclass(frozen=True)
+class DoorRequest:
+    text: str
+    narrow_default: list[str] | None = None
+    narrow_named: list[str] | None = None
+
+
+def _narrow(multi: dict[str, list[str]], key: str) -> list[str] | None:
+    if key not in multi:
+        return None
+    return [g for g in multi[key] if g]
+
+
+def _check_params(names: Iterable[str]) -> None:
+    present = set(names)
+    for name in _PROTO_DATASET_PARAMS:
+        if name in present:
+            raise _bad(
+                "dataset_param_not_allowed", f"{name} は使えません（読める範囲は戸口が決めます）"
+            )
+    if "update" in present:
+        raise _bad("update_not_allowed", "更新は通りません")
+
+
+async def _read_request(request: Request) -> DoorRequest:
+    """GET の ``query``・POST の本文（``application/sparql-query``）・POST の form から問いを取る。
+    ``update``・プロトコルの読み範囲の引数（``default-graph-uri`` など）は断る。"""
+    qp = request.query_params
+    _check_params(qp.keys())
+    multi_q: dict[str, list[str]] = {k: qp.getlist(k) for k in qp}
+    if request.method == "GET":
+        q = qp.get("query")
+        if q is None:
+            raise _bad("empty_query", "問いが空です")
+        return DoorRequest(q, _narrow(multi_q, NARROW_DEFAULT), _narrow(multi_q, NARROW_NAMED))
+    raw = await request.body()
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _bad("unreadable_query", "問いを読めませんでした") from exc
+    if ctype == "application/sparql-query":
+        return DoorRequest(text, _narrow(multi_q, NARROW_DEFAULT), _narrow(multi_q, NARROW_NAMED))
+    if ctype == "application/x-www-form-urlencoded":
+        form = parse_qs(text, keep_blank_values=True)
+        _check_params(form.keys())
+        vals = form.get("query")
+        if not vals:
+            raise _bad("empty_query", "問いが空です")
+        return DoorRequest(vals[0], _narrow(form, NARROW_DEFAULT), _narrow(form, NARROW_NAMED))
+    if ctype == "application/sparql-update":
+        raise _bad("update_not_allowed", "更新は通りません")
+    raise _bad(
+        "unsupported_media_type",
+        "問いは application/sparql-query か form で送ってください",
+        status=415,
+    )
+
+
+def to_response(shape: QueryShape, body: str, ctype: str) -> Response:
+    return Response(body, media_type=ctype)
+
+
+def register_outer_door(app: FastAPI) -> None:
+    """``GET``／``POST /outer/query``（鍵なし・読むだけ）。更新の口（``/outer/update``・``/store``）は作らない。"""
+
+    async def _handle(request: Request) -> Response:
+        door = _door_of(app)
+        try:
+            req = await _read_request(request)
+            accept = (request.headers.get("accept") or "").lower()
+            shape, body, ctype = await door.execute(
+                req.text,
+                accept_ntriples="application/n-triples" in accept,
+                narrow_default=req.narrow_default,
+                narrow_named=req.narrow_named,
+            )
+        except DoorError as exc:
+            return exc.response()
+        except Exception:
+            logger.exception("outer door error")
+            return _bad("internal", "戸口の内部で失敗しました", status=500).response()
+        return to_response(shape, body, ctype)
+
+    app.add_api_route("/outer/query", _handle, methods=["GET", "POST"], include_in_schema=True)

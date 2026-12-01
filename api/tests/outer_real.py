@@ -27,7 +27,7 @@ def oxigraph_binary() -> str | None:
 
 
 class Proc:
-    def __init__(self, location: Path) -> None:
+    def __init__(self, location: Path, extra_args: list[str] | None = None) -> None:
         binary = oxigraph_binary()
         assert binary is not None
         with socket.socket() as s:
@@ -35,7 +35,15 @@ class Proc:
             self.port = int(s.getsockname()[1])
         self.url = f"http://127.0.0.1:{self.port}"
         self.proc = subprocess.Popen(
-            [binary, "serve", "--location", str(location), "--bind", f"127.0.0.1:{self.port}"],
+            [
+                binary,
+                "serve",
+                "--location",
+                str(location),
+                "--bind",
+                f"127.0.0.1:{self.port}",
+                *(extra_args or []),
+            ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
