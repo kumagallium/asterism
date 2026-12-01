@@ -44,6 +44,7 @@ from urllib.parse import parse_qs
 
 import httpx
 from asterism import substrate
+from asterism.sparql_canon import Canon, CanonError, Token, canonicalize
 from asterism.store_outer import OuterReadError
 from asterism.store_role import (
     ROLE_OUTER,
@@ -122,8 +123,8 @@ def _bad(code: str, message: str, status: int = 400) -> DoorError:
 @dataclass(frozen=True)
 class QueryShape:
     kind: str  # select | ask | construct | describe
-    #: 利用者の ``FROM``／``FROM NAMED``（通さないので、いつも 0 のはず。検査用）
-    dataset_clauses: int = 0
+    #: 自前の字句分けで書き直した正準形（送るのは、これに範囲を足した文だけ）
+    canon: Canon | None = None
 
 
 def _walk(node: object, found: set[str]) -> None:
@@ -146,17 +147,17 @@ def _walk(node: object, found: set[str]) -> None:
             stack.extend(n.asList())
 
 
-def inspect_query(text: str, *, max_chars: int = DEFAULT_MAX_QUERY_CHARS) -> QueryShape:
-    """問いを読んで、通す形かを決める。通さなければ :class:`DoorError`（400／413）。"""
-    q = (text or "").strip()
-    if not q:
-        raise _bad("empty_query", "問いが空です")
-    if len(q) > max_chars:
-        raise _bad(
-            "query_too_long", f"問いが長すぎます（上限 {max_chars} 文字）", status=413
-        )
+def _canon_of(text: str) -> Canon:
     try:
-        parsed = parseQuery(q)
+        return canonicalize(text)
+    except CanonError as exc:
+        raise _bad(exc.code, exc.message) from exc
+
+
+def _parse(text: str) -> tuple[Any, str | None, set[str]]:
+    """``rdflib`` で読む。``(木, 種類, 部品の名前)``。読めなければ :class:`DoorError`。"""
+    try:
+        parsed = parseQuery(text)
     except RecursionError as exc:
         raise _bad("unreadable_query", "問いを読めませんでした") from exc
     except Exception as exc:
@@ -165,116 +166,117 @@ def inspect_query(text: str, *, max_chars: int = DEFAULT_MAX_QUERY_CHARS) -> Que
             "unreadable_query",
             "読めない問いです。読むだけの問い（SELECT／ASK／CONSTRUCT／DESCRIBE）を 1 つだけ送ってください",
         ) from exc
-    form = parsed[1]
-    kind = _KIND_OF.get(getattr(form, "name", ""))
-    if kind is None:
-        raise _bad("unreadable_query", "読むだけの問い（SELECT／ASK／CONSTRUCT／DESCRIBE）だけ送れます")
     found: set[str] = set()
     _walk(parsed, found)
-    if "ServiceGraphPattern" in found:
+    return parsed, _KIND_OF.get(getattr(parsed[1], "name", "")), found
+
+
+def inspect_query(text: str, *, max_chars: int = DEFAULT_MAX_QUERY_CHARS) -> QueryShape:
+    """問いを自前の字句で正準形にし、通す形かを決める。通さなければ :class:`DoorError`（400／413）。"""
+    q = (text or "").strip()
+    if not q:
+        raise _bad("empty_query", "問いが空です")
+    if len(q) > max_chars:
+        raise _bad(
+            "query_too_long", f"問いが長すぎます（上限 {max_chars} 文字）", status=413
+        )
+    canon = _canon_of(q)
+    # コードの字句の上で決める（文字列・IRI の中身は見ない。変数 ?from・接頭辞つき名前 ex:from は語ではない）
+    words = canon.words()
+    if "service" in words:
         raise _bad("service_not_allowed", "SERVICE（他のストアへの問い合わせ）は使えません")
-    if "datasetClause" in form or "DatasetClause" in found:
+    if "from" in words:
         raise _bad(
             "dataset_clause_not_allowed",
             "FROM／FROM NAMED は使えません（読める範囲は戸口が決めます）。GRAPH <名前> で名前を挙げて読めます",
         )
-    return QueryShape(kind=kind)
+    parsed, kind, found = _parse(canon.text)
+    if kind is None:
+        raise _bad("unreadable_query", "読むだけの問い（SELECT／ASK／CONSTRUCT／DESCRIBE）だけ送れます")
+    if "ServiceGraphPattern" in found:
+        raise _bad("service_not_allowed", "SERVICE（他のストアへの問い合わせ）は使えません")
+    if "datasetClause" in parsed[1] or "DatasetClause" in found:
+        raise _bad(
+            "dataset_clause_not_allowed",
+            "FROM／FROM NAMED は使えません（読める範囲は戸口が決めます）。GRAPH <名前> で名前を挙げて読めます",
+        )
+    return QueryShape(kind=kind, canon=canon)
 
 
 # ---------------------------------------------------------------------------
-# 範囲を足す（種類ごとの正しい位置）
+# 範囲を足す（種類ごとの正しい位置・字句の列の上で決める）
+
+_MODIFIER_WORDS = frozenset({"group", "having", "order", "limit", "offset", "values"})
 
 
-def _blank(query: str) -> str:
-    """コメント・文字列・IRI を同じ長さの空白にした写し（キーワードの探索用）。"""
-    return substrate._scan_view(query)
-
-
-_WORD_BOUNDARY_BEFORE = r"(?<![\w:.\-])"
-_WHERE = re.compile(_WORD_BOUNDARY_BEFORE + r"WHERE(?![\w:\-])", re.IGNORECASE)
-_SOLUTION_MODIFIER = re.compile(
-    _WORD_BOUNDARY_BEFORE + r"(?:GROUP|HAVING|ORDER|LIMIT|OFFSET|VALUES)(?![\w:\-])",
-    re.IGNORECASE,
-)
-_KEYWORD_AT = {
-    "construct": re.compile(r"CONSTRUCT(?![\w:\-])", re.IGNORECASE),
-}
-
-
-def _depth0_positions(view: str, pattern: re.Pattern[str], start: int = 0) -> list[int]:
-    """括弧（``()``・``{}``）の外にある ``pattern`` の位置。"""
+def _depth0(tokens: tuple[Token, ...], start: int = 0) -> list[tuple[int, Token]]:
+    """括弧（``()``・``{}``）の外にある字句（空白を除く）の ``(位置, 字句)``。"""
     depth = 0
-    out: list[int] = []
-    i = start
-    n = len(view)
-    ms = [m.start() for m in pattern.finditer(view, start)]
-    mset = set(ms)
-    while i < n:
-        ch = view[i]
-        if ch in "({[":
+    out: list[tuple[int, Token]] = []
+    for i in range(start, len(tokens)):
+        t = tokens[i]
+        if t.kind == "ws":
+            continue
+        if t.kind == "punct" and t.text in "({[":
+            if depth == 0:
+                out.append((i, t))
             depth += 1
-        elif ch in ")}]":
+            continue
+        if t.kind == "punct" and t.text in ")}]":
             depth -= 1
-        elif depth == 0 and i in mset:
-            out.append(i)
-        i += 1
+            if depth == 0:
+                out.append((i, t))
+            continue
+        if depth == 0:
+            out.append((i, t))
     return out
 
 
-def _first_top_brace(view: str, start: int) -> int:
-    depth_p = 0
-    for i in range(start, len(view)):
-        ch = view[i]
-        if ch == "(":
-            depth_p += 1
-        elif ch == ")":
-            depth_p -= 1
-        elif ch == "{" and depth_p == 0:
-            return i
-    return -1
+def _is_word(t: Token, word: str) -> bool:
+    return t.kind == "word" and _kw(t.text) == word
 
 
-def _matching_brace(view: str, open_at: int) -> int:
-    depth = 0
-    for i in range(open_at, len(view)):
-        if view[i] == "{":
-            depth += 1
-        elif view[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return i
-    return -1
+def _kw(text: str) -> str | None:
+    if ":" in text:
+        return None
+    w = text.rstrip(".-")
+    return w.lower() if w.isalpha() else None
 
 
-def dataset_clause_position(query: str, kind: str) -> int:
-    """``FROM``／``FROM NAMED`` を足す位置（文字位置）。文法の ``DatasetClause*`` の場所:
+def dataset_clause_position(canon: Canon, kind: str) -> int:
+    """``FROM``／``FROM NAMED`` を足す位置（字句の列の添字）。文法の ``DatasetClause*`` の場所:
 
     * SELECT／ASK: 射影の次・``WHERE``（無ければ ``{``）の前
     * CONSTRUCT: 雛形 ``{ … }`` の次・``WHERE``（無ければ ``{``）の前。``CONSTRUCT WHERE`` は ``WHERE`` の前
-    * DESCRIBE: 変数／IRI の並びの次。``WHERE`` があればその前・無ければ解の修飾（``ORDER`` など）か
-      問いの終わり
+    * DESCRIBE: 変数／IRI の並びの次。``WHERE``（無ければ ``{``）があればその前・無ければ解の修飾
+      （``ORDER``・``VALUES`` など）か問いの終わり
     """
-    view = _blank(query)
-    scan_from = 0
+    tokens = canon.tokens
+    top = _depth0(tokens)
+    start_idx = 0
     if kind == "construct":
-        m = _KEYWORD_AT["construct"].search(view)
-        scan_from = m.end() if m else 0
-        nxt = scan_from
-        while nxt < len(view) and view[nxt].isspace():
-            nxt += 1
-        if nxt < len(view) and view[nxt] == "{":
-            close = _matching_brace(view, nxt)
-            if close != -1:
-                scan_from = close + 1
-    wheres = _depth0_positions(view, _WHERE, scan_from)
-    if wheres:
-        return wheres[0]
-    brace = _first_top_brace(view, scan_from)
-    if brace != -1:
-        return brace
+        for j, (i, t) in enumerate(top):
+            if _is_word(t, "construct"):
+                nxt = top[j + 1] if j + 1 < len(top) else None
+                if nxt is not None and nxt[1].kind == "punct" and nxt[1].text == "{":
+                    # 雛形の閉じ ``}`` の次から探す
+                    close = next((k for k, tk in top[j + 2 :] if tk.text == "}" and tk.kind == "punct"), None)
+                    if close is None:
+                        raise _bad("scope_failed", "読む範囲を問いに足せませんでした")
+                    start_idx = close + 1
+                else:
+                    start_idx = i + 1
+                break
+    for i, t in top:
+        if i < start_idx:
+            continue
+        if _is_word(t, "where") or (t.kind == "punct" and t.text == "{"):
+            return i
+        # DESCRIBE は WHERE を省ける: 先に解の修飾（``VALUES ?x { … }`` の ``{`` を本体と取り違えない）
+        if kind == "describe" and t.kind == "word" and _kw(t.text) in _MODIFIER_WORDS:
+            return i
     if kind == "describe":
-        mods = _depth0_positions(view, _SOLUTION_MODIFIER, scan_from)
-        return mods[0] if mods else len(query)
+        return len(tokens)
     raise _bad("unreadable_query", "問いの形を読めませんでした")
 
 
@@ -294,25 +296,28 @@ def dataset_clause_text(default: list[str], named: list[str]) -> str:
 
 
 def apply_scope(query: str, shape: QueryShape, default: list[str], named: list[str]) -> str:
-    """問いに範囲を足す。足したあとを読み直して、範囲がちょうど意図どおりかを確かめる。"""
+    """正準形に範囲を足した文を作る。足したあとを ``rdflib`` で読み直し、(a) 種類が同じ (b) ``SERVICE`` が
+    無い (c) データセットの節が、足した ``FROM``／``FROM NAMED`` とちょうど同じ、を確かめる。
+    どれかが外れたら :class:`DoorError`（送らない・素通しの fallback は無い）。**送る文はこの戻り値だけ。**"""
+    canon = shape.canon if shape.canon is not None else _canon_of(query.strip())
     clause = dataset_clause_text(default, named)
-    pos = dataset_clause_position(query, shape.kind)
-    prefix = query[:pos]
-    if prefix and not prefix[-1].isspace():
-        prefix += "\n"
-    suffix = query[pos:]
-    # DESCRIBE の末尾（WHERE も修飾も無い）の足しは、末尾のコメントの行に食われないように改行を挟む
-    out = f"{prefix}{clause}{suffix}"
+    pos = dataset_clause_position(canon, shape.kind)
+    before = "".join(t.text for t in canon.tokens[:pos])
+    after = "".join(t.text for t in canon.tokens[pos:])
+    if before and not before[-1].isspace():
+        before += "\n"
+    out = f"{before}{clause}{after}"
     want_d = _iri_list(default) or [VOID_GRAPH]
     want_n = _iri_list(named) or [VOID_GRAPH]
     try:
-        form = parseQuery(out)[1]
+        parsed, kind, found = _parse(out)
+        form = parsed[1]
         got = form["datasetClause"] if "datasetClause" in form else []  # noqa: SIM401  CompValue.get は別物
         got_d = [str(c["default"]) for c in got if "default" in c]
         got_n = [str(c["named"]) for c in got if "named" in c]
     except Exception as exc:
         raise _bad("scope_failed", "読む範囲を問いに足せませんでした", status=400) from exc
-    if got_d != want_d or got_n != want_n:
+    if kind != shape.kind or "ServiceGraphPattern" in found or got_d != want_d or got_n != want_n:
         raise _bad("scope_failed", "読む範囲を問いに足せませんでした", status=400)
     return out
 
@@ -527,7 +532,7 @@ class OuterDoor:
             if narrow_named is not None:
                 keep = set(narrow_named)
                 named = [g for g in named if g in keep]
-            scoped = apply_scope(text.strip(), shape, default, named)
+            scoped = apply_scope(text, shape, default, named)
             return await self._send(scoped, shape, accept_ntriples=accept_ntriples)
         finally:
             self._active -= 1
@@ -638,10 +643,27 @@ class DoorRequest:
     narrow_named: list[str] | None = None
 
 
+_IRI_OK = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:[^<>\"{}|^`\\\x00-\x20]*")
+
+
 def _narrow(multi: dict[str, list[str]], key: str) -> list[str] | None:
     if key not in multi:
         return None
-    return [g for g in multi[key] if g]
+    out = [g for g in multi[key] if g]
+    for g in out:
+        if not _IRI_OK.fullmatch(g):
+            raise _bad("bad_scope_param", f"{key} の値は IRI の形で渡してください")
+    return out
+
+
+def _both(a: list[str] | None, b: list[str] | None) -> list[str] | None:
+    """URL の引数と form の引数の両方を掛ける（どちらか一方だけが黙って無視されない）。"""
+    if a is None:
+        return b
+    if b is None:
+        return a
+    keep = set(b)
+    return [g for g in a if g in keep]
 
 
 def _check_params(names: Iterable[str]) -> None:
@@ -680,7 +702,11 @@ async def _read_request(request: Request) -> DoorRequest:
         vals = form.get("query")
         if not vals:
             raise _bad("empty_query", "問いが空です")
-        return DoorRequest(vals[0], _narrow(form, NARROW_DEFAULT), _narrow(form, NARROW_NAMED))
+        return DoorRequest(
+            vals[0],
+            _both(_narrow(multi_q, NARROW_DEFAULT), _narrow(form, NARROW_DEFAULT)),
+            _both(_narrow(multi_q, NARROW_NAMED), _narrow(form, NARROW_NAMED)),
+        )
     if ctype == "application/sparql-update":
         raise _bad("update_not_allowed", "更新は通りません")
     raise _bad(

@@ -683,11 +683,11 @@ def test_a_scope_that_cannot_be_placed_or_reread_is_refused_not_passed_through(m
     app, sent = _counting_door()
     with TestClient(app) as c:
         # 足す位置を決められない（位置が壊れる）→ 足したあとの読み直しで合わず、断る
-        monkeypatch.setattr(outer_door, "dataset_clause_position", lambda query, kind: len(query))
+        monkeypatch.setattr(outer_door, "dataset_clause_position", lambda canon, kind: len(canon.tokens))
         r = q(c, "SELECT * WHERE { ?s ?p ?o } LIMIT 1")
         assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.scope_failed"
         # 足す位置の処理が例外を出す → 元の問いを流す fallback は無い（500・送らない）
-        def boom(query: str, kind: str) -> int:
+        def boom(canon: object, kind: str) -> int:
             raise RuntimeError("boom")
 
         monkeypatch.setattr(outer_door, "dataset_clause_position", boom)

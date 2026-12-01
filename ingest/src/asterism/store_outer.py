@@ -20,7 +20,6 @@ togomcp・MCP フロントなど）が受け取れるのは、この型だけ（
 from __future__ import annotations
 
 import json
-import re
 from typing import Any, Final, Protocol
 
 import httpx
@@ -69,38 +68,47 @@ class QueryTransport(Protocol):
 # ---------------------------------------------------------------------------
 # 道具が組み立てた FROM を、問いの本文から外す（戸口は問いの FROM を断るので）
 
-_FROM_AT = re.compile(r"(?<![\w:.\-])FROM(?![\w:\-])", re.IGNORECASE)
-_FROM_IRI = re.compile(r"\s*(NAMED\b\s*)?<([^<>\"{}|^`\\\s]+)>", re.IGNORECASE)
-
-
 def split_dataset_clauses(query: str) -> tuple[str, list[str] | None, list[str] | None]:
     """問いから ``FROM``／``FROM NAMED`` を外す。``(本文, 既定の一覧, 名前つきの一覧)``。
 
-    どちらも無ければ ``(そのまま, None, None)``。**1 つでも在れば、SPARQL の決まりどおり、書いていない側は
-    空**（``FROM`` だけなら名前つきは空・``FROM NAMED`` だけなら既定は空）。``<IRI>`` の形でない
-    ``FROM`` が 1 つでも在れば、何も外さずそのまま返す（戸口が断る）。
+    自前の字句分け（:mod:`asterism.sparql_canon`）の上で外す（変数 ``?from``・接頭辞つき名前 ``ex:from`` は
+    語ではない）。本文は正準形（コメント無し・文字列は決まった形）。どちらも無ければ ``(正準形, None, None)``。
+    **1 つでも在れば、SPARQL の決まりどおり、書いていない側は空**。字句に分けられない問い・
+    ``FROM`` の次が ``<IRI>`` でない問いは、何も外さず元のまま返す（戸口が断る）。
     """
-    from asterism.substrate import _scan_view  # 同じ読み方（コメント・文字列・IRI を空白にする）
+    from asterism.sparql_canon import CanonError, canonicalize
 
-    view = _scan_view(query)
-    spans: list[tuple[int, int]] = []
+    try:
+        canon = canonicalize(query)
+    except CanonError:
+        return query, None, None
+    toks = canon.tokens
+    drop: set[int] = set()
     default: list[str] = []
     named: list[str] = []
-    for m in _FROM_AT.finditer(view):
-        im = _FROM_IRI.match(query, m.end())
-        if im is None:
-            return query, None, None
-        (named if im.group(1) else default).append(im.group(2))
-        spans.append((m.start(), im.end()))
-    if not spans:
-        return query, None, None
-    out: list[str] = []
-    pos = 0
-    for a, b in spans:
-        out.append(query[pos:a])
-        pos = b
-    out.append(query[pos:])
-    return "".join(out), default, named
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t.kind == "word" and t.text.rstrip(".-").lower() == "from" and ":" not in t.text:
+            j = i + 1
+            while j < len(toks) and toks[j].kind == "ws":
+                j += 1
+            is_named = False
+            if j < len(toks) and toks[j].kind == "word" and toks[j].text.lower() == "named":
+                is_named = True
+                j += 1
+                while j < len(toks) and toks[j].kind == "ws":
+                    j += 1
+            if j >= len(toks) or toks[j].kind != "iri":
+                return query, None, None
+            (named if is_named else default).append(toks[j].text[1:-1])
+            drop.update(range(i, j + 1))
+            i = j + 1
+            continue
+        i += 1
+    if not drop:
+        return canon.text, None, None
+    return "".join(t.text for k, t in enumerate(toks) if k not in drop), default, named
 
 
 class HttpDoorTransport:
