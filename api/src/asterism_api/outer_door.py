@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -43,7 +44,14 @@ from urllib.parse import parse_qs
 
 import httpx
 from asterism import substrate
-from asterism.sparql_canon import Canon, CanonError, Token, canonicalize
+from asterism.sparql_canon import (
+    DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_TOKENS,
+    Canon,
+    CanonError,
+    Token,
+    canonicalize,
+)
 from asterism.store_outer import OuterReadError
 from asterism.store_role import (
     ROLE_OUTER,
@@ -75,7 +83,15 @@ _KIND_OF = {
     "DescribeQuery": "describe",
 }
 
-DEFAULT_MAX_QUERY_CHARS: Final[int] = 20_000
+#: 問いの長さの上限（既定）。rdflib の読みは最悪の入力（同じ式を何重にも入れ子にした物）で 1 KB あたり
+#: 約 0.27 秒（実測・12 KB で 3.3 秒）。8,000 文字なら最悪でも 1 回の読みがおよそ 2 秒に収まる。
+DEFAULT_MAX_QUERY_CHARS: Final[int] = 8_000
+#: 読みを走らせる専用のスレッドの数（同時に走る読みの数）と、待ってよい数。超えたら 429 の決まった形
+DEFAULT_PARSE_WORKERS: Final[int] = 2
+DEFAULT_PARSE_QUEUE: Final[int] = 8
+#: 専用のスレッドのスタック（再帰の深い読みが落ちないように）と、そのための再帰の上限
+PARSE_STACK_BYTES: Final[int] = 256 * 1024 * 1024
+PARSE_RECURSION_LIMIT: Final[int] = 20_000
 DEFAULT_MAX_CONCURRENT: Final[int] = 8
 DEFAULT_UPSTREAM_TIMEOUT_S: Final[float] = 60.0
 
@@ -157,9 +173,11 @@ def _walk(node: object, found: set[str]) -> None:
             stack.extend(n.asList())
 
 
-def _canon_of(text: str) -> Canon:
+def _canon_of(
+    text: str, *, max_tokens: int = DEFAULT_MAX_TOKENS, max_depth: int = DEFAULT_MAX_DEPTH
+) -> Canon:
     try:
-        return canonicalize(text)
+        return canonicalize(text, max_tokens=max_tokens, max_depth=max_depth)
     except CanonError as exc:
         raise _bad(exc.code, exc.message) from exc
 
@@ -181,10 +199,59 @@ def _parse(text: str) -> tuple[Any, str | None, set[str]]:
     return parsed, _KIND_OF.get(getattr(parsed[1], "name", "")), found
 
 
-def _extract_from(canon: Canon) -> tuple[Canon, list[str] | None, list[str] | None]:
-    """正準形の字句の上で、最上位の ``FROM``／``FROM NAMED <IRI>`` を取り出して外す。"""
+_UNREADABLE = (
+    "読めない問いです。読むだけの問い（SELECT／ASK／CONSTRUCT／DESCRIBE）を 1 つだけ送ってください"
+)
+
+
+def _lexical_kind(canon: Canon) -> str:
+    """字句の上で、問いの種類（最上位で最初の ``SELECT``／``ASK``／``CONSTRUCT``／``DESCRIBE``）を決める。
+    前置き（``PREFIX``・``BASE``）は飛ばす。それ以外から始まる物（更新・語でない物）・括弧の
+    つり合わない物・最上位の ``;``（複数の文）は断る。"""
+    depth = 0
+    for t in canon.tokens:
+        if t.kind == "punct":
+            if t.text in "({[":
+                depth += 1
+            elif t.text in ")}]":
+                depth -= 1
+                if depth < 0:
+                    raise _bad("unreadable_query", _UNREADABLE)
+            elif t.text == ";" and depth == 0:
+                raise _bad("unreadable_query", _UNREADABLE)
+    if depth != 0:
+        raise _bad("unreadable_query", _UNREADABLE)
+    toks = [t for t in canon.tokens if t.kind != "ws"]
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        w = _kw(t.text) if t.kind == "word" else None
+        if w == "prefix":  # PREFIX name: <iri>
+            i += 3
+            continue
+        if w == "base":  # BASE <iri>
+            i += 2
+            continue
+        if w in _KIND_WORDS:
+            return _KIND_WORDS[w]
+        break
+    raise _bad("unreadable_query", _UNREADABLE)
+
+
+_KIND_WORDS = {"select": "select", "ask": "ask", "construct": "construct", "describe": "describe"}
+
+
+def _extract_from(
+    canon: Canon, kind: str
+) -> tuple[Canon, list[str] | None, list[str] | None]:
+    """正準形の字句の上で、最上位の ``FROM``／``FROM NAMED <IRI>`` を取り出して外す。
+    文法どおり、書いてよい位置は**射影のあと・``WHERE``（か最初の群れ）の前**だけ。"""
     toks = canon.tokens
     top = {i for i, _ in _depth0(toks)}
+    try:
+        body_at = dataset_clause_position(canon, kind)
+    except DoorError:
+        body_at = len(toks)
     drop: set[int] = set()
     default: list[str] = []
     named: list[str] = []
@@ -196,7 +263,7 @@ def _extract_from(canon: Canon) -> tuple[Canon, list[str] | None, list[str] | No
     while i < len(toks):
         t = toks[i]
         if t.kind == "word" and ":" not in t.text and _kw(t.text) == "from":
-            if i not in top:
+            if i not in top or i >= body_at:
                 raise refuse
             j = i + 1
             while j < len(toks) and toks[j].kind == "ws":
@@ -220,7 +287,13 @@ def _extract_from(canon: Canon) -> tuple[Canon, list[str] | None, list[str] | No
     return Canon(kept), default, named
 
 
-def inspect_query(text: str, *, max_chars: int = DEFAULT_MAX_QUERY_CHARS) -> QueryShape:
+def inspect_query(
+    text: str,
+    *,
+    max_chars: int = DEFAULT_MAX_QUERY_CHARS,
+    max_tokens: int = DEFAULT_MAX_TOKENS,
+    max_depth: int = DEFAULT_MAX_DEPTH,
+) -> QueryShape:
     """問いを自前の字句で正準形にし、通す形かを決める。通さなければ :class:`DoorError`（400／413）。"""
     q = (text or "").strip()
     if not q:
@@ -229,23 +302,14 @@ def inspect_query(text: str, *, max_chars: int = DEFAULT_MAX_QUERY_CHARS) -> Que
         raise _bad(
             "query_too_long", f"問いが長すぎます（上限 {max_chars} 文字）", status=413
         )
-    canon = _canon_of(q)
-    # コードの字句の上で決める（文字列・IRI の中身は見ない。変数 ?from・接頭辞つき名前 ex:from は語ではない）
+    canon = _canon_of(q, max_tokens=max_tokens, max_depth=max_depth)
+    # ここまでは字句の上だけで決める（rdflib では読まない。読むのは、範囲を足した最終の文の 1 回だけ）
     if "service" in canon.words():
         raise _bad("service_not_allowed", "SERVICE（他のストアへの問い合わせ）は使えません")
+    kind = _lexical_kind(canon)
     # 最上位の FROM／FROM NAMED は、戸口の範囲との積として扱う（取り出して文から外す）。
-    # 最上位でない FROM の語・``<IRI>`` でない FROM は断る。
-    canon, user_default, user_named = _extract_from(canon)
-    parsed, kind, found = _parse(canon.text)
-    if kind is None:
-        raise _bad("unreadable_query", "読むだけの問い（SELECT／ASK／CONSTRUCT／DESCRIBE）だけ送れます")
-    if "ServiceGraphPattern" in found:
-        raise _bad("service_not_allowed", "SERVICE（他のストアへの問い合わせ）は使えません")
-    if "datasetClause" in parsed[1] or "DatasetClause" in found:
-        raise _bad(
-            "dataset_clause_not_allowed",
-            "FROM／FROM NAMED は使えません（読める範囲は戸口が決めます）。GRAPH <名前> で名前を挙げて読めます",
-        )
+    # 射影のあと・WHERE（か最初の群れ）の前以外の FROM の語・``<IRI>`` でない FROM は断る。
+    canon, user_default, user_named = _extract_from(canon, kind)
     return QueryShape(
         kind=kind,
         canon=canon,
@@ -360,8 +424,9 @@ def apply_scope(query: str, shape: QueryShape, default: list[str], named: list[s
     out = f"{before}{clause}{after}"
     want_d = _iri_list(default) or [VOID_GRAPH]
     want_n = _iri_list(named) or [VOID_GRAPH]
+    # rdflib で読むのは、この最終の文の 1 回だけ（読めなければ、呼び手の問いが読めない物）
+    parsed, kind, found = _parse(out)
     try:
-        parsed, kind, found = _parse(out)
         form = parsed[1]
         got = form["datasetClause"] if "datasetClause" in form else []  # noqa: SIM401  CompValue.get は別物
         got_d = [str(c["default"]) for c in got if "default" in c]
@@ -500,6 +565,10 @@ class DoorSettings:
     outer_url: str | None
     max_query_chars: int = DEFAULT_MAX_QUERY_CHARS
     max_concurrent: int = DEFAULT_MAX_CONCURRENT
+    parse_workers: int = DEFAULT_PARSE_WORKERS
+    parse_queue: int = DEFAULT_PARSE_QUEUE
+    max_tokens: int = DEFAULT_MAX_TOKENS
+    max_depth: int = DEFAULT_MAX_DEPTH
     #: 外側の Oxigraph の ``--timeout-s`` と同じ値（これ以上走ったら切れた物と見る）
     upstream_timeout_s: float = DEFAULT_UPSTREAM_TIMEOUT_S
 
@@ -518,11 +587,105 @@ class DoorSettings:
             outer_url=outer_url,
             max_query_chars=int(_num("ASTERISM_OUTER_DOOR_MAX_QUERY_CHARS", DEFAULT_MAX_QUERY_CHARS)),
             max_concurrent=int(_num("ASTERISM_OUTER_DOOR_MAX_CONCURRENT", DEFAULT_MAX_CONCURRENT)),
+            parse_workers=int(_num("ASTERISM_OUTER_DOOR_PARSE_WORKERS", DEFAULT_PARSE_WORKERS)),
+            parse_queue=int(_num("ASTERISM_OUTER_DOOR_PARSE_QUEUE", DEFAULT_PARSE_QUEUE)),
+            max_tokens=int(_num("ASTERISM_OUTER_DOOR_MAX_TOKENS", DEFAULT_MAX_TOKENS)),
+            max_depth=int(_num("ASTERISM_OUTER_DOOR_MAX_DEPTH", DEFAULT_MAX_DEPTH)),
             upstream_timeout_s=_num("ASTERISM_OUTER_DOOR_UPSTREAM_TIMEOUT_S", DEFAULT_UPSTREAM_TIMEOUT_S),
         )
 
 
 _JSON = "application/sparql-results+json"
+
+
+class _ParsePool:
+    """rdflib の読みを、イベントループの外（専用のスレッド）で走らせる。
+
+    * 同時に走る数を ``workers`` に絞り、待ちが ``queue`` を超えたら 429（``busy``）
+    * スレッドは大きいスタックで起こし（``PARSE_STACK_BYTES``）、再帰の上限を ``PARSE_RECURSION_LIMIT`` に
+      上げる（1 つの ``{}`` に文が数百本在る正当な問いが ``RecursionError`` にならない）。
+      **``sys.setrecursionlimit`` はプロセス全体の値**で、起動時にこの値より低ければ 1 度だけ上げる（ADR §14.1）。
+    """
+
+    def __init__(self, workers: int, queue: int) -> None:
+        import queue as _q
+        import threading
+
+        self._jobs: _q.Queue[Any] = _q.Queue()
+        self._workers = max(1, workers)
+        self._max_waiting = max(0, queue)
+        self._busy = 0
+        self._waiting = 0
+        self._lock = threading.Lock()
+        self._threads: list[Any] = []
+        self._closed = False
+
+    def _start(self) -> None:
+        """最初の読みの前に、スレッドを起こす（使わない戸口は、スレッドも大きいスタックも持たない）。"""
+        import threading
+
+        if self._threads:
+            return
+        if sys.getrecursionlimit() < PARSE_RECURSION_LIMIT:
+            sys.setrecursionlimit(PARSE_RECURSION_LIMIT)
+        prev = threading.stack_size()
+        try:
+            threading.stack_size(PARSE_STACK_BYTES)
+            self._threads = [
+                threading.Thread(target=self._loop, name=f"outer-door-parse-{i}", daemon=True)
+                for i in range(self._workers)
+            ]
+            for t in self._threads:
+                t.start()
+        finally:
+            threading.stack_size(prev)
+
+    def _loop(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            fut, loop, fn, args = job
+            try:
+                res = fn(*args)
+            except BaseException as exc:
+                loop.call_soon_threadsafe(_set_exc, fut, exc)
+            else:
+                loop.call_soon_threadsafe(_set_res, fut, res)
+
+    async def run(self, fn: Any, *args: Any) -> Any:
+        import asyncio
+
+        with self._lock:
+            if self._waiting >= self._workers + self._max_waiting:
+                raise DoorError(
+                    429, "outer_door.busy", "読みの待ちが上限です。少し待ってからもう一度どうぞ"
+                )
+            self._waiting += 1
+            self._start()
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[Any] = loop.create_future()
+        self._jobs.put((fut, loop, fn, args))
+        try:
+            return await fut
+        finally:
+            with self._lock:
+                self._waiting -= 1
+
+    def close(self) -> None:
+        self._closed = True
+        for _ in self._threads:
+            self._jobs.put(None)
+
+
+def _set_res(fut: Any, res: Any) -> None:
+    if not fut.done():
+        fut.set_result(res)
+
+
+def _set_exc(fut: Any, exc: BaseException) -> None:
+    if not fut.done():
+        fut.set_exception(exc)
 
 
 class OuterDoor:
@@ -547,8 +710,10 @@ class OuterDoor:
                 )
                 self._owns = True
         self._active = 0
+        self._pool = _ParsePool(settings.parse_workers, settings.parse_queue)
 
     async def aclose(self) -> None:
+        self._pool.close()
         if self._owns and self._client is not None:
             await self._client.aclose()
 
@@ -588,7 +753,12 @@ class OuterDoor:
         呼び手が最上位に書いた ``FROM``／``FROM NAMED`` は、戸口の範囲（名前つきの範囲）との積にする
         （広げられない。範囲の外の名前を 1 つでも含めば 400）。書いていない側は、SPARQL の決まりどおり空。
         """
-        shape = inspect_query(text, max_chars=self.settings.max_query_chars)
+        shape = inspect_query(
+            text,
+            max_chars=self.settings.max_query_chars,
+            max_tokens=self.settings.max_tokens,
+            max_depth=self.settings.max_depth,
+        )
         if self._active >= self.settings.max_concurrent:
             raise DoorError(
                 429, "outer_door.busy", "同時に走っている問いが上限です。少し待ってからもう一度どうぞ"
@@ -608,7 +778,8 @@ class OuterDoor:
                     )
                 default = list(dict.fromkeys(shape.user_default or ()))
                 named = list(dict.fromkeys(shape.user_named or ()))
-            scoped = apply_scope(text, shape, default, named)
+            # 範囲を足して読み直す（rdflib の読みはここだけ・専用のスレッドで走らせる）
+            scoped = await self._pool.run(apply_scope, text, shape, default, named)
             return await self._send(scoped, shape, accept_ntriples=accept_ntriples)
         finally:
             self._active -= 1

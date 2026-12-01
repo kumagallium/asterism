@@ -155,8 +155,19 @@ def _encode(value: str) -> str:
     return "".join(out)
 
 
-def canonicalize(text: str) -> Canon:
+#: 字句の数・括弧の深さの上限（既定）。rdflib の読みの重さ・再帰の深さを、読む前に字句の側で抑える
+DEFAULT_MAX_TOKENS = 6000
+DEFAULT_MAX_DEPTH = 40
+
+
+def canonicalize(
+    text: str, *, max_tokens: int = DEFAULT_MAX_TOKENS, max_depth: int = DEFAULT_MAX_DEPTH
+) -> Canon:
     """問いを正準形の字句の列にする。断る形は :class:`CanonError`。"""
+    try:
+        text.encode("utf-8")  # 孤立サロゲートなど、符号化できない文字は入口で断る
+    except UnicodeEncodeError as exc:
+        raise CanonError("unsupported_syntax", "符号化できない文字（孤立サロゲートなど）が含まれています") from exc
     src = text.replace("\r\n", "\n")
     if "\r" in src:
         raise CanonError("unsupported_syntax", "改行は \\n か \\r\\n にしてください（\\r だけは使えません）")
@@ -193,4 +204,15 @@ def canonicalize(text: str) -> Canon:
                 )
             for cm in _CODE_WORD.finditer(s):
                 tokens.append(Token(cm.lastgroup or "punct", cm.group()))
+        if len(tokens) > max_tokens:
+            raise CanonError("too_complex", f"問いが複雑すぎます（字句は {max_tokens} 個まで）")
+    depth = 0
+    for t in tokens:
+        if t.kind == "punct":
+            if t.text in "({[":
+                depth += 1
+                if depth > max_depth:
+                    raise CanonError("too_complex", f"括弧の入れ子が深すぎます（{max_depth} 段まで）")
+            elif t.text in ")}]":
+                depth -= 1
     return Canon(tuple(tokens))
