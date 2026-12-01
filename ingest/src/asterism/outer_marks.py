@@ -91,18 +91,35 @@ def is_mirrored_small(graph: str) -> bool:
     return graph in _SMALL_EXACT or graph.startswith(_SMALL_PREFIXES)
 
 
+def _find_word(text: str, word: str) -> int:
+    """``word`` が語として現れる最初の位置（無ければ -1）。大文字小文字は見ない。"""
+    upper = text.upper()
+    at = upper.find(word)
+    while at >= 0:
+        before = upper[at - 1] if at > 0 else " "
+        after = upper[at + len(word)] if at + len(word) < len(upper) else " "
+        if not (before.isalnum() or before == "_") and not (after.isalnum() or after == "_"):
+            return at
+        at = upper.find(word, at + 1)
+    return -1
+
+
 def update_targets(update: str) -> set[str]:
     """更新の文の書き先のグラフ（読むだけの ``WHERE`` の中の IRI は数えない）。"""
     out: set[str] = set()
     for op in update.split(";"):
         for m in _WHOLE_OP.finditer(op):
             out.update(g for g in m.groups() if g)
+        # 先頭の語と ``WHERE`` の位置は、正規表現ではなく文字列の操作で見る
+        # （空白の繰り返しで遅くなる形を作らない）。
+        body = op.lstrip()
+        first = body.split(None, 1)[0].upper() if body else ""
         head = op
-        if _MODIFY.match(op):
-            idx = re.search(r"\bWHERE\b", op, re.IGNORECASE)
-            if idx:
-                head = op[: idx.start()]
-        if re.match(r"\s*(?:INSERT|DELETE|WITH)\b", op, re.IGNORECASE):
+        if _MODIFY.match(body):
+            at = _find_word(op, "WHERE")
+            if at >= 0:
+                head = op[:at]
+        if first.startswith(("INSERT", "DELETE", "WITH")):
             out.update(_GRAPH_REF.findall(head))
     return out
 
