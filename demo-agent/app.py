@@ -1477,11 +1477,7 @@ async def _run_declared_tool(dataset: str, tool_name: str, args: dict) -> dict |
     shape, or None when the dataset declares no such tool (the caller falls
     through gracefully).
     """
-    from asterism.query_tools import (
-        bundled_tools_enabled,
-        load_query_tools,
-        run_query_tool,
-    )
+    from asterism.query_tools import bundled_tools_enabled, load_query_tools, run_query_tool
 
     tools = {t.name: t for t in load_query_tools(dataset)} if bundled_tools_enabled() else {}
     reg_root = os.environ.get("CSV2RDF_REGISTRY_ROOT")
