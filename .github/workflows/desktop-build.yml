@@ -76,7 +76,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/outer-oxigraph-cache
-          key: outer-oxigraph-${{ runner.os }}-${{ runner.arch }}-oxigraph-0.5.13-rust-1.94.1-features-geosparql,rdf-12-${{ hashFiles('desktop/scripts/build-outer-oxigraph.sh') }}
+          key: outer-oxigraph-${{ runner.os }}-${{ runner.arch }}-oxigraph-0.5.13-rust-1.94.1-features-geosparql+rdf-12-${{ hashFiles('desktop/scripts/build-outer-oxigraph.sh') }}
 
       - name: Assemble backend bundle
         env:

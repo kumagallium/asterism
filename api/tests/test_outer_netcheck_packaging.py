@@ -195,7 +195,7 @@ def test_actions_cache_is_pinned_by_sha_exact_key_with_five_components(name: str
     assert f"oxigraph-{VERSION}" in k
     assert "rust-1.94.1" in k
     assert "runner.os" in k and "runner.arch" in k
-    assert "features-geosparql,rdf-12" in k
+    assert "features-geosparql+rdf-12" in k
     assert "hashFiles('desktop/scripts/build-outer-oxigraph.sh')" in k
     # 組み側へ置き場を渡す
     assert "OUTER_OXIGRAPH_CACHE_DIR: ${{ runner.temp }}/outer-oxigraph-cache" in text
@@ -267,3 +267,52 @@ def test_cache_path_uses_a_good_cached_build_and_discards_an_official_one(tmp_pa
     assert "failed verification" in r3.stderr  # 確かめで捨てた
     assert calls() == 2  # 組み直した
     assert sha(tmp_path / "out3") == sha(Path(good)) != sha(Path(official))
+
+
+def _cache_key(name: str) -> str:
+    text = _read(f".github/workflows/{name}")
+    m = re.search(r"- name: Cache the outer-store Oxigraph build\n.*?\n\s+key: ([^\n]+)", text, re.S)
+    assert m is not None, name
+    return m.group(1).strip()
+
+
+def _expanded(key: str) -> str:
+    """`${{ … }}` の式を、最悪の長さの印（64 文字）に置き換えた鍵（hashFiles は 64 桁・runner.os などはそれ以下）。"""
+    return re.sub(r"\$\{\{.*?\}\}", "x" * 64, key)
+
+
+@pytest.mark.parametrize("name", WORKFLOWS)
+def test_cache_key_uses_only_characters_github_accepts(name: str) -> None:
+    """`Key Validation Error: … cannot contain commas`（#888 の CI）。カンマなし・512 文字以内・安全な文字だけ。"""
+    k = _expanded(_cache_key(name))
+    assert "," not in k
+    assert len(k) <= 512
+    assert re.fullmatch(r"[A-Za-z0-9_.+\-]+", k), k
+
+
+def test_the_three_cache_keys_are_built_the_same_way() -> None:
+    keys = {name: _cache_key(name) for name in WORKFLOWS}
+    assert len(set(keys.values())) == 1, keys
+
+
+# Action の入力の名前（action.yml の inputs）。書き間違いは手元の実行では分からない。
+CACHE_INPUTS = {"path", "key", "restore-keys", "upload-chunk-size", "enableCrossOsArchive",
+                "fail-on-cache-miss", "lookup-only", "save-always"}  # fmt: skip
+RUST_INPUTS = {"toolchain", "targets", "target", "components"}
+
+
+@pytest.mark.parametrize("name", WORKFLOWS)
+def test_action_inputs_are_real_input_names(name: str) -> None:
+    wf = yaml.safe_load(_read(f".github/workflows/{name}"))
+    seen = {"cache": 0, "rust": 0}
+    for job in wf["jobs"].values():
+        for step in job.get("steps", []):
+            uses = str(step.get("uses", ""))
+            given = set((step.get("with") or {}).keys())
+            if uses.startswith("actions/cache@"):
+                seen["cache"] += 1
+                assert given <= CACHE_INPUTS and {"path", "key"} <= given, given
+            if uses.startswith("dtolnay/rust-toolchain@") and "toolchain" in given:
+                seen["rust"] += 1
+                assert given <= RUST_INPUTS, given
+    assert seen["cache"] >= 1 and seen["rust"] >= 1, (name, seen)
