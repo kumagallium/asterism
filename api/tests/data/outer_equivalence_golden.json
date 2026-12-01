@@ -1,0 +1,1789 @@
+{
+ "describe": {
+  "https://example.org/eq/alpha/sample/0": {
+   "body": [
+    "<http://www.w3.org/2000/01/rdf-schema#label> \"alpha sample 0\" .",
+    "<https://example.org/eq/alpha/sample/0> <https://example.org/eq/ofDataset> \"alpha\" ;",
+    "<https://example.org/eq/value> \"0\"^^<http://www.w3.org/2001/XMLSchema#decimal> ;",
+    "a <https://example.org/eq/Sample> ;"
+   ],
+   "status": 200
+  },
+  "https://example.org/eq/alpha/sample/0#html": {
+   "has_label": true,
+   "status": 200
+  },
+  "https://example.org/eq/beta/sample/1": {
+   "body": [
+    "<http://www.w3.org/2000/01/rdf-schema#label> \"beta sample 1\" .",
+    "<https://example.org/eq/beta/sample/1> <https://example.org/eq/ofDataset> \"beta\" ;",
+    "<https://example.org/eq/value> 1.5 ;",
+    "a <https://example.org/eq/Sample> ;"
+   ],
+   "status": 200
+  },
+  "https://example.org/eq/beta/sample/1#html": {
+   "has_label": true,
+   "status": 200
+  },
+  "https://example.org/eq/nope": {
+   "body": [],
+   "status": 200
+  },
+  "https://example.org/eq/nope#html": {
+   "has_label": false,
+   "status": 404
+  }
+ },
+ "export": {
+  "status": 400
+ },
+ "mcp": {
+  "answer_knowledge_question {\"name\": \"kq_none\"}": "[TextContent(type='text', text=\"2 validation errors for call[_answer_knowledge_question]\\ntool_name\\n  Missing required argument [type=missing_argument, input_value={'name': 'kq_none'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.14/v/missing_argument\\nname\\n  Unexpected keyword argument [type=unexpected_keyword_argument, input_value='kq_none', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.14/v/unexpected_keyword_argument\", annotations=None, meta=None)]",
+  "find_datasets {}": {
+   "count": 2,
+   "datasets": [
+    {
+     "classes": [
+      "Sample"
+     ],
+     "description": "",
+     "graph": "https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1",
+     "id": "<alpha-id>",
+     "name": "alpha",
+     "origins": [],
+     "promoted": true,
+     "promoted_at": "<time>",
+     "source": "registry",
+     "status": "active",
+     "tools": [],
+     "triples": 12
+    },
+    {
+     "classes": [
+      "Sample"
+     ],
+     "description": "",
+     "graph": "https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1",
+     "id": "<beta-id>",
+     "name": "beta",
+     "origins": [],
+     "promoted": true,
+     "promoted_at": "<time>",
+     "source": "registry",
+     "status": "active",
+     "tools": [],
+     "triples": 8
+    }
+   ],
+   "truncated": false
+  },
+  "list_metrics {}": {
+   "count": 0,
+   "metrics": [],
+   "truncated": false
+  },
+  "list_operations {}": {
+   "kinds": [
+    {
+     "builtin": true,
+     "label": {
+      "en": "File filter",
+      "ja": "ファイルの絞り込み"
+     },
+     "name": "file_query"
+    },
+    {
+     "builtin": true,
+     "label": {
+      "en": "File list",
+      "ja": "ファイルの一覧"
+     },
+     "name": "file_list"
+    },
+    {
+     "builtin": true,
+     "label": {
+      "en": "File reference",
+      "ja": "ファイルの控え"
+     },
+     "name": "file_ref"
+    },
+    {
+     "builtin": true,
+     "label": {
+      "en": "File",
+      "ja": "ファイル"
+     },
+     "name": "file"
+    },
+    {
+     "builtin": true,
+     "label": {
+      "en": "Knowledge bundle",
+      "ja": "知識の束"
+     },
+     "name": "knowledge_bundle"
+    },
+    {
+     "builtin": true,
+     "label": {
+      "en": "Original table file",
+      "ja": "表の原本"
+     },
+     "name": "table_original"
+    },
+    {
+     "builtin": true,
+     "label": {
+      "en": "Reference in the home",
+      "ja": "家での控え"
+     },
+     "name": "home_ref"
+    }
+   ],
+   "operations": [
+    {
+     "approval": "each_time",
+     "args": [
+      {
+       "fixed": null,
+       "kind": "file_query",
+       "name": "exts",
+       "note": {
+        "en": "File extensions (dotted, lowercase)",
+        "ja": "拡張子（ドット付き・小文字）の配列"
+       },
+       "required": false,
+       "screen": true
+      },
+      {
+       "fixed": null,
+       "kind": "file_query",
+       "name": "folder",
+       "note": {
+        "en": "Narrow to a folder",
+        "ja": "フォルダで絞る"
+       },
+       "required": false,
+       "screen": true
+      },
+      {
+       "fixed": null,
+       "kind": "file_query",
+       "name": "limit",
+       "note": {
+        "en": "Maximum number of rows",
+        "ja": "件数の上限"
+       },
+       "required": false,
+       "screen": true
+      }
+     ],
+     "builtin": true,
+     "callers": [
+      "screen"
+     ],
+     "direction": "read",
+     "input_kinds": [
+      "file_query"
+     ],
+     "label": {
+      "en": "List the files of a source",
+      "ja": "取り込み元のファイルを一覧する"
+     },
+     "name": "source_list",
+     "output_kinds": [
+      "file_list"
+     ],
+     "returns": [
+      {
+       "kind": "file_ref",
+       "note": {
+        "en": "The id over there; rows without it are skipped",
+        "ja": "相手での id。無い行は飛ばす"
+       },
+       "path": "items[].id",
+       "required": true
+      },
+      {
+       "kind": "file_ref",
+       "note": {
+        "en": "File name; rows without it are skipped",
+        "ja": "ファイル名。無い行は飛ばす"
+       },
+       "path": "items[].name",
+       "required": true
+      },
+      {
+       "kind": "file_ref",
+       "note": {
+        "en": "Defaults to application/octet-stream",
+        "ja": "無ければ application/octet-stream"
+       },
+       "path": "items[].mimeType",
+       "required": false
+      },
+      {
+       "kind": "file_ref",
+       "note": {
+        "en": "Size in bytes",
+        "ja": "バイト数"
+       },
+       "path": "items[].size",
+       "required": false
+      },
+      {
+       "kind": "file_ref",
+       "note": {
+        "en": "Upload time",
+        "ja": "上げた時刻"
+       },
+       "path": "items[].uploadedAt",
+       "required": false
+      },
+      {
+       "kind": "file_ref",
+       "note": {
+        "en": "Folder",
+        "ja": "フォルダ"
+       },
+       "path": "items[].folder",
+       "required": false
+      }
+     ],
+     "sentence": {
+      "en": "Read the <file list> of a <source>",
+      "ja": "〈取り込み元〉から〈ファイルの一覧〉を読む"
+     },
+     "target_role": "list",
+     "target_server": "source",
+     "undo": "not_needed"
+    },
+    {
+     "approval": "each_time",
+     "args": [
+      {
+       "fixed": null,
+       "kind": "file_ref",
+       "name": "id",
+       "note": {
+        "en": "The id from the list",
+        "ja": "一覧で得た id"
+       },
+       "required": true,
+       "screen": true
+      },
+      {
+       "fixed": "true",
+       "kind": "file_ref",
+       "name": "inline",
+       "note": {
+        "en": "Return the bytes inline",
+        "ja": "本文を返事に入れる"
+       },
+       "required": false,
+       "screen": true
+      }
+     ],
+     "builtin": true,
+     "callers": [
+      "screen",
+      "attach"
+     ],
+     "direction": "read",
+     "input_kinds": [
+      "file_ref"
+     ],
+     "label": {
+      "en": "Get one file from a source",
+      "ja": "取り込み元のファイルを 1 件取る"
+     },
+     "name": "source_get",
+     "output_kinds": [
+      "file"
+     ],
+     "returns": [
+      {
+       "kind": "file",
+       "note": {
+        "en": "The id over there",
+        "ja": "相手での id"
+       },
+       "path": "id",
+       "required": true
+      },
+      {
+       "kind": "file",
+       "note": {
+        "en": "File name",
+        "ja": "ファイル名"
+       },
+       "path": "name",
+       "required": true
+      },
+      {
+       "kind": "file",
+       "note": {
+        "en": "Defaults to application/octet-stream",
+        "ja": "無ければ application/octet-stream"
+       },
+       "path": "mimeType",
+       "required": false
+      },
+      {
+       "kind": "file",
+       "note": {
+        "en": "Size in bytes (32 MiB at most)",
+        "ja": "バイト数（上限 32 MiB）"
+       },
+       "path": "size",
+       "required": false
+      },
+      {
+       "kind": "file",
+       "note": {
+        "en": "The bytes (base64)",
+        "ja": "本文（base64）"
+       },
+       "path": "bytes_base64",
+       "required": true
+      }
+     ],
+     "sentence": {
+      "en": "Read one <file> from a <source>",
+      "ja": "〈取り込み元〉から〈ファイル〉を 1 件読む"
+     },
+     "target_role": "get",
+     "target_server": "source",
+     "undo": "not_needed"
+    },
+    {
+     "approval": "each_time",
+     "args": [],
+     "builtin": true,
+     "callers": [
+      "copy",
+      "import"
+     ],
+     "direction": "read",
+     "input_kinds": [],
+     "label": {
+      "en": "Read the knowledge bundle of a source",
+      "ja": "取り込み元の知識の束を読む"
+     },
+     "name": "source_knowledge",
+     "output_kinds": [
+      "knowledge_bundle"
+     ],
+     "returns": [
+      {
+       "kind": "knowledge_bundle",
+       "note": {
+        "en": "The whole result is the bundle",
+        "ja": "返り全体が束（知見・トピック・資料・語の候補）"
+       },
+       "path": "$",
+       "required": true
+      }
+     ],
+     "sentence": {
+      "en": "Read the <knowledge bundle> of a <source>",
+      "ja": "〈取り込み元〉から〈知識の束〉を読む"
+     },
+     "target_role": "knowledge",
+     "target_server": "source",
+     "undo": "not_needed"
+    },
+    {
+     "approval": "pass",
+     "args": [
+      {
+       "fixed": null,
+       "kind": "table_original",
+       "name": "bytes_base64",
+       "note": {
+        "en": "The bytes (base64)",
+        "ja": "本文（base64）"
+       },
+       "required": true,
+       "screen": false
+      },
+      {
+       "fixed": null,
+       "kind": "table_original",
+       "name": "name",
+       "note": {
+        "en": "File name",
+        "ja": "ファイル名"
+       },
+       "required": true,
+       "screen": false
+      },
+      {
+       "fixed": null,
+       "kind": "table_original",
+       "name": "mimeType",
+       "note": {
+        "en": "Guessed from the file name",
+        "ja": "ファイル名から決める"
+       },
+       "required": true,
+       "screen": false
+      }
+     ],
+     "builtin": true,
+     "callers": [
+      "after_confirm"
+     ],
+     "direction": "write",
+     "input_kinds": [
+      "table_original"
+     ],
+     "label": {
+      "en": "Send an original table file to the home",
+      "ja": "表の原本を家へ送る"
+     },
+     "name": "source_add",
+     "output_kinds": [
+      "home_ref"
+     ],
+     "returns": [
+      {
+       "kind": "home_ref",
+       "note": {
+        "en": "The id in the home; written back to the dataset's origins",
+        "ja": "家での id。データセットの出所に書き戻す"
+       },
+       "path": "id",
+       "required": true
+      },
+      {
+       "kind": "home_ref",
+       "note": {
+        "en": "The same content already existed",
+        "ja": "同じ中身が既に在った（合流）"
+       },
+       "path": "duplicate",
+       "required": false
+      }
+     ],
+     "sentence": {
+      "en": "Add an <original table file> to the <home>",
+      "ja": "〈家〉に〈表の原本〉を足す"
+     },
+     "target_role": "add",
+     "target_server": "home",
+     "undo": "none"
+    }
+   ],
+   "source": "store"
+  },
+  "list_relations {}": {
+   "predicates": [
+    {
+     "cycle_rels": [],
+     "iri": "http://www.w3.org/2002/07/owl#equivalentClass",
+     "knowledge": false,
+     "name": "equivalentClass",
+     "no_self": false,
+     "own": null,
+     "roles": null,
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "class"
+      ],
+      "to": [
+       "class"
+      ]
+     },
+     "subsumption": false,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [
+      "subClassOf",
+      "equivalentClass"
+     ],
+     "iri": "http://www.w3.org/2000/01/rdf-schema#subClassOf",
+     "knowledge": false,
+     "name": "subClassOf",
+     "no_self": false,
+     "own": null,
+     "roles": null,
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "class"
+      ],
+      "to": [
+       "class"
+      ]
+     },
+     "subsumption": true,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [],
+     "iri": "http://www.w3.org/2002/07/owl#equivalentProperty",
+     "knowledge": false,
+     "name": "equivalentProperty",
+     "no_self": false,
+     "own": null,
+     "roles": null,
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "property"
+      ],
+      "to": [
+       "property"
+      ]
+     },
+     "subsumption": false,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [
+      "subPropertyOf",
+      "equivalentProperty"
+     ],
+     "iri": "http://www.w3.org/2000/01/rdf-schema#subPropertyOf",
+     "knowledge": false,
+     "name": "subPropertyOf",
+     "no_self": false,
+     "own": null,
+     "roles": null,
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "property"
+      ],
+      "to": [
+       "property"
+      ]
+     },
+     "subsumption": true,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [],
+     "iri": "http://qudt.org/schema/qudt/hasQuantityKind",
+     "knowledge": false,
+     "name": "hasQuantityKind",
+     "no_self": false,
+     "own": null,
+     "roles": null,
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "property"
+      ],
+      "to": []
+     },
+     "subsumption": false,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [
+      "isPartOf"
+     ],
+     "iri": "http://purl.obolibrary.org/obo/BFO_0000050",
+     "knowledge": true,
+     "name": "isPartOf",
+     "no_self": false,
+     "own": null,
+     "roles": null,
+     "same_shape": true,
+     "shapes": {
+      "from": [
+       "class",
+       "property"
+      ],
+      "to": [
+       "class",
+       "property"
+      ]
+     },
+     "subsumption": true,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [],
+     "iri": "http://purl.obolibrary.org/obo/RO_0002212",
+     "knowledge": true,
+     "name": "lowers",
+     "no_self": false,
+     "own": null,
+     "roles": null,
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "class",
+       "property"
+      ],
+      "to": [
+       "property"
+      ]
+     },
+     "subsumption": false,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [],
+     "iri": "http://purl.obolibrary.org/obo/RO_0002213",
+     "knowledge": true,
+     "name": "raises",
+     "no_self": false,
+     "own": null,
+     "roles": null,
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "class",
+       "property"
+      ],
+      "to": [
+       "property"
+      ]
+     },
+     "subsumption": false,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [],
+     "iri": "http://purl.obolibrary.org/obo/RO_0002211",
+     "knowledge": true,
+     "name": "affects",
+     "no_self": false,
+     "own": null,
+     "roles": null,
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "class",
+       "property"
+      ],
+      "to": [
+       "property"
+      ]
+     },
+     "subsumption": false,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [],
+     "iri": "http://purl.obolibrary.org/obo/RO_0002234",
+     "knowledge": true,
+     "name": "makes",
+     "no_self": true,
+     "own": null,
+     "roles": {
+      "from": [
+       "concept",
+       "method",
+       "other"
+      ],
+      "to": [
+       "material"
+      ]
+     },
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "class"
+      ],
+      "to": [
+       "class"
+      ]
+     },
+     "subsumption": false,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [],
+     "iri": "http://purl.obolibrary.org/obo/RO_0009006",
+     "knowledge": true,
+     "name": "measuresProperty",
+     "no_self": true,
+     "own": null,
+     "roles": {
+      "from": [
+       "concept",
+       "method",
+       "other"
+      ],
+      "to": []
+     },
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "class"
+      ],
+      "to": [
+       "property"
+      ]
+     },
+     "subsumption": false,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [],
+     "iri": "http://www.w3.org/ns/sosa/hasFeatureOfInterest",
+     "knowledge": true,
+     "name": "measuresMaterial",
+     "no_self": true,
+     "own": null,
+     "roles": {
+      "from": [
+       "concept",
+       "method",
+       "other"
+      ],
+      "to": [
+       "material"
+      ]
+     },
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "class"
+      ],
+      "to": [
+       "class"
+      ]
+     },
+     "subsumption": false,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [],
+     "iri": "http://purl.obolibrary.org/obo/RO_0001001",
+     "knowledge": true,
+     "name": "becomes",
+     "no_self": true,
+     "own": null,
+     "roles": {
+      "from": [
+       "material"
+      ],
+      "to": [
+       "material"
+      ]
+     },
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "class"
+      ],
+      "to": [
+       "class"
+      ]
+     },
+     "subsumption": false,
+     "symmetric": false
+    },
+    {
+     "cycle_rels": [],
+     "iri": "https://kumagallium.github.io/asterism/vocab/relation#competesWith",
+     "knowledge": true,
+     "name": "competesWith",
+     "no_self": true,
+     "own": {
+      "date": "2026-11-17",
+      "definition": "Two materials (phases) compete: under the same conditions, the formation of one makes the other less likely to form. Symmetric.",
+      "label": {
+       "en": "competes with",
+       "ja": "競合する"
+      },
+      "searched": [
+       "RO (release 2026-09-04)",
+       "BFO",
+       "SOSA / SSN",
+       "OBI",
+       "IAO",
+       "CHMO",
+       "SIO",
+       "PATO",
+       "ENVO",
+       "OLS4 (all ontologies; only schema.org competitor, a sports term)"
+      ]
+     },
+     "roles": {
+      "from": [
+       "material"
+      ],
+      "to": [
+       "material"
+      ]
+     },
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "class"
+      ],
+      "to": [
+       "class"
+      ]
+     },
+     "subsumption": false,
+     "symmetric": true
+    },
+    {
+     "cycle_rels": [],
+     "iri": "http://purl.obolibrary.org/obo/RO_0000053",
+     "knowledge": true,
+     "name": "hasProperty",
+     "no_self": true,
+     "own": null,
+     "roles": {
+      "from": [
+       "material"
+      ],
+      "to": []
+     },
+     "same_shape": false,
+     "shapes": {
+      "from": [
+       "class"
+      ],
+      "to": [
+       "property"
+      ]
+     },
+     "subsumption": false,
+     "symmetric": false
+    }
+   ],
+   "relations": [
+    {
+     "acyclic": true,
+     "builtin": true,
+     "experiment": false,
+     "factor_directions": [],
+     "label": {
+      "en": "kind of",
+      "ja": "一種"
+     },
+     "name": "sub",
+     "paper": true,
+     "predicates": [
+      {
+       "iri": "http://www.w3.org/2000/01/rdf-schema#subClassOf",
+       "name": "subClassOf",
+       "when": [
+        "from_kind",
+        "class"
+       ]
+      },
+      {
+       "iri": "http://www.w3.org/2000/01/rdf-schema#subPropertyOf",
+       "name": "subPropertyOf",
+       "when": [
+        "from_kind",
+        "property"
+       ]
+      }
+     ],
+     "question_op": "kinds",
+     "reserve_slug": false,
+     "same_kind": true,
+     "sentence": {
+      "en": "{s} is a kind of {o}",
+      "ja": "{s} は {o} の一種"
+     },
+     "symmetric_draft": false,
+     "symmetric_pair": false,
+     "to_property_only": false
+    },
+    {
+     "acyclic": false,
+     "builtin": true,
+     "experiment": false,
+     "factor_directions": [],
+     "label": {
+      "en": "same as",
+      "ja": "同じ"
+     },
+     "name": "eq",
+     "paper": false,
+     "predicates": [
+      {
+       "iri": "http://www.w3.org/2002/07/owl#equivalentClass",
+       "name": "equivalentClass",
+       "when": [
+        "from_kind",
+        "class"
+       ]
+      },
+      {
+       "iri": "http://www.w3.org/2002/07/owl#equivalentProperty",
+       "name": "equivalentProperty",
+       "when": [
+        "from_kind",
+        "property"
+       ]
+      }
+     ],
+     "question_op": null,
+     "reserve_slug": false,
+     "same_kind": true,
+     "sentence": {
+      "en": "{s} is the same as {o}",
+      "ja": "{s} と {o} は同じもの"
+     },
+     "symmetric_draft": false,
+     "symmetric_pair": true,
+     "to_property_only": false
+    },
+    {
+     "acyclic": false,
+     "builtin": true,
+     "experiment": false,
+     "factor_directions": [],
+     "label": {
+      "en": "quantity",
+      "ja": "量"
+     },
+     "name": "quantity",
+     "paper": false,
+     "predicates": [
+      {
+       "iri": "http://qudt.org/schema/qudt/hasQuantityKind",
+       "name": "hasQuantityKind",
+       "when": null
+      }
+     ],
+     "question_op": null,
+     "reserve_slug": false,
+     "same_kind": false,
+     "sentence": {
+      "en": "The quantity of {s} is {o}",
+      "ja": "{s} の量は {o}"
+     },
+     "symmetric_draft": false,
+     "symmetric_pair": false,
+     "to_property_only": false
+    },
+    {
+     "acyclic": true,
+     "builtin": true,
+     "experiment": false,
+     "factor_directions": [],
+     "label": {
+      "en": "part of",
+      "ja": "一部"
+     },
+     "name": "part",
+     "paper": true,
+     "predicates": [
+      {
+       "iri": "http://purl.obolibrary.org/obo/BFO_0000050",
+       "name": "isPartOf",
+       "when": null
+      }
+     ],
+     "question_op": "parts",
+     "reserve_slug": false,
+     "same_kind": true,
+     "sentence": {
+      "en": "{s} is a part of {o}",
+      "ja": "{s} は {o} の一部"
+     },
+     "symmetric_draft": false,
+     "symmetric_pair": false,
+     "to_property_only": false
+    },
+    {
+     "acyclic": false,
+     "builtin": true,
+     "experiment": false,
+     "factor_directions": [
+      "lowers",
+      "affects"
+     ],
+     "label": {
+      "en": "lowers",
+      "ja": "下げる"
+     },
+     "name": "lowers",
+     "paper": true,
+     "predicates": [
+      {
+       "iri": "http://purl.obolibrary.org/obo/RO_0002212",
+       "name": "lowers",
+       "when": null
+      }
+     ],
+     "question_op": "factors",
+     "reserve_slug": true,
+     "same_kind": false,
+     "sentence": {
+      "en": "{s} lowers {o}",
+      "ja": "{s} は {o} を下げる"
+     },
+     "symmetric_draft": false,
+     "symmetric_pair": false,
+     "to_property_only": true
+    },
+    {
+     "acyclic": false,
+     "builtin": true,
+     "experiment": false,
+     "factor_directions": [
+      "raises",
+      "affects"
+     ],
+     "label": {
+      "en": "raises",
+      "ja": "上げる"
+     },
+     "name": "raises",
+     "paper": true,
+     "predicates": [
+      {
+       "iri": "http://purl.obolibrary.org/obo/RO_0002213",
+       "name": "raises",
+       "when": null
+      }
+     ],
+     "question_op": "factors",
+     "reserve_slug": true,
+     "same_kind": false,
+     "sentence": {
+      "en": "{s} raises {o}",
+      "ja": "{s} は {o} を上げる"
+     },
+     "symmetric_draft": false,
+     "symmetric_pair": false,
+     "to_property_only": true
+    },
+    {
+     "acyclic": false,
+     "builtin": true,
+     "experiment": false,
+     "factor_directions": [
+      "affects"
+     ],
+     "label": {
+      "en": "changes",
+      "ja": "変える"
+     },
+     "name": "affects",
+     "paper": true,
+     "predicates": [
+      {
+       "iri": "http://purl.obolibrary.org/obo/RO_0002211",
+       "name": "affects",
+       "when": null
+      }
+     ],
+     "question_op": "factors",
+     "reserve_slug": true,
+     "same_kind": false,
+     "sentence": {
+      "en": "{s} changes {o}",
+      "ja": "{s} は {o} を変える"
+     },
+     "symmetric_draft": false,
+     "symmetric_pair": false,
+     "to_property_only": true
+    },
+    {
+     "acyclic": false,
+     "builtin": true,
+     "experiment": true,
+     "factor_directions": [],
+     "label": {
+      "en": "makes",
+      "ja": "作る"
+     },
+     "name": "makes",
+     "paper": true,
+     "predicates": [
+      {
+       "iri": "http://purl.obolibrary.org/obo/RO_0002234",
+       "name": "makes",
+       "when": null
+      }
+     ],
+     "question_op": "makers",
+     "reserve_slug": true,
+     "same_kind": false,
+     "sentence": {
+      "en": "{s} makes {o}",
+      "ja": "{s} で {o} を作る"
+     },
+     "symmetric_draft": false,
+     "symmetric_pair": false,
+     "to_property_only": false
+    },
+    {
+     "acyclic": false,
+     "builtin": true,
+     "experiment": true,
+     "factor_directions": [],
+     "label": {
+      "en": "measures",
+      "ja": "測る"
+     },
+     "name": "measures",
+     "paper": true,
+     "predicates": [
+      {
+       "iri": "http://purl.obolibrary.org/obo/RO_0009006",
+       "name": "measuresProperty",
+       "when": [
+        "to_kind",
+        "property"
+       ]
+      },
+      {
+       "iri": "http://www.w3.org/ns/sosa/hasFeatureOfInterest",
+       "name": "measuresMaterial",
+       "when": [
+        "to_kind",
+        "class"
+       ]
+      }
+     ],
+     "question_op": "measurers",
+     "reserve_slug": true,
+     "same_kind": false,
+     "sentence": {
+      "en": "{s} measures {o}",
+      "ja": "{s} で {o} を測る"
+     },
+     "symmetric_draft": false,
+     "symmetric_pair": false,
+     "to_property_only": false
+    },
+    {
+     "acyclic": false,
+     "builtin": true,
+     "experiment": true,
+     "factor_directions": [],
+     "label": {
+      "en": "turns into",
+      "ja": "変わる"
+     },
+     "name": "becomes",
+     "paper": true,
+     "predicates": [
+      {
+       "iri": "http://purl.obolibrary.org/obo/RO_0001001",
+       "name": "becomes",
+       "when": null
+      }
+     ],
+     "question_op": "sources",
+     "reserve_slug": true,
+     "same_kind": false,
+     "sentence": {
+      "en": "{s} turns into {o}",
+      "ja": "{s} が {o} に変わる"
+     },
+     "symmetric_draft": false,
+     "symmetric_pair": false,
+     "to_property_only": false
+    },
+    {
+     "acyclic": false,
+     "builtin": true,
+     "experiment": true,
+     "factor_directions": [],
+     "label": {
+      "en": "competes with",
+      "ja": "競合する"
+     },
+     "name": "competes",
+     "paper": true,
+     "predicates": [
+      {
+       "iri": "https://kumagallium.github.io/asterism/vocab/relation#competesWith",
+       "name": "competesWith",
+       "when": null
+      }
+     ],
+     "question_op": "competitors",
+     "reserve_slug": true,
+     "same_kind": false,
+     "sentence": {
+      "en": "{s} competes with {o}",
+      "ja": "{s} と {o} は競合する"
+     },
+     "symmetric_draft": true,
+     "symmetric_pair": true,
+     "to_property_only": false
+    },
+    {
+     "acyclic": false,
+     "builtin": true,
+     "experiment": true,
+     "factor_directions": [],
+     "label": {
+      "en": "has property",
+      "ja": "物性"
+     },
+     "name": "has_property",
+     "paper": true,
+     "predicates": [
+      {
+       "iri": "http://purl.obolibrary.org/obo/RO_0000053",
+       "name": "hasProperty",
+       "when": null
+      }
+     ],
+     "question_op": "bearers",
+     "reserve_slug": true,
+     "same_kind": false,
+     "sentence": {
+      "en": "{s} has the property {o}",
+      "ja": "{s} の {o}"
+     },
+     "symmetric_draft": false,
+     "symmetric_pair": false,
+     "to_property_only": false
+    }
+   ],
+   "source": "store"
+  },
+  "list_sources {}": {
+   "count": 0,
+   "sources": []
+  },
+  "provenance_of {\"iri\": \"https://example.org/eq/alpha/sample/0\"}": {
+   "chain": [],
+   "found": true,
+   "iri": "https://example.org/eq/alpha/sample/0"
+  },
+  "provenance_of {\"iri\": \"https://example.org/eq/nope\"}": {
+   "chain": [],
+   "found": false,
+   "iri": "https://example.org/eq/nope"
+  },
+  "schema_summary {\"graph\": \"https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1\"}": {
+   "class_shapes": [
+    {
+     "class": "https://example.org/eq/Sample",
+     "predicates": [
+      {
+       "count": 3,
+       "iri": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+      },
+      {
+       "count": 3,
+       "iri": "https://example.org/eq/value"
+      },
+      {
+       "count": 3,
+       "iri": "https://example.org/eq/ofDataset"
+      },
+      {
+       "count": 3,
+       "iri": "http://www.w3.org/2000/01/rdf-schema#label"
+      }
+     ]
+    }
+   ],
+   "classes": [
+    {
+     "count": 3,
+     "iri": "https://example.org/eq/Sample"
+    }
+   ],
+   "graph": "https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1",
+   "predicates": [
+    {
+     "count": 3,
+     "iri": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    },
+    {
+     "count": 3,
+     "iri": "https://example.org/eq/value"
+    },
+    {
+     "count": 3,
+     "iri": "https://example.org/eq/ofDataset"
+    },
+    {
+     "count": 3,
+     "iri": "http://www.w3.org/2000/01/rdf-schema#label"
+    }
+   ]
+  },
+  "schema_summary {}": {
+   "class_shapes": [
+    {
+     "class": "https://example.org/eq/Sample",
+     "label": "Sample (alpha)",
+     "predicates": [
+      {
+       "count": 5,
+       "iri": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+      },
+      {
+       "count": 5,
+       "iri": "https://example.org/eq/value"
+      },
+      {
+       "count": 5,
+       "iri": "https://example.org/eq/ofDataset"
+      },
+      {
+       "count": 5,
+       "iri": "http://www.w3.org/2000/01/rdf-schema#label"
+      }
+     ]
+    }
+   ],
+   "classes": [
+    {
+     "count": 5,
+     "iri": "https://example.org/eq/Sample",
+     "label": "Sample (alpha)"
+    }
+   ],
+   "datasets": [],
+   "graph": null,
+   "lines": [],
+   "predicates": [
+    {
+     "count": 5,
+     "iri": "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+    },
+    {
+     "count": 5,
+     "iri": "https://example.org/eq/value"
+    },
+    {
+     "count": 5,
+     "iri": "https://example.org/eq/ofDataset"
+    },
+    {
+     "count": 5,
+     "iri": "http://www.w3.org/2000/01/rdf-schema#label"
+    }
+   ],
+   "shared_terms": []
+  },
+  "sparql_query {\"query\": \"SELECT ?s ?l WHERE { GRAPH <https://kumagallium.github.io/asterism/graph/ontology/<alpha-id>> { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } } ORDER BY ?s\"}": {
+   "columns": [
+    "s",
+    "l"
+   ],
+   "count": 0,
+   "effective_query": "SELECT ?s ?l FROM <https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1>\nFROM <https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1>\nWHERE { GRAPH <https://kumagallium.github.io/asterism/graph/ontology/<alpha-id>> { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } } ORDER BY ?s",
+   "rows": [],
+   "truncated": false
+  },
+  "sparql_query {\"query\": \"SELECT ?s WHERE { ?s a <https://example.org/eq/Sample> } ORDER BY ?s\"}": {
+   "columns": [
+    "s"
+   ],
+   "count": 5,
+   "effective_query": "SELECT ?s FROM <https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1>\nFROM <https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1>\nWHERE { ?s a <https://example.org/eq/Sample> } ORDER BY ?s",
+   "rows": [
+    {
+     "s": {
+      "type": "uri",
+      "value": "https://example.org/eq/alpha/sample/0"
+     }
+    },
+    {
+     "s": {
+      "type": "uri",
+      "value": "https://example.org/eq/alpha/sample/1"
+     }
+    },
+    {
+     "s": {
+      "type": "uri",
+      "value": "https://example.org/eq/alpha/sample/2"
+     }
+    },
+    {
+     "s": {
+      "type": "uri",
+      "value": "https://example.org/eq/beta/sample/0"
+     }
+    },
+    {
+     "s": {
+      "type": "uri",
+      "value": "https://example.org/eq/beta/sample/1"
+     }
+    }
+   ],
+   "truncated": false
+  },
+  "template_curve_fetch {\"curve_iri\": \"https://example.org/eq/nope\"}": {
+   "error": "curve not found in Oxigraph",
+   "found": false,
+   "iri": "https://example.org/eq/nope"
+  },
+  "tools": [
+   "answer_knowledge_question",
+   "find_datasets",
+   "list_metrics",
+   "list_operations",
+   "list_relations",
+   "list_sources",
+   "provenance_of",
+   "schema_summary",
+   "sparql_query",
+   "template_curve_fetch"
+  ]
+ },
+ "sparql": {
+  "ASK { <https://example.org/eq/alpha/sample/0> ?p ?o }": {
+   "boolean": true
+  },
+  "ASK { <https://example.org/eq/nope> ?p ?o }": {
+   "boolean": false
+  },
+  "CONSTRUCT { <https://example.org/eq/alpha/sample/0> ?p ?o } WHERE { <https://example.org/eq/alpha/sample/0> ?p ?o }": {
+   "status": 502
+  },
+  "DESCRIBE <https://example.org/eq/alpha/sample/0>": {
+   "status": 502
+  },
+  "SELECT (COUNT(*) AS ?n) WHERE { ?s a <https://example.org/eq/Sample> }": [
+   [
+    [
+     "n",
+     "literal",
+     "5",
+     "http://www.w3.org/2001/XMLSchema#integer"
+    ]
+   ]
+  ],
+  "SELECT ?g (COUNT(*) AS ?n) WHERE { GRAPH ?g { ?s a <https://example.org/eq/Sample> } } GROUP BY ?g ORDER BY ?g": [
+   [
+    [
+     "g",
+     "uri",
+     "https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1",
+     ""
+    ],
+    [
+     "n",
+     "literal",
+     "3",
+     "http://www.w3.org/2001/XMLSchema#integer"
+    ]
+   ],
+   [
+    [
+     "g",
+     "uri",
+     "https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1",
+     ""
+    ],
+    [
+     "n",
+     "literal",
+     "2",
+     "http://www.w3.org/2001/XMLSchema#integer"
+    ]
+   ]
+  ],
+  "SELECT ?p ?o WHERE { <https://example.org/eq/alpha/sample/0> ?p ?o } ORDER BY ?p ?o": [
+   [
+    [
+     "o",
+     "literal",
+     "0",
+     "http://www.w3.org/2001/XMLSchema#decimal"
+    ],
+    [
+     "p",
+     "uri",
+     "https://example.org/eq/value",
+     ""
+    ]
+   ],
+   [
+    [
+     "o",
+     "literal",
+     "alpha",
+     ""
+    ],
+    [
+     "p",
+     "uri",
+     "https://example.org/eq/ofDataset",
+     ""
+    ]
+   ],
+   [
+    [
+     "o",
+     "literal",
+     "alpha sample 0",
+     ""
+    ],
+    [
+     "p",
+     "uri",
+     "http://www.w3.org/2000/01/rdf-schema#label",
+     ""
+    ]
+   ],
+   [
+    [
+     "o",
+     "uri",
+     "https://example.org/eq/Sample",
+     ""
+    ],
+    [
+     "p",
+     "uri",
+     "http://www.w3.org/1999/02/22-rdf-syntax-ns#type",
+     ""
+    ]
+   ]
+  ],
+  "SELECT ?s ?l WHERE { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } ORDER BY ?s": [
+   [
+    [
+     "l",
+     "literal",
+     "alpha sample 0",
+     ""
+    ],
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/0",
+     ""
+    ]
+   ],
+   [
+    [
+     "l",
+     "literal",
+     "alpha sample 1",
+     ""
+    ],
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/1",
+     ""
+    ]
+   ],
+   [
+    [
+     "l",
+     "literal",
+     "alpha sample 2",
+     ""
+    ],
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/2",
+     ""
+    ]
+   ],
+   [
+    [
+     "l",
+     "literal",
+     "beta sample 0",
+     ""
+    ],
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/beta/sample/0",
+     ""
+    ]
+   ],
+   [
+    [
+     "l",
+     "literal",
+     "beta sample 1",
+     ""
+    ],
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/beta/sample/1",
+     ""
+    ]
+   ]
+  ],
+  "SELECT ?s ?l WHERE { GRAPH <https://kumagallium.github.io/asterism/graph/ontology/<alpha-id>> { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } } ORDER BY ?s": [],
+  "SELECT ?s ?l WHERE { GRAPH <https://kumagallium.github.io/asterism/graph/vocab/shared> { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } } ORDER BY ?s": [],
+  "SELECT ?s ?v WHERE { ?s <https://example.org/eq/value> ?v FILTER(?v > 1) } ORDER BY ?v": [
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/1",
+     ""
+    ],
+    [
+     "v",
+     "literal",
+     "1.5",
+     "http://www.w3.org/2001/XMLSchema#decimal"
+    ]
+   ],
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/2",
+     ""
+    ],
+    [
+     "v",
+     "literal",
+     "3",
+     "http://www.w3.org/2001/XMLSchema#decimal"
+    ]
+   ],
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/beta/sample/1",
+     ""
+    ],
+    [
+     "v",
+     "literal",
+     "1.5",
+     "http://www.w3.org/2001/XMLSchema#decimal"
+    ]
+   ]
+  ],
+  "SELECT ?s WHERE { ?s a <https://example.org/eq/Sample> FILTER EXISTS { ?s <https://example.org/eq/value> ?v } } ORDER BY ?s": [
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/0",
+     ""
+    ]
+   ],
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/1",
+     ""
+    ]
+   ],
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/2",
+     ""
+    ]
+   ],
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/beta/sample/0",
+     ""
+    ]
+   ],
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/beta/sample/1",
+     ""
+    ]
+   ]
+  ],
+  "SELECT ?s WHERE { ?s a <https://example.org/eq/Sample> } ORDER BY ?s": [
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/0",
+     ""
+    ]
+   ],
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/1",
+     ""
+    ]
+   ],
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/2",
+     ""
+    ]
+   ],
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/beta/sample/0",
+     ""
+    ]
+   ],
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/beta/sample/1",
+     ""
+    ]
+   ]
+  ],
+  "SELECT ?s WHERE { VALUES ?s { <https://example.org/eq/alpha/sample/0> <https://example.org/eq/beta/sample/1> } ?s a <https://example.org/eq/Sample> } ORDER BY ?s": [
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/0",
+     ""
+    ]
+   ],
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/beta/sample/1",
+     ""
+    ]
+   ]
+  ],
+  "SELECT ?s WHERE { { SELECT ?s WHERE { ?s a <https://example.org/eq/Sample> } LIMIT 2 } } ORDER BY ?s": [
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/1",
+     ""
+    ]
+   ],
+   [
+    [
+     "s",
+     "uri",
+     "https://example.org/eq/alpha/sample/2",
+     ""
+    ]
+   ]
+  ]
+ }
+}
