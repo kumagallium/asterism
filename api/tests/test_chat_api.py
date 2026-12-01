@@ -424,13 +424,13 @@ def test_sky_proposed_only_with_the_key(tmp_path: Path) -> None:
         ]
         en = client.get("/api/sky", params={"lang": "en"}).json()["proposed"][0]
         assert en["session_id"] == sid
-        # 鍵なし・違う鍵なら欄ごと無し（公開済みの事実だけ）
-        assert "proposed" not in anon.get("/api/sky").json()
-        assert "proposed" not in anon.get("/api/sky", headers={"X-Asterism-Token": "no"}).json()
+        # 鍵なし・違う鍵なら 401（P0 Step 4c: 鍵の有無で中身を変えない。公開済みの形へも落ちない）
+        assert anon.get("/api/sky").status_code == 401
+        assert anon.get("/api/sky", headers={"X-Asterism-Token": "no"}).status_code == 401
         token = _AUTH["X-Asterism-Token"]
         bearer = anon.get("/api/sky", headers={"Authorization": f"Bearer {token}"})
         assert "proposed" in bearer.json()
-        assert "熱伝導率" not in json.dumps(anon.get("/api/sky").json(), ensure_ascii=False)
+        assert "熱伝導率" not in anon.get("/api/sky").text
         # 概念が 1 つも無い下書き（問いだけ）は札にしない
         s2 = _new(client)
         _say(client, s2, "別の問い")
@@ -696,11 +696,13 @@ def test_sky_with_proposed_is_not_cached(tmp_path: Path) -> None:
         assert "no-store" not in anon.get("/api/sky").headers.get("cache-control", "")
 
 
-def test_sky_proposed_absent_for_empty_credentials_and_unset_token(tmp_path: Path) -> None:
+def test_sky_refused_for_empty_credentials_and_unset_token(
+    tmp_path: Path, closed_when_key_unset: None
+) -> None:
     client, _ = _client(tmp_path)
     with client, TestClient(client.app) as anon:
-        assert "proposed" not in anon.get("/api/sky", headers={"X-Asterism-Token": ""}).json()
-        assert "proposed" not in anon.get("/api/sky", headers={"Authorization": "Bearer "}).json()
+        assert anon.get("/api/sky", headers={"X-Asterism-Token": ""}).status_code == 401
+        assert anon.get("/api/sky", headers={"Authorization": "Bearer "}).status_code == 401
     import rdflib
 
     from asterism_api.main import build_app
@@ -710,9 +712,9 @@ def test_sky_proposed_absent_for_empty_credentials_and_unset_token(tmp_path: Pat
     cfg.api_token = ""
     app = build_app(cfg, oxigraph_client=_DatasetClient(rdflib.Dataset()), start_watcher=False)
     with TestClient(app) as open_client:
-        assert "proposed" not in open_client.get("/api/sky").json()
-        hdr = {"X-Asterism-Token": ""}
-        assert "proposed" not in open_client.get("/api/sky", headers=hdr).json()
+        # 鍵が未設定: 既定は閉じる（503）。中身は返さない
+        assert open_client.get("/api/sky").status_code == 503
+        assert open_client.get("/api/sky", headers={"X-Asterism-Token": ""}).status_code == 503
 
 
 def test_name_length_80_ok_81_refused(tmp_path: Path) -> None:

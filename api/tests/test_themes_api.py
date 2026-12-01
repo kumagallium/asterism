@@ -431,7 +431,7 @@ def test_expand_needs_the_token_a_draft_a_focus_and_an_ai(tmp_path: Path) -> Non
 # ---------------------------------------------------------------------------
 
 
-def test_match_finds_exact_names_without_a_token_and_without_the_ai(tmp_path: Path) -> None:
+def test_match_finds_exact_names_without_the_ai_but_with_the_key(tmp_path: Path) -> None:
     llm = _LLM()  # a call would pop from an empty list
     app, _ = _app(tmp_path, llm)
     with TestClient(app, headers={**_AUTH, **KEY}) as client:
@@ -440,7 +440,9 @@ def test_match_finds_exact_names_without_a_token_and_without_the_ai(tmp_path: Pa
             json={"slug": "record", "kind": "class", "label_ja": "記録", "label_en": "record",
                   "cqs": [{"title": "記録は何件？", "op": "count"}]},
         )  # fmt: skip
-    with TestClient(app) as anon:  # no token at all
+    with TestClient(app) as anon:  # no token at all: 401 (P0 Step 4c — every read needs the key)
+        assert anon.post("/api/themes/match", json={"terms": []}).status_code == 401
+    with TestClient(app, headers=_AUTH) as anon:  # the key, but no AI key
         r = anon.post(
             "/api/themes/match",
             json={"terms": [
@@ -463,7 +465,7 @@ def test_match_finds_exact_names_without_a_token_and_without_the_ai(tmp_path: Pa
 
 def test_describe_phrases_selections_data_and_knowledge(tmp_path: Path) -> None:
     app, _ = _app(tmp_path)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         r = client.post(
             "/api/themes/describe",
             json={
@@ -489,7 +491,7 @@ def test_describe_phrases_selections_data_and_knowledge(tmp_path: Path) -> None:
 
 def test_describe_phrases_the_four_wider_shapes(tmp_path: Path) -> None:
     app, _ = _app(tmp_path)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         r = client.post(
             "/api/themes/describe",
             json={
@@ -612,10 +614,10 @@ def test_the_sky_of_drafts_needs_the_token_and_works_with_no_data(tmp_path: Path
         en = client.get("/api/themes/drafts/sky", params={"lang": "en"}).json()["drafts"][0]
         assert "Thermal Conductivity" in {c["label"] for c in en["concepts"]}
         # the public sky is untouched: a draft is not on it
-        # （鍵つきの GET /api/sky は proposed に下書きを足す — 公開の事実は鍵なしの形で見る）
-        sky = client.get("/api/sky", headers={"X-Asterism-Token": ""}).json()
-        assert "proposed" not in sky
-        assert "熱伝導率" not in json.dumps(sky, ensure_ascii=False)
+        # （P0 Step 4c: GET /api/sky は鍵が要る 1 本。鍵なしは 401 で、下書きは鍵なしでは見えない）
+        anon = client.get("/api/sky", headers={"X-Asterism-Token": ""})
+        assert anon.status_code == 401
+        assert "熱伝導率" not in anon.text
 
 
 def test_writes_need_the_token(tmp_path: Path) -> None:

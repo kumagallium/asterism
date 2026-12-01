@@ -2379,7 +2379,7 @@ def test_build_app_object_cards_routes_answer_over_http(
     register されて後勝ちの空実装に化けている」ような事故ではないこと。未知の
     class_iri は §2 の契約どおり 404 になる。"""
     app = build_app(_settings(tmp_path), oxigraph_client=healthy_client, start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers={"X-Asterism-Token": _TEST_TOKEN}) as client:
         resp = client.get(
             "/api/classes/schema", params={"class_iri": "https://example.org/does-not-exist"}
         )

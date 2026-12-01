@@ -3259,6 +3259,8 @@ class Settings:
         # 同じ入口の ``/demo/*`` の中継の行き先（P0 Step 4c・C17）。サーバの形・デモの compose・
         # 開発で、画面が demo-agent のポートへ直に行かず、api の入口（鍵を確かめる）を通すため。
         # demo-agent へは鍵を渡さない。未設定なら中継は付かない。
+        # 開発の鍵（local-dev）を、サーバの形で許すか。開発の compose だけが 1 にする。
+        self.allow_dev_key = (e.get("ASTERISM_ALLOW_DEV_KEY") or "").strip() == "1"
         self.demo_relay_url = (e.get("ASTERISM_DEMO_RELAY_URL") or "").strip().rstrip("/") or None
 
 
@@ -6194,7 +6196,9 @@ def build_app(
         # （uvicorn の factory 指定）も同じ。決まった文だけ（パス・秘密を出さない）。
         # 差し込まれたクライアント（テスト・埋め込み）は対象外。
         if oxigraph_client is None:
-            read_keys_mod.ensure_server_key(cfg.api_token, single_user=cfg.single_user)
+            read_keys_mod.ensure_server_key(
+                cfg.api_token, single_user=cfg.single_user, allow_dev_key=cfg.allow_dev_key
+            )
         watcher_cfg.ensure_dirs()
         # つないだ先の印（内側／外側）は、URL からクライアントを作ったときだけ確かめる。
         # 差し込まれたクライアント（テスト）は内側として包むだけ。本番の起動は必ず URL から作る。
@@ -12914,7 +12918,9 @@ def _main(argv: list[str] | None = None) -> int:
     # （パス・秘密は出さない）。デスクトップ（asterism-local）はこの入口を通らない。
     _boot = Settings()
     try:
-        read_keys_mod.ensure_server_key(_boot.api_token, single_user=_boot.single_user)
+        read_keys_mod.ensure_server_key(
+            _boot.api_token, single_user=_boot.single_user, allow_dev_key=_boot.allow_dev_key
+        )
     except read_keys_mod.ServerKeyMissing as exc:
         print(f"asterism-api: {exc}", file=sys.stderr)
         return 2

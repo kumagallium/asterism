@@ -428,7 +428,9 @@ def test_spa_serving_replicates_caddy_split(tmp_path: Path) -> None:
         r = client.get("/health")
         assert r.status_code == 200
         assert r.json()["status"] == "ok"
-        assert client.get("/jobs").status_code == 200
+        # 鍵の要る読み口（TestClient の相手は loopback でなく鍵は足されない）
+        assert client.get("/jobs").status_code == 401
+        assert client.get("/jobs", headers={"X-Asterism-Token": _TEST_TOKEN}).status_code == 200
 
 
 def test_api_only_mode_keeps_api_routes(tmp_path: Path) -> None:

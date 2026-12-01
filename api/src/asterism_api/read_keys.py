@@ -35,10 +35,7 @@ KEYLESS_ROUTES: Final[dict[tuple[str, str], str]] = {
         "/api/instance",
     ): "この環境の名前・版・設定（データを返さない。鍵の要否の申告だけ鍵で変わる）",
     ("GET", "/api/desktop/update-check"): "外の更新フィードの結果だけ（データを返さない）",
-    ("GET", "/api/appdata/info"): "単一ユーザーの形かどうかだけ（データを返さない）",
     ("GET", "/api/llm/capabilities"): "AI の提供元の機能の表（コードの定数）",
-    ("GET", "/api/llm/server-keys"): "サーバに設定済みの提供元の名前だけ（鍵の値は返さない）",
-    ("GET", "/api/pdf-runtime"): "PDF 変換の部品の有無だけ（データを返さない）",
     ("GET", "/api/vocabularies"): "同梱の語彙の目録（コードの定数）",
     ("GET", "/api/ground"): "同梱の語彙への当て先（コードの定数）",
     ("GET", "/api/units/resolve"): "同梱の単位の表で引く（コードの定数）",
@@ -63,6 +60,20 @@ KEYLESS_NON_API: Final[dict[str, str]] = {
 }
 
 UNAUTHORIZED_MESSAGE: Final[str] = "利用許可コードが違います"
+UNSET_MESSAGE: Final[str] = (
+    "利用許可コード (管理者が設定する API token) が未設定のため、この操作はできません"
+)
+
+
+def refuse_when_key_unset() -> None:
+    """鍵が未設定のときの扱い（既定）: 閉じる。データを返す読み口は 503。"""
+    raise HTTPException(503, UNSET_MESSAGE)
+
+
+# 鍵が未設定のときの扱い。**製品の既定は「閉じる」**。環境変数では変えられない（本番で誤って
+# 開く道を作らない）。鍵を決めずにアプリを組む検査だけが、``api/tests/conftest.py`` の自動の
+# 仕掛けで差し替える。この名前を使う製品のコードが無い事は ``test_read_keys.py`` が AST で固定する。
+UNSET_KEY_POLICY: Callable[[], None] = refuse_when_key_unset
 
 
 def make_read_gate(
@@ -85,8 +96,9 @@ def make_read_gate(
         if (request.method, path) in KEYLESS_ROUTES:
             return
         if not get_token():
-            # 鍵を決めていない組み方（検査・埋め込み）。製品の入口は ensure_server_key／
-            # asterism-local で、必ず鍵を決めてから組む。
+            # 鍵が未設定。既定は閉じる（書き込みの門と同じ 503）。差し替え口は、検査の側
+            # （api/tests/conftest.py）だけが使う。製品のコードからは開けない（検査で固定）。
+            UNSET_KEY_POLICY()
             return
         if not credential_ok(authorization, x_asterism_token):
             raise HTTPException(401, UNAUTHORIZED_MESSAGE)
@@ -104,16 +116,28 @@ SERVER_KEY_MISSING_MESSAGE: Final[str] = (
 )
 
 
-def ensure_server_key(token: str | None, *, single_user: bool) -> None:
-    """サーバの形で鍵が未設定なら起動を失敗にする（C16）。
+# 開発の鍵（compose.yaml・vite・scripts が使う、明らかに開発用の固定の値）
+DEV_KEY: Final[str] = "local-dev"
+DEV_KEY_REFUSED_MESSAGE: Final[str] = (
+    "開発用の鍵のままでは、サーバの形で起動しません。ASTERISM_API_TOKEN に、長い乱数を設定してください。"
+)
+
+
+def ensure_server_key(
+    token: str | None, *, single_user: bool, allow_dev_key: bool = False
+) -> None:
+    """サーバの形で鍵が未設定、または開発の鍵のままなら、起動を失敗にする（C16）。
 
     デスクトップ（単一ユーザー・loopback のみ）は、``asterism-local`` が鍵を決めて
-    loopback の要求に足すので対象外。
+    loopback の要求に足すので対象外。開発の鍵は、開発の compose だけが
+    ``ASTERISM_ALLOW_DEV_KEY=1`` で許す（本番の compose は許さない）。
     """
     if single_user:
         return
     if not (token or "").strip():
         raise ServerKeyMissing(SERVER_KEY_MISSING_MESSAGE)
+    if token is not None and token.strip() == DEV_KEY and not allow_dev_key:
+        raise ServerKeyMissing(DEV_KEY_REFUSED_MESSAGE)
 
 
 def flatten_routes(routes: Any, prefix: str = "") -> list[tuple[str, Any]]:

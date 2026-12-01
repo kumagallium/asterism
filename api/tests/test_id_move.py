@@ -136,7 +136,8 @@ def _app_client(tmp: Path, oxi: OxigraphClient) -> TestClient:
             oxigraph_client=oxi,
             start_watcher=False,
             outer_door=getattr(oxi, "_door", None),
-        )
+        ),
+        headers=_AUTH,
     )
 
 
@@ -500,7 +501,8 @@ def _published_app(tmp: Path, monkeypatch) -> TestClient:
     _redesign(root, _SPEC)
     monkeypatch.setattr(substrate, "materialize_to_nt_file", _fake_materializer)
     client = TestClient(
-        build_app(_settings(tmp), oxigraph_client=_IngestOxi().client, start_watcher=False)
+        build_app(_settings(tmp), oxigraph_client=_IngestOxi().client, start_watcher=False),
+        headers=_AUTH,
     )
     client.__enter__()
     _ingest(client, b"sid,name\n1,Bi2Te3\n")

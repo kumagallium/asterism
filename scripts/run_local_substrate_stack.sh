@@ -14,9 +14,10 @@
 #   API_PORT            (default 8085)        port for the local api
 #   OXIGRAPH_URL        (default http://localhost:7878)
 #   STATE_DIR           (default /tmp/asterism-local)  registry / drop / logs root
-#   ASTERISM_API_TOKEN  (default local-dev)   write-auth token; the UI needs the
-#                       same value in 設定 > 書き込みトークン. Export an explicitly
-#                       empty ASTERISM_API_TOKEN= to run token-less (writes 503).
+#   ASTERISM_API_TOKEN  (default local-dev)   the api key (every read and write route
+#                       needs it; the api refuses to start without one). The vite dev
+#                       proxy adds the same default, so the UI needs no paste. If you
+#                       change it, give the same value to `npm run dev` (ASTERISM_API_TOKEN).
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,7 +29,7 @@ STATE_DIR="${STATE_DIR:-/tmp/asterism-local}"
 # the kantan wizard dead-ends at S5). The api binds 127.0.0.1 only, so a
 # well-known local token exposes nothing. ${VAR-default} (not :-) keeps an
 # explicitly exported empty value as "no token".
-ASTERISM_API_TOKEN="${ASTERISM_API_TOKEN-local-dev}"
+ASTERISM_API_TOKEN="${ASTERISM_API_TOKEN:-local-dev}"
 VENV_PY="$REPO/api/.venv/bin/python"
 
 if [[ ! -x "$VENV_PY" ]]; then
@@ -61,9 +62,7 @@ fi
 echo "==> starting substrate-enabled api on :$API_PORT  (Oxigraph: $OXIGRAPH_URL)"
 echo "    registry: $STATE_DIR/registry"
 if [[ -n "$ASTERISM_API_TOKEN" ]]; then
-  echo "    write token: $ASTERISM_API_TOKEN   (enter the same value in the UI: 設定 > 書き込みトークン)"
-else
-  echo "    write token: (none — writes will be refused with 503)"
+  echo "    api key: $ASTERISM_API_TOKEN   (the vite dev proxy adds it; no paste in the UI)"
 fi
 echo
 echo "    Next, in another terminal, start the UI pointed at this api:"
@@ -79,5 +78,6 @@ exec env \
   CSV2RDF_ERROR_ROOT="$STATE_DIR/err" \
   CSV2RDF_JOBS_LOG="$STATE_DIR/jobs.jsonl" \
   ASTERISM_API_TOKEN="$ASTERISM_API_TOKEN" \
+  ASTERISM_ALLOW_DEV_KEY=1 \
   "$VENV_PY" -m uvicorn asterism_api.main:build_app --factory \
     --host 127.0.0.1 --port "$API_PORT"

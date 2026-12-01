@@ -39,10 +39,7 @@ EXPECTED_KEYLESS: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/outer/query"),
         ("GET", "/api/instance"),
         ("GET", "/api/desktop/update-check"),
-        ("GET", "/api/appdata/info"),
         ("GET", "/api/llm/capabilities"),
-        ("GET", "/api/llm/server-keys"),
-        ("GET", "/api/pdf-runtime"),
         ("GET", "/api/vocabularies"),
         ("GET", "/api/ground"),
         ("GET", "/api/units/resolve"),
@@ -54,7 +51,7 @@ EXPECTED_KEYLESS: frozenset[tuple[str, str]] = frozenset(
 
 
 # デスクトップの組み（build_local_app）にだけ在る口。実在は test_read_keys_local.py が確かめる。
-LOCAL_ONLY: frozenset[tuple[str, str]] = frozenset({("GET", "/api/pdf-runtime")})
+LOCAL_ONLY: frozenset[tuple[str, str]] = frozenset()
 
 
 def _select(rows: list[dict[str, Any]] | None = None) -> httpx.Response:
@@ -418,3 +415,60 @@ def test_the_server_entry_starts_with_a_key(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr("uvicorn.run", lambda *a, **k: started.append(1))
     assert main_mod._main(["--port", "1"]) == 0
     assert started
+
+
+# --------------------------------------------------------------------------- 鍵が未設定（既定は閉じる）
+
+
+def test_unset_key_closes_every_data_route_by_default(
+    tmp_module: Path, closed_when_key_unset: None
+) -> None:
+    """鍵が未設定なら、データを返す読み口は 503（書き込みの口と同じ形）。鍵なしで残す口は今までどおり。"""
+    app = _make_app(tmp_module / "unset", token=None)
+    with TestClient(app, raise_server_exceptions=False) as c:
+        for path in ("/api/sky", "/api/datasets", "/jobs", "/api/vocab/fit"):
+            r = c.get(path)
+            assert r.status_code == 503, path
+            assert r.json()["detail"] == read_keys.UNSET_MESSAGE
+            assert c.get(path, headers=AUTH).status_code == 503  # 比べる相手が無いので、鍵つきも通さない
+        assert c.get("/health").status_code == 200
+        assert c.get("/api/instance").status_code == 200
+
+
+def test_the_open_policy_is_only_reachable_from_tests() -> None:
+    """鍵が未設定のときの扱いの差し替え口（UNSET_KEY_POLICY）を、製品のコードが触らない（AST）。"""
+    import ast
+
+    root = Path(__file__).resolve().parents[2]
+    offenders: list[str] = []
+    for tree_dir in ("api/src", "mcp/src", "ingest/src", "step0/src", "demo-agent"):
+        for f in (root / tree_dir).rglob("*.py"):
+            if f.name == "read_keys.py":
+                continue
+            src = f.read_text(encoding="utf-8")
+            if "UNSET_KEY_POLICY" not in src and "refuse_when_key_unset" not in src:
+                continue
+            for node in ast.walk(ast.parse(src)):
+                names = {getattr(node, "id", None), getattr(node, "attr", None)}
+                if names & {"UNSET_KEY_POLICY"}:
+                    offenders.append(str(f.relative_to(root)))
+                if isinstance(node, ast.Constant) and node.value == "UNSET_KEY_POLICY":
+                    offenders.append(str(f.relative_to(root)))
+    assert not offenders, offenders
+    # read_keys.py の中でも、読むのは門の 1 か所だけ（別の所で上書きしない）
+    tree = ast.parse((root / "api/src/asterism_api/read_keys.py").read_text(encoding="utf-8"))
+    writes = [
+        n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "UNSET_KEY_POLICY" and isinstance(n.ctx, ast.Store)
+    ]
+    assert len(writes) == 1  # 定義だけ
+    # 環境変数では開けない
+    assert "environ" not in (root / "api/src/asterism_api/read_keys.py").read_text(encoding="utf-8")
+
+
+def test_dev_key_is_refused_in_the_server_form() -> None:
+    with pytest.raises(read_keys.ServerKeyMissing) as e:
+        read_keys.ensure_server_key("local-dev", single_user=False)
+    assert str(e.value) == read_keys.DEV_KEY_REFUSED_MESSAGE
+    read_keys.ensure_server_key("local-dev", single_user=False, allow_dev_key=True)  # 開発の compose
+    read_keys.ensure_server_key("local-dev", single_user=True)  # デスクトップは別の仕組み
+    read_keys.ensure_server_key("a-real-long-random-key", single_user=False)

@@ -149,9 +149,8 @@ def test_local_surface_contains_the_local_only_allowlist_entries(tmp_path: Path)
         if isinstance(r, APIRoute)
         for m in (r.methods or ())
     }
-    for key in (("GET", "/api/pdf-runtime"),):
-        assert key in have
-        assert key in read_keys.KEYLESS_ROUTES
+    assert ("GET", "/api/pdf-runtime") in have  # 失敗時に log_path（絶対パス）を返す＝鍵が要る
+    assert ("GET", "/api/pdf-runtime") not in read_keys.KEYLESS_ROUTES
     # ルートでない入口は、理由つきの一覧に在る物だけ
     extra = [
         p
@@ -282,6 +281,7 @@ def test_demo_relay_in_the_server_form_via_env(tmp_path: Path) -> None:
         assert r.status_code == 502
 
 
-def test_pdf_runtime_state_stays_keyless_even_from_a_lan_peer(tmp_path: Path) -> None:
+def test_pdf_runtime_state_needs_the_key_but_loopback_reads_it(tmp_path: Path) -> None:
     app = _app(tmp_path, pdf=True)
-    assert _as(app, LAN, "GET", "/api/pdf-runtime").status_code == 200
+    assert _as(app, LAN, "GET", "/api/pdf-runtime").status_code == 401
+    assert _as(app, LOOPBACK, "GET", "/api/pdf-runtime").status_code == 200

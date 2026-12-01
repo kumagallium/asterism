@@ -124,3 +124,12 @@ def test_prod_env_example_says_the_key_is_required() -> None:
     assert re.search(r"^ASTERISM_API_TOKEN=\s*$", text, re.M)
     assert "REFUSES TO START" in text
     assert "未設定なら" not in text.split("ASTERISM_API_TOKEN")[0][-400:]
+
+
+def test_only_the_dev_compose_allows_the_dev_key() -> None:
+    assert _env(_load("compose.yaml")["services"]["upload-api"])["ASTERISM_ALLOW_DEV_KEY"] == "1"
+    for name in ("compose.prod.yaml", "compose.demo.yaml", "compose.mcp-front.yaml"):
+        for svc in _load(name)["services"].values():
+            assert "ASTERISM_ALLOW_DEV_KEY" not in _env(svc), name
+    text = (ROOT / "asterism.env.example").read_text(encoding="utf-8")
+    assert not re.search(r"^ASTERISM_ALLOW_DEV_KEY=", text, re.M)

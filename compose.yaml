@@ -150,6 +150,8 @@ services:
       # refuses to start without one. This default is a DEVELOPMENT value (the vite
       # dev proxy adds the same one); set ASTERISM_API_TOKEN in a local .env to change it.
       ASTERISM_API_TOKEN: ${ASTERISM_API_TOKEN:-local-dev}
+      # 開発の鍵（local-dev）を、サーバの形でも許す。本番の compose は許さず、開発の鍵のままなら起動しない。
+      ASTERISM_ALLOW_DEV_KEY: "1"
     volumes:
       - ./data/sources:/data/sources
       # Writable here; the togomcp container mounts the same dir read-only.

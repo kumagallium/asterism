@@ -136,7 +136,9 @@ def test_tools_are_listed(tmp_path: Path) -> None:
 def test_api_routes_survive_the_mount(tmp_path: Path) -> None:
     with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as client:
         assert client.get("/health").status_code == 200
-        assert client.get("/jobs").status_code == 200
+        # TestClient の相手は loopback でなく注入されない。読み口は鍵つきで通る（P0 Step 4c）
+        assert client.get("/jobs").status_code == 401
+        assert client.get("/jobs", headers={"X-Asterism-Token": _TEST_TOKEN}).status_code == 200
 
 
 def test_info_reports_the_endpoint_to_register(tmp_path: Path) -> None:
@@ -152,7 +154,9 @@ def test_info_reports_the_endpoint_to_register(tmp_path: Path) -> None:
     settings.appdata_root = tmp_path / "appdata"
     settings.mcp_url = "http://127.0.0.1:8801/mcp"
     app = build_app(settings, oxigraph_client=_fake_oxigraph(), start_watcher=False)
-    with TestClient(app, base_url=_LOCAL_URL) as client:
+    with TestClient(
+        app, base_url=_LOCAL_URL, headers={"X-Asterism-Token": _TEST_TOKEN}
+    ) as client:
         assert client.get("/api/appdata/info").json()["mcp_url"] == (
             "http://127.0.0.1:8801/mcp"
         )

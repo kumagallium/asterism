@@ -446,18 +446,17 @@ def test_cards_run_set_breakdown_property_param_with_unsafe_chars_is_400(
         assert r.status_code == 400, r.text
 
 
-def test_cards_run_is_unauthenticated(tmp_path: Path) -> None:
-    """read-only — no token required, unlike the appdata write routes below."""
+def test_cards_run_needs_the_key_like_every_read(tmp_path: Path) -> None:
+    """read-only, but behind the key (P0 Step 4c: every data-returning route needs it)."""
     settings = _settings(tmp_path)
     _write_registry(settings.registry_root)
     store_client = _pyoxi_client({LIB_GRAPH: _LIB_TTL})
     app = build_app(settings, oxigraph_client=store_client, start_watcher=False)
     register_cards(app, settings)
+    body = {"subject": {"kind": "individual", "iri": CHECKOUT_1}, "tool": "subject_facts"}
     with TestClient(app) as client:  # NO _AUTH headers
-        r = client.post(
-            "/api/cards/run",
-            json={"subject": {"kind": "individual", "iri": CHECKOUT_1}, "tool": "subject_facts"},
-        )
+        assert client.post("/api/cards/run", json=body).status_code == 401
+        r = client.post("/api/cards/run", json=body, headers=_AUTH)
         assert r.status_code == 200, r.text
 
 
@@ -1961,10 +1960,12 @@ def test_sky_with_no_published_dataset_is_the_empty_shape(tmp_path: Path) -> Non
 
 def test_sky_one_published_dataset_returns_its_kinds_and_facts(tmp_path: Path) -> None:
     with _network_client(tmp_path) as client:
-        r = client.get("/api/sky", headers={"X-Asterism-Token": ""})  # 鍵なし
+        # 鍵なしは 401（P0 Step 4c: 鍵の有無で中身を変えない。鍵が要る 1 本）
+        assert client.get("/api/sky", headers={"X-Asterism-Token": ""}).status_code == 401
+        r = client.get("/api/sky")
         assert r.status_code == 200, r.text
         body = r.json()
-        assert set(body) == _SKY_KEYS  # 鍵なしは proposed の欄ごと無い
+        assert set(body) == _SKY_KEYS | {"proposed", "proposed_datasets"}
         assert set(body["facts"]) == _SKY_FACT_KEYS
         (ds,) = body["datasets"]
         assert ds["id"] == LIB_DATASET and ds["label"] == "貸出記録"
@@ -1989,7 +1990,7 @@ def test_sky_returns_the_empty_shape_when_sky_view_is_not_installed(
     monkeypatch.delattr(asterism, "sky_view", raising=False)
     monkeypatch.setitem(sys.modules, "asterism.sky_view", None)  # import が ImportError になる
     with _network_client(tmp_path) as client:
-        r = client.get("/api/sky", headers={"X-Asterism-Token": ""})
+        r = client.get("/api/sky")
         assert r.status_code == 200, r.text  # 503 でなく空の形
         body = r.json()
-        assert set(body) == _SKY_KEYS and body["datasets"] == []
+        assert set(body) == _SKY_KEYS | {"proposed", "proposed_datasets"} and body["datasets"] == []
