@@ -66,6 +66,8 @@ async def test_retract_withdraws_first_then_ticket_close_removes_body(st: Stores
     assert vg in await substrate.canonical_graphs(st.outer)
     await st.mirror.withdraw_dataset("ds-x")  # 外す向き: 外側が先
     assert vg not in await substrate.canonical_graphs(st.outer)
+    # 旗を外した直後に、版の本体の削除まで試みている（あとの合わせを待たない）
+    assert vg not in await graph_names(st.outer)
     async with _machine(st) as t:
         await substrate.retract_canonical(
             st.inner_client,
