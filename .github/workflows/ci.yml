@@ -290,13 +290,30 @@ jobs:
           uv pip install -e '../ingest'
           uv pip install -e '.[dev]'
 
+      # 本物の Oxigraph（持ち帰りの束を起こす ``asterism-agent serve`` の検査が、無いと飛ばされる。
+      # 飛ばされたまま、検査の誤りに誰も気づけなかった）。取得元・版は api のジョブと同じ。
+      - name: Install Oxigraph binary (for the real-store tests)
+        run: |
+          OXI_VERSION="v0.5.13"
+          mkdir -p "$RUNNER_TEMP/oxigraph-bin"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/oxigraph-bin/oxigraph" \
+            "https://github.com/oxigraph/oxigraph/releases/download/${OXI_VERSION}/oxigraph_${OXI_VERSION}_x86_64_linux_gnu"
+          chmod +x "$RUNNER_TEMP/oxigraph-bin/oxigraph"
+          "$RUNNER_TEMP/oxigraph-bin/oxigraph" --version
+          echo "ASTERISM_OXIGRAPH_BIN=$RUNNER_TEMP/oxigraph-bin/oxigraph" >> "$GITHUB_ENV"
+
       - name: Ruff lint
         working-directory: mcp
         run: uv run ruff check src tests
 
+      # 本物の Oxigraph が要る検査が飛ばされたら失敗にする（黙って飛ばさない）
       - name: Pytest
         working-directory: mcp
-        run: uv run pytest tests/ -v
+        run: |
+          uv run pytest tests/ -v -rs | tee "$RUNNER_TEMP/mcp-pytest.log"
+          if grep -q "SKIPPED.*oxigraph binary not found" "$RUNNER_TEMP/mcp-pytest.log"; then
+            echo "::error::real-Oxigraph tests were skipped"; exit 1
+          fi
 
   smoke-e2e:
     name: Oxigraph + togomcp smoke test
