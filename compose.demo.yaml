@@ -6,7 +6,9 @@
 #   python scripts/make_demo_subset.py            # once: writes datasets/starrydata/seed/*.ttl
 #   docker compose -f compose.yaml -f compose.demo.yaml up -d --build
 #   # ask a grounded question:
-#   curl -s localhost:8090/demo/ask -H 'content-type: application/json' \
+#   # (through the api, which checks the key — demo-agent has no host port)
+#   curl -s localhost:8080/demo/ask -H "X-Asterism-Token: ${ASTERISM_API_TOKEN:-local-dev}" \
+#     -H 'content-type: application/json' \
 #     -d '{"question":"ZTが最も高い熱電材料は？"}' | jq
 #
 # See demo-agent/DEMO.md for the full runbook.
@@ -45,10 +47,15 @@ services:
       # Report Ask token usage to the api's ledger (best-effort; omit to disable).
       # ASTERISM_API_TOKEN must match the api's write token when that route is gated.
       ASTERISM_API_URL: http://upload-api:8080
-      ASTERISM_API_TOKEN: ${ASTERISM_API_TOKEN:-}
-    ports:
-      # Loopback-only: the demo-agent answers from the live store and (when the
-      # raw escape is enabled) proxies SPARQL. Do not expose it on the LAN over a
-      # store holding unpublished data; it also uses wildcard CORS in dev.
-      - "127.0.0.1:8090:8090"
+      ASTERISM_API_TOKEN: ${ASTERISM_API_TOKEN:-local-dev}
+    # No host port (P0 Step 4c): the demo-agent does not check a key, so nothing outside
+    # the compose network may reach it. The UI and curl go through the api (below),
+    # which checks the key and relays /demo/* here WITHOUT the key.
     restart: unless-stopped
+
+  # The api relays /demo/* to the demo-agent (the key is checked at this door).
+  upload-api:
+    environment:
+      ASTERISM_DEMO_RELAY_URL: http://demo-agent:8090
+    depends_on:
+      - demo-agent

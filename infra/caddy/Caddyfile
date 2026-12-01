@@ -3,7 +3,7 @@
 # A single front for the whole product (the "Private 完結" 1-box bundle):
 #   - terminates TLS,
 #   - serves the built React SPA (ui/dist, baked into this image at /srv),
-#   - reverse-proxies  /api + /jobs -> asterism-api,  /demo -> demo-agent,
+#   - reverse-proxies  /api + /jobs -> asterism-api,  /demo -> asterism-api (relays to demo-agent),
 #   - gates the WHOLE site behind a SESSION-COOKIE login (the authgate service).
 #
 # Why a cookie, not HTTP Basic: a session cookie rides on every request — page
@@ -87,7 +87,10 @@ https://{$ASTERISM_DOMAIN} {
 			# authenticated request by injecting the api's write token, so the
 			# operator never has to paste it into the UI. `header_up` SETS (replaces)
 			# the header, so a logged-in client can't spoof a different token.
-			@api path /api/* /jobs /jobs/*
+			# /demo/* (Ask) goes through the api too (P0 Step 4c): the api's door checks
+			# the key and relays to demo-agent WITHOUT the key. demo-agent has no
+			# route of its own to the outside any more.
+			@api path /api/* /jobs /jobs/* /demo/*
 			reverse_proxy @api api:8080 {
 				header_up X-Asterism-Token {$ASTERISM_API_TOKEN}
 			}
@@ -110,8 +113,7 @@ https://{$ASTERISM_DOMAIN} {
 			}
 			reverse_proxy /describe api:8080
 
-			# Grounded-answer (Ask) service.
-			reverse_proxy /demo/* demo-agent:8090
+			# (/demo/* — the grounded-answer service — is routed with /api above, via the api.)
 
 			# Hashed build assets: real 404s + immutable caching. These must NOT
 			# fall back to index.html — after a redeploy replaces every asset

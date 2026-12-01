@@ -5,7 +5,8 @@
 #
 #   caddy ──────── TLS + Basic-auth + SPA + routing (the only public surface)
 #     ├─ /api,/jobs ─▶ api (asterism-api: propose/materialize/ingest/promote/sparql)
-#     └─ /demo ──────▶ demo-agent (grounded Ask)
+#     └─ /demo ──────▶ api (checks the key, then relays to demo-agent — grounded Ask)
+#   api ─▶ demo-agent (the /demo relay; demo-agent is on `data` only — caddy cannot reach it)
 #   api, demo-agent ─▶ oxigraph-inner (inner SPARQL store, INTERNAL only — never published)
 #   api ────────────▶ oxigraph-outer (outer store — copies of published facts, INTERNAL only)
 #   outside readers ▶ oxigraph (read-only relay: /query only) ─▶ api /outer/query (the door)
@@ -20,7 +21,7 @@
 # the caller's own FROM, and scopes the read to what is published).
 #
 # Networks keep the stores off the public edge:
-#   web    = caddy <-> api, demo-agent
+#   web    = caddy <-> api
 #   data   = api, demo-agent <-> oxigraph-inner, docling  (caddy is NOT on this net)
 #   outer  = api <-> oxigraph-outer      (INTERNAL: the outer store; nothing else is on it)
 #   relay  = api <-> oxigraph            (INTERNAL: the relay reaches the door)
@@ -98,7 +99,7 @@ services:
       context: .
       dockerfile: infra/upload-api/Dockerfile
     container_name: asterism_prod_api
-    env_file: [asterism.env]          # ASTERISM_API_TOKEN (write/design gate)
+    env_file: [asterism.env]          # ASTERISM_API_TOKEN (required: reads + writes; unset -> the api refuses to start)
     environment:
       # 内側（今までのストア）と外側（公開済みの写し）。内側の印を確かめ、無ければ付ける。
       # CSV2RDF_OXIGRAPH_URL は今までの名前（ASTERISM_INNER_STORE_URL が先に読まれる）。
@@ -111,6 +112,9 @@ services:
       # 403 になり「事実の数」が出ない。全サイトがセッションゲートの裏なので外には出ない。
       # 外向きに publish する MCP フロントは別プロセスで false のまま (compose.mcp-front.yaml)。
       ASTERISM_EXPOSE_RAW_SPARQL: "1"
+      # /demo/* (Ask) の中継の行き先（P0 Step 4c）。鍵は api の入口で確かめ、demo-agent へは
+      # 鍵を渡さない。demo-agent のポートに直に届く経路は無い（caddy も届かない）。
+      ASTERISM_DEMO_RELAY_URL: http://demo-agent:8090
     volumes:
       - asterism-data:/data/sources    # registry + sources + jobs + append inbox
     depends_on: [oxigraph-inner, oxigraph-outer]
@@ -142,7 +146,9 @@ services:
     volumes:
       - asterism-data:/data/sources:ro
     depends_on: [oxigraph-inner]
-    networks: [web, data]
+    # `data` だけ（api と同じ網）。caddy の網（web）には載せない: 画面からの /demo/* は
+    # api の入口（鍵を確かめる）を通り、demo-agent に直に届く経路を残さない（C17）。
+    networks: [data]
     restart: unless-stopped
 
   authgate:

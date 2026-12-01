@@ -8,9 +8,10 @@
 #   # CSV を drop すれば upload-api 内の watcher が拾って Oxigraph に投入する:
 #   #   cp /path/to/starrydata_papers.csv data/sources/csv/papers/
 #   #   # または HTTP upload:
-#   #   curl -F file=@papers.csv http://localhost:8080/upload/papers
+#   #   curl -H "X-Asterism-Token: $ASTERISM_API_TOKEN" -F file=@papers.csv http://localhost:8080/upload/papers
 #   # ジョブ履歴:
-#   #   curl http://localhost:8080/jobs
+#   #   curl -H "X-Asterism-Token: $ASTERISM_API_TOKEN" http://localhost:8080/jobs
+#   #   (the key: ASTERISM_API_TOKEN, default `local-dev` — a development value, never for production)
 #   # MCP client は togomcp の HTTP transport (8000) に接続するか、togomcp standalone
 #   # を host で起動して stdio で繋ぐ (Claude Desktop の場合は後者が標準):
 #   #   uv pip install 'git+https://github.com/dbcls/togomcp.git'
@@ -145,6 +146,10 @@ services:
       ASTERISM_TOGOMCP_DIR: /data/togomcp
       # togomcp の endpoints.csv に書く問い先＝外側の読むだけの中継（今までの名前）。
       ASTERISM_TOGOMCP_ENDPOINT_URL: http://oxigraph:7878/query
+      # The api key (P0 Step 4c): every read and write route needs it, and the api
+      # refuses to start without one. This default is a DEVELOPMENT value (the vite
+      # dev proxy adds the same one); set ASTERISM_API_TOKEN in a local .env to change it.
+      ASTERISM_API_TOKEN: ${ASTERISM_API_TOKEN:-local-dev}
     volumes:
       - ./data/sources:/data/sources
       # Writable here; the togomcp container mounts the same dir read-only.
@@ -152,7 +157,7 @@ services:
     ports:
       # Loopback-only by default: this is the WRITE / ingest / design surface and
       # it has no built-in authentication. Front it with an authenticating reverse
-      # proxy (and set ASTERISM_API_TOKEN) before exposing beyond localhost.
+      # proxy (and set a real ASTERISM_API_TOKEN) before exposing beyond localhost.
       # Host port is configurable: on machines where 8080 is already taken
       # (e.g. a running Crucible), set CSV2RDF_UPLOAD_API_PORT=8082 in a local
       # .env (gitignored). Container port stays 8080.
