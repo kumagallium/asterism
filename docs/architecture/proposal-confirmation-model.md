@@ -817,3 +817,92 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | 21 | `asterism-agent serve` の環境変数 | `CSV2RDF_OXIGRAPH_URL` | `ASTERISM_OUTER_LOCAL_URL`（束の手元のストアは外側として直に読む） | 番号なし |
 | 22 | 設定の「鍵の確認」 | `/api/sparql` を叩く | 鍵だけを見る軽い口 `GET /api/auth/check` | 番号なし |
 | 23 | かんたんモードの公開後・ID を共有するリンク | 準備中の区別が無い | 外側が準備中のあいだ、一言「準備中」と出る（ページは「準備中です」） | 番号なし |
+
+## 15. 読み口に鍵を付ける（Step 4c）
+
+データを返す読み口は**全部、鍵が要る**（無ければ 401。書き込みの口と同じ文言・同じ判定）。鍵なしで残すのは、理由つきの許可リストの口だけ。4a〜4c は**まとめて main へ入れる**（4b のあと 4c の前は、鍵なしの読み口が内側を返したまま）。実装は `api/src/asterism_api/read_keys.py`。
+
+### 15.1 作り
+
+- **門は 1 か所**: アプリ全体の依存（`FastAPI(dependencies=[…])`）。口ごとに付けない。許可リスト（`KEYLESS_ROUTES`＝ルート 13 本・`KEYLESS_NON_API`＝docs・MCP の入口・静的な配り物）に載せていない口は、あとから足されても自動で鍵が要る（既定は閉じる）。許可リストの増減は、固定の一覧の検査（`test_read_keys.py`）が見張る。
+- 判定は書き込みの門と同じ関数（`Authorization: Bearer` か `X-Asterism-Token`・定数時間）。`GET /api/sky` は鍵が要る 1 本で、鍵の有無で中身を変える分岐は持たない（星図の下書きの足し込みは鍵つきの 1 つの形）。
+- **鍵が未設定のとき**: 既定は閉じる（データを返す読み口は 503・書き込みの口と同じ形）。開ける差し替え口 `read_keys.UNSET_KEY_POLICY` は検査の側（`api/tests/conftest.py` の自動の仕掛け）だけが使う。環境変数では開けない。製品のコードがこの名前に触らない事・`read_keys.py` が環境変数を読まない事を AST で固定する。
+- **サーバの形で鍵が未設定なら起動を失敗**（C16）: `asterism-api` は決まった文で終了コード 2。uvicorn の factory 指定（`uvicorn asterism_api.main:build_app --factory`）は、本物の起動（URL からストアのクライアントを作る形）の lifespan で同じ文を出して失敗する。文にパス・秘密は入らない。単一ユーザー（デスクトップ）は対象外（`asterism-local` が鍵を決め、loopback の要求に足す）。
+- **開発の鍵 `local-dev`**: 明らかに開発用の固定の値。サーバの形（`asterism-api`）では、`ASTERISM_ALLOW_DEV_KEY=1` が無ければ起動を失敗にする（開発の鍵のまま外へ出さない）。`ASTERISM_ALLOW_DEV_KEY=1` を渡すのは開発の `compose.yaml` と `scripts/run_local_substrate_stack.sh` だけ（本番の compose・`asterism.env.example` には無い・検査で固定）。
+- **`/demo/*`**: 入口（api の中継 `demo_relay.py`）で鍵を確かめ、`demo-agent` へは鍵を渡さない（転送するヘッダは Ask の約束の物だけ）。中継は `ASTERISM_DEMO_RELAY_URL` があれば `build_app` が付ける（サーバの形・デモの compose・開発）。デスクトップは今までどおり子プロセス（loopback）へ。`demo-agent` のポートに直に届く形は残さない: 本番は `data` 網だけ（caddy は届かない）・caddy は `/demo/*` を api へ（鍵を足す）・デモの compose はホストのポートを公開しない。
+
+### 15.2 設定（新しい物・変わった物の全部）
+
+| 名前 | 何 | 既定・どこで使う |
+|---|---|---|
+| `ASTERISM_API_TOKEN` | api の鍵。**サーバの形では必須**（読み口も書き込みも） | 本番は `asterism.env`（必須と明記）・開発の compose は `${…:-local-dev}` |
+| `ASTERISM_ALLOW_DEV_KEY` | `1` のとき、サーバの形でも `local-dev` を許す | 開発の compose と開発のスクリプトだけ。本番は渡さない |
+| `ASTERISM_DEMO_RELAY_URL`（新） | `/demo/*` を api が中継する先（demo-agent） | 本番 `http://demo-agent:8090`・デモの compose・（開発の vite は `/demo` を api へ流す）。未設定なら中継は付かない。既存の `ASTERISM_DEMO_AGENT_URL`（チャットの「答えて」の行き先）とは別 |
+| `VITE_DEMO_AGENT_URL`（変更） | 画面が `/demo/*` を呼ぶ先 | 既定が `http://localhost:8090`（demo-agent 直）→ 空（同じオリジン＝api の中継）。本番ビルドは今までも `/` |
+| `ASTERISM_API_TOKEN`（vite の proxy） | 開発の画面の鍵（proxy が足す） | 既定 `local-dev`（api と同じ値に合わせる） |
+
+### 15.3 鍵なしで残す口（ルート 13 本）と、返す物
+
+| 口 | 理由 | 返す物（欄の名前だけ） |
+|---|---|---|
+| `GET /health` | 窓の起動待ち・見張り | `status`・`oxigraph`・`outer_store`・`outer_leftover`・`startup_fixes`・`outer_sync_error`（区分の語だけ） |
+| `GET /describe` | ID を引く口 | 確定の写しと札だけ |
+| `GET`／`POST /outer/query` | 読むだけの戸口（外の部品） | 公開済みの写しだけ（戸口の範囲） |
+| `GET /api/instance` | 設定。契約の「データを返さない口」 | `iri_base`・`iri_base_configured`・`app_version`・`desktop`・`write_gate`（鍵の状態の申告）・`can_convert_docx`・`can_convert_pdf` |
+| `GET /api/desktop/update-check` | 外の更新フィードの結果 | 版の比較だけ |
+| `GET /api/llm/capabilities` | 定数 | `copilot_subscription` |
+| `GET /api/vocabularies`・`/api/ground`・`/api/units/resolve`・`/api/quantitykinds/resolve`・`/api/crosswalk/normalizer/primitives` | 同梱のカタログ（コードの定数） | 候補・カタログの出どころ（QUDT の版）・部品の名前 |
+| `POST /api/inbox/rows` | 自前の門（単一ユーザーの loopback は鍵なし・サーバの形は鍵）。ストアから読んだ物を返さない | 取り込みの結果 |
+
+返事の中身を 1 本ずつ見直して、**鍵つきへ移した物**（契約の「データを返さない 17 本」から外した 3 本）:
+
+| 口 | 理由 |
+|---|---|
+| `GET /api/appdata/info` | `home`＝利用者のデータの置き場の絶対パスを返す |
+| `GET /api/llm/server-keys` | どの提供元に鍵が設定済みか（鍵の有無）・既定のモデルを返す |
+| `GET /api/pdf-runtime` | 失敗のとき `log_path`（絶対パス）と `error` を返す |
+
+`GET /api/instance` の `write_gate` は、呼び手の鍵の状態の申告（`authorized`／`token_required`／`closed`）。鍵そのものは返さず、`closed`＝サーバに鍵が無い状態は、サーバの形では起動しないので現れない。契約が「データを返さない口」の例に挙げているので鍵なしに残す（設計側の判断で鍵つきへ移すなら、許可リストの 1 行を消し、固定の一覧と UI の呼び（`apiFetch`）はそのまま使える）。
+
+### 15.4 下調べ（`prP0-step0-keys.draft.md`・main の古い時点）との増減
+
+下調べの 224 行（読み口 125・書き込み 99。メソッドごと）と、今の枝（サーバの形）227 本・デスクトップの形 232 本（＋PDF の部品 3・中継 2）を、コードから突き合わせた。
+
+| 区分 | 本 | 中身 |
+|---|---|---|
+| 足された口（4a〜4c・M1・O0・S0 の PR 由来） | 14 | `GET /api/auth/check`・`/api/operations`・`/api/source-catalog`・`/api/outer/check`・`/api/records`・`/api/records/check`・`/api/records/facts/{fact_id}`・`/api/records/placements`・`POST /api/outer/sync`・`/api/outer/rebuild`・`/api/records/backfill`・`POST /api/inbox/rows`・`GET`／`POST /outer/query`。うち鍵なしで残す＝`/outer/query`×2・`/api/inbox/rows`（自前の門）。ほかは全部鍵つき |
+| 消えた口（アプリの口ではなくなった） | 6 | `demo-agent` 自身の 4 本（`/demo/ask`・`/demo/provenance`・`/demo/schema`・`/demo/sparql`。`api` の `/demo/{path}` の中継の向こう）と、MCP の書き込み道具 2 本（`/api/inbox/rows` に付け替え済み・4b） |
+| 鍵なし → 鍵つきに変えた口 | 82 | 下調べで「鍵なし」または「鍵で変わる」だった物のうち、鍵なしで残らない全部（`GET /api/sky`・`/api/datasets*`・`/jobs`・`/api/vocab/*`・取り下げた版の値を返していた 3 本ほか）。デスクトップの `/demo/*` 中継 2 も鍵つき |
+| 鍵なしのまま | 13 | §15.3 |
+| 鍵つき（今の枝・サーバの形） | 214 | 227 − 13 |
+
+### 15.5 外から見えて変わる動き（前 → 後）
+
+| # | 所 | 前 | 後 | C |
+|---|---|---|---|---|
+| 1 | データを返す読み口（鍵なし） | 答える（93 本） | 401（`GET /api/sky` を含む。鍵の有無で中身が変わる口は無くなる） | C10・C15 |
+| 2 | 取り下げた版の値・下書き・未確認を返していた読み口（L9・L6） | 鍵なしで答える | 401 | C10 |
+| 3 | サーバの形で鍵が未設定 | 起動する（書き込みだけ 503） | 起動を失敗（決まった文・終了コード 2）。uvicorn の factory 指定も同じ | C16 |
+| 4 | 鍵が未設定のアプリの読み口（部品を直に組んだとき） | 答える | 503（既定は閉じる） | C16 の一部 |
+| 5 | 開発の鍵 `local-dev` をサーバの形で | — | `ASTERISM_ALLOW_DEV_KEY=1` が無ければ起動を失敗 | 番号なし |
+| 6 | 開発の compose・vite の proxy | 鍵を渡さない（鍵の要る口は 503） | 開発の鍵を渡す・proxy が足す | C13 |
+| 7 | デモの compose | `demo-agent` を 8090 に直に公開し、画面が鍵なしで直に呼ぶ | ホストのポートを公開しない。api の中継（鍵を確かめる）を通る | C17 |
+| 8 | 本番の `/demo/*` | caddy が `demo-agent` へ直に（セッションの後ろ・鍵なし） | caddy が api へ（鍵を足す）。api が中継 | C11・C17 |
+| 9 | 取り込みの進み具合 | `EventSource`（ヘッダを足せない） | fetch のストリーム。切れたら 3 秒後に繋ぎ直し・サーバが毎回最初から再生（今と同じ）。非 200 は繋ぎ直さない | C13 |
+| 10 | `GET /api/appdata/info`・`/api/llm/server-keys`・`/api/pdf-runtime` | 鍵なし | 鍵つき（パス・鍵の有無を返すため） | C15 の一部 |
+| 11 | 型紙の zip の取得 | `<a href>` の直の取得になりうる関数 `templateUrl` | 鍵つき fetch の Blob（`getTemplateZip`・画面からは未使用だった） | 番号なし |
+| 12 | `VITE_DEMO_AGENT_URL` の既定 | `http://localhost:8090` | 空（同じオリジン） | 番号なし |
+| 13 | README・docs の `curl` の例 | 鍵なし | 鍵つき | C13 |
+
+### 15.6 検査
+
+- 全数の表: `app.routes` を走査（`include_router` の入れ物の中も）し、1 本ずつ「鍵なし → 401」「鍵つき → 門が無い組み方と同じ答え（同じ作り物・時刻と ID は形にそろえて比べる）」「鍵なしで残す口は今までどおり」。新しい口は許可リストに載せない限り 401（わざと足して確かめる）。
+- 単一ユーザー: loopback は鍵を打たずに全部通る・loopback 以外は全部 401・`X-Forwarded-For` 等の転送のヘッダで判定が緩まない（判定は ASGI の相手だけ・uvicorn は信頼する相手のときだけ書き換える）。
+- UI: 素の `fetch(`・`EventSource`・鍵の要る口を指す `<a href>`／`<img src>`／`window.open` が無い（`apiFetch.guard.test.ts`）。SSE の読み手は繋ぎ直し・`Last-Event-ID`・非 200 を検査。
+- 配り方: compose の構文・`demo-agent` のポートが無い・caddy が `demo-agent` へ直に流さない・開発の鍵・`ASTERISM_ALLOW_DEV_KEY` の出どころ。
+- 手元で通した: デスクトップの形（`asterism-local`・本物の Oxigraph）・サーバの形（`asterism-api`＋本物の Oxigraph 2 つ）・開発の形（vite の proxy）。**束ねた Tauri の版と Docker は走らせていない**（確かめていない）。
+
+### 15.7 残す穴・設計側への問い
+
+- `demo-agent` が持つ `ASTERISM_API_TOKEN`: Ask の使用量を `POST {ASTERISM_API_URL}/api/usage`（`{feature:"ask", provider, model_id, 各トークン数}`）へ `X-Asterism-Token` つきで送るため（デスクトップの子・デモの compose）。鍵が無い・合わないと api が 401／503 を返し、**送り側が握りつぶす**ので、答えは変わらず、Ask の使用量が使用量の台帳に残らないだけ。本番は `ASTERISM_API_URL` が未設定で送らない。いったん残す（鍵を渡さない形にするなら、使用量は api の側で中継の応答から記録する案）。
+- 鍵なしの `/api/instance`・`/api/desktop/update-check` は、環境の指紋（版・変換の可否）を返す。

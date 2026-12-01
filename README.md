@@ -52,14 +52,17 @@ docker compose up -d --build
 # Drop a CSV into the kind-specific directory; the watcher picks it up (no token).
 cp /path/to/starrydata_papers.csv data/sources/csv/papers/
 
-# …or upload via HTTP. The write surface is token-gated (fail-closed): set a
-# token first (also put it in .env so the container sees it), then send it.
+# …or upload via HTTP. The api key gates EVERY read and write route (fail-closed;
+# no key -> 401). The dev compose defaults it to `local-dev` (a development value;
+# the api refuses to start in the server form with that value unless ASTERISM_ALLOW_DEV_KEY=1,
+# which only the dev compose sets). To use your own: set it (also in .env so the
+# container sees it), then send it with every request.
 export ASTERISM_API_TOKEN=$(openssl rand -hex 32)   # restart compose after setting in .env
 curl -F file=@papers.csv -H "X-Asterism-Token: $ASTERISM_API_TOKEN" \
   http://localhost:8080/upload/papers
 
-# Inspect ingest history (read-only, open)
-curl http://localhost:8080/jobs | jq
+# Inspect ingest history (read-only, but behind the same key)
+curl -H "X-Asterism-Token: $ASTERISM_API_TOKEN" http://localhost:8080/jobs | jq
 
 # SPARQL directly against the (loopback-only) inner store — for local debugging.
 # compose.yaml runs two Oxigraph stores: the inner store (today's store, host port 7878)

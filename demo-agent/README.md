@@ -26,6 +26,10 @@ The UI calls only these two endpoints (full shapes in
 
 ## Run
 
+Running it alone (below) is for development of the agent itself: it checks no key. In the compose
+demo, in the server form and in the desktop app, it has no port reachable from outside — calls go
+through the api's `/demo/*` relay, which checks the key.
+
 ```bash
 pip install fastapi uvicorn
 cd demo-agent
