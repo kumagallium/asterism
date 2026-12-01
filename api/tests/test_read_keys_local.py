@@ -418,13 +418,36 @@ def test_an_empty_key_in_the_environment_is_treated_as_unset() -> None:
     from asterism_api.local import apply_env_defaults
 
     for empty in ("", "   ", "\t"):
-        env = {"ASTERISM_API_TOKEN": empty, "ASTERISM_SINGLE_USER": ""}
-        apply_env_defaults({"ASTERISM_API_TOKEN": "generated", "ASTERISM_SINGLE_USER": "1"}, env)
+        env = {"ASTERISM_API_TOKEN": empty}
+        apply_env_defaults({"ASTERISM_API_TOKEN": "generated"}, env)
         assert env["ASTERISM_API_TOKEN"] == "generated"
-        assert env["ASTERISM_SINGLE_USER"] == "1"
     env = {"ASTERISM_API_TOKEN": "mine"}
     apply_env_defaults({"ASTERISM_API_TOKEN": "generated", "ASTERISM_X": "y"}, env)
     assert env == {"ASTERISM_API_TOKEN": "mine", "ASTERISM_X": "y"}  # 利用者の値が勝つ
+
+
+def test_settings_a_user_emptied_on_purpose_stay_empty() -> None:
+    """鍵のほかは、空にして無効にした設定が反転しない（前の動き）。"""
+    from asterism_api.local import apply_env_defaults
+
+    env = {
+        "ASTERISM_ALLOW_PRIVATE_LLM_BASE": "",
+        "ASTERISM_SINGLE_USER": "",
+        "ASTERISM_EXPOSE_RAW_SPARQL": " ",
+    }
+    apply_env_defaults(
+        {
+            "ASTERISM_ALLOW_PRIVATE_LLM_BASE": "1",
+            "ASTERISM_SINGLE_USER": "1",
+            "ASTERISM_EXPOSE_RAW_SPARQL": "1",
+            "ASTERISM_APPDATA_ROOT": "/x",
+        },
+        env,
+    )
+    assert env["ASTERISM_ALLOW_PRIVATE_LLM_BASE"] == ""
+    assert env["ASTERISM_SINGLE_USER"] == ""
+    assert env["ASTERISM_EXPOSE_RAW_SPARQL"] == " "
+    assert env["ASTERISM_APPDATA_ROOT"] == "/x"  # 無い物は入る
 
 
 # --------------------------------------------------------------------------- /demo の中継のパス
@@ -471,3 +494,84 @@ def test_demo_relay_still_passes_normal_paths(tmp_path: Path) -> None:
     assert not _safe_relay_path(
         "./ask", b"/demo/./ask"
     )  # httpx は ./ を畳むので、ここでは単体で確かめる
+
+
+# --------------------------------------------------------------------------- /mcp の門の単体（Host）
+
+
+def test_mcp_door_refuses_a_loopback_peer_with_a_non_loopback_host() -> None:
+    """門の単体: 相手は loopback・Host は loopback でない → 403（DNS リバインディング）。"""
+    from types import SimpleNamespace
+
+    from asterism_api.mcp_mount import _McpDoor
+
+    reached: list[int] = []
+
+    async def inner(scope: Any, receive: Any, send: Any) -> None:
+        reached.append(1)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    door = _McpDoor(inner, lambda: SimpleNamespace(single_user=True, api_token="k"))
+
+    async def call(client: tuple[str, int], host: str) -> int:
+        status: list[int] = []
+
+        async def send(msg: dict[str, Any]) -> None:
+            if msg["type"] == "http.response.start":
+                status.append(msg["status"])
+
+        async def receive() -> dict[str, Any]:
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/mcp",
+            "client": client,
+            "headers": [(b"host", host.encode())],
+        }
+        await door(scope, receive, send)
+        return status[0]
+
+    for host in (
+        "evil.example",
+        "evil.example:80",
+        "127.0.0.1.evil.example",
+        "192.168.1.5:8765",
+        "",
+    ):
+        assert asyncio.run(call(("127.0.0.1", 1), host)) == 403, host
+    assert not reached
+    assert asyncio.run(call(("127.0.0.1", 1), "127.0.0.1:8765")) == 200
+    assert asyncio.run(call(("::1", 1), "[::1]:8765")) == 200
+    assert asyncio.run(call(("192.168.1.5", 1), "127.0.0.1:8765")) == 403
+
+
+def test_a_router_included_twice_is_keyless_only_if_every_path_is_allowlisted(
+    tmp_path: Path,
+) -> None:
+    """同じルーターを接頭辞つき・なしで 2 回 include しても、表が上書きされない。"""
+    from fastapi import APIRouter
+    from fastapi.testclient import TestClient
+
+    from asterism_api.main import build_app
+
+    for order in ("prefixed-last", "prefixed-first"):
+        app = build_app(_settings(tmp_path / order), oxigraph_client=_store(), start_watcher=False)
+        rt = APIRouter()
+
+        @rt.get("/api/instance")
+        def inst() -> dict[str, int]:
+            return {"x": 1}
+
+        if order == "prefixed-last":
+            app.include_router(rt)
+            app.include_router(rt, prefix="/x")
+        else:
+            app.include_router(rt, prefix="/x")
+            app.include_router(rt)
+        with TestClient(app) as c:
+            assert c.get("/x/api/instance").status_code == 401, order
+            assert c.get("/api/instance").status_code == 200  # 本物の /api/instance は鍵なしのまま
+            assert c.get("/x/api/instance", headers={"X-Asterism-Token": TOKEN}).status_code == 200
