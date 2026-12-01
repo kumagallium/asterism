@@ -98,6 +98,7 @@ docker compose -f compose.prod.yaml up -d --build
 ```
 
 - `oxigraph-inner` が今のボリュームを開き、api が起動時に内側の印を付ける。`oxigraph-outer`（外側）は新しいボリュームで空のまま起きる。`oxigraph`（今までの名前）は nginx の中継に替わる（Oxigraph ではない）
+- **Oxigraph の版は固定**（`latest` をやめた）: 内側は `ghcr.io/oxigraph/oxigraph:0.5.9`・外側は自前の `infra/oxigraph-outer/Dockerfile`（Oxigraph 0.5.9 を **HTTP クライアントなし**で組む。SPARQL の `SERVICE`／`LOAD` で内側・api へ届かない）。api は `ASTERISM_OUTER_NET_POLICY=require` で起動し、起動のたびに外側が外へつなげないと確かめられたときだけ外側の口を開ける（確かめられなければ 503・`/health` の `outer_store` が `net_open`／`net_unknown`／`net_pending`）。上げる前に、サーバでは `docker compose -f compose.prod.yaml build oxigraph-outer` を通す（手順と確かめ: [`oxigraph-upgrade.md`](oxigraph-upgrade.md)・[`proposal-confirmation-model.md`](proposal-confirmation-model.md) §16.8）。**Docker での確かめはまだしていない**
 - 外側（`oxigraph-outer`）は `--timeout-s 60` で起こす（`--union-default-graph` は付けない）。api は起動時に外側を内側から作る（出来た印が無ければ全部。裏で走り、画面は先に動く）。巨大なストアで時間が掛かるときは、上げる前に `asterism-outer rebuild`（`--inner-url`・`--outer-url`）で作っておける。`GET /api/outer/check` で食い違い・遅れ・漏れを見る（鍵が要る）。外側へ届かない間、取り下げ・削除・線を外す操作は失敗する（外が答え続けないため）
 - 外に登録済みの MCP（Crucible の `asterism` など）は、**`data` 網から外し、`asterism-prod_reader` につなぎ直す**。向き先 `CSV2RDF_OXIGRAPH_URL=http://asterism_prod_oxigraph:7878` は今までの名前のまま（中継＝戸口）。外側が出来るまでは 503「準備中」を返す（空の答えは返さない）。`asterism_prod_oxigraph_inner` を向けたままにしない（内側の下書きが読めてしまう）。[`crucible-registration.md`](crucible-registration.md) 参照
 - 未確認: 実際の本番機での手順の通し（この文書を書いた時点では手元の compose の構文と、今のボリュームを内側へ載せる定義までを確かめた）

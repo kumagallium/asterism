@@ -717,7 +717,7 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 | 名前 | 中身 | 閉じる段 |
 |---|---|---|
-| W1 | デスクトップ・開発は守りが 1 枚（戸口だけ）。外側の Oxigraph に `SERVICE` を止める設定が無い | Oxigraph が止められるようになるか、外側を別の機械へ出すとき |
+| W1 | **開発の形だけ**守りが 1 枚（戸口だけ・外側が公式の Oxigraph）。製品の形（デスクトップ・サーバ）は、外側の Oxigraph を HTTP クライアントなしで組み、起動のたびに確かめる（§16・Step 4d） | 開発の形でも外側を HTTP クライアントなしで起こす（`ASTERISM_OXIGRAPH_OUTER_BIN`） |
 | W2 | 外側に在る未確認: 知識の束の写しの版の中の、未確認の印（`kn:reviewState` が `verified` でない）つきの主語。`check` が `w2_unconfirmed_subjects` で数える。行の選び手を `DropUnconfirmed` へ切り替えれば 0 | P3 |
 | W3 | 握る道の今の姿（反証 1 回目の直しのあと）: 外す道で `OuterWithdrawError` を握る `except Exception` は洗った（route の catch-all 約 40 か所・`confirmed_store.apply` ほか。握らず上げ、どの route でも 503 `outer_store.withdraw_failed`）。外側へ先に流すのは**消す文だけ**（消すと足すが混ざる更新は、消す部分だけの文を渡す）。テーマを取り除く・話や相談の取り消し・種の外しは、最初に外側へ届くかを確かめる。**直せなかった所**＝取り消しが途中まで進んだあとで外側が落ちたとき、外した分は戻らない（操作は 503 で失敗し、再実行で続きを外す）／テーマ確定の失敗の巻き戻し（rollback）は握ったまま（外側の答えは変わらない向き。握らず上げると、元の失敗を隠し巻き戻しが途中で止まる）／掃除 | P5 |
 | W4 | この段より前に削除されたデータセットの語は、控えが無く標準の語と見分けられないので、その語に掛かる線は外側に載る | 手で外す道具 |
@@ -791,7 +791,7 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 ### 14.5 検査と、残す物
 
-付け替えの前後で同じ答え（`api/tests/test_outer_equivalence.py`・金のファイルは前の枝で作る）。違うのは C5・H29・名前を挙げた ontology／語彙が範囲に入る事だけ。内側の物が外側のどの口からも読めない検査は `test_outer_no_leak.py`・`test_outer_door.py`（戸口単体は、外側に在ってはならない物を置いても読めない）。残す物: W1（デスクトップ・開発は守りが戸口の 1 枚）・W2・W5（registry を読む＝Step 6）・外側のストアが `ok` になるまでの 503（C19）。
+付け替えの前後で同じ答え（`api/tests/test_outer_equivalence.py`・金のファイルは前の枝で作る）。違うのは C5・H29・名前を挙げた ontology／語彙が範囲に入る事だけ。内側の物が外側のどの口からも読めない検査は `test_outer_no_leak.py`・`test_outer_door.py`（戸口単体は、外側に在ってはならない物を置いても読めない）。残す物: W1（**開発の形だけ**守りが戸口の 1 枚。製品の形は §16）・W2・W5（registry を読む＝Step 6）・外側のストアが `ok` になるまでの 503（C19）。
 
 ### 14.6 外から見えて変わる動き（全部・前 → 後）
 
@@ -967,3 +967,91 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 - `demo-agent` が持つ `ASTERISM_API_TOKEN`: Ask の使用量を `POST {ASTERISM_API_URL}/api/usage`（`{feature:"ask", provider, model_id, 各トークン数}`）へ `X-Asterism-Token` つきで送るため（デスクトップの子・デモの compose）。鍵が無い・合わないと api が 401／503 を返し、**送り側が握りつぶす**ので、答えは変わらず、Ask の使用量が使用量の台帳に残らないだけ。本番は `ASTERISM_API_URL` が未設定で送らない。いったん残す（鍵を渡さない形にするなら、使用量は api の側で中継の応答から記録する案）。
 - 鍵なしの `/api/instance`・`/api/desktop/update-check` は、環境の指紋（版・変換の可否）を返す。
+
+## 16. 外側のストアを、外へつなげない形にする（Step 4d）
+
+契約 §11（H30 への答え）。読むだけの戸口（§14）が破られたとき、外側の Oxigraph が SPARQL の `SERVICE`／`LOAD` で内側へ届くと、内側が読めてしまう。Oxigraph 0.5.9 に、起動の引数でこれを止める設定は無い。そこで**外側の Oxigraph そのものを、他のサーバへ届かない物にする**。
+
+### 16.1 守り（3 枚になった）
+
+| 枚 | 何 | どこ |
+|---|---|---|
+| 1 | 読むだけの戸口（呼び手の文字列を送らず、正準形に書き直す） | §14.1・`outer_door.py` |
+| 2 | **外側の Oxigraph を HTTP クライアントの機能なしで組む**（`cargo install oxigraph-cli --version 0.5.9 --locked --no-default-features --features geosparql,rdf-12`）。`SERVICE` は not supported・`LOAD <http…>` は 500。通常の問い・更新・Graph Store・起動の引数（`serve --location --bind --timeout-s`）は公式の物と同じ | デスクトップ＝`desktop/scripts/build-outer-oxigraph.sh`・サーバ＝`infra/oxigraph-outer/Dockerfile` |
+| 3 | **起動のたびの確かめ**（束ねたファイルの名前・版では信じず、いま動いている物の返事で決める） | `ingest/src/asterism/outer_netcheck.py`（写す役の側。戸口は答えの語だけを受ける） |
+
+### 16.2 確かめ
+
+外側の Oxigraph へ `LOAD` と `SERVICE` を 1 回ずつ投げ、返事から 3 つの結果（`sealed`＝外へつなげない／`open`＝つなげる／`unknown`＝届かない・想定外の返事）を決める。
+
+- **宛先は外へ出ない所だけ**: そのつど取る、いま閉じている loopback のポート（`127.0.0.1:<閉じたポート>`）。機能が残っていた物でも、確かめそのものが外へ要求を出さない。`127.0.0.1:1` は使わない（公式の物が「ポート 1 は HTTP に使えない」という別の文で断る＝見分けが濁るため）。
+- `LOAD <…>`（`INTO` なし・`SILENT` なし）と `ASK { SERVICE <…> { ?s ?p ?o } }`（`SILENT` なし）。`SILENT` を付けると 204／空で、失敗の文が見えない。確かめは外側に何も書かない（公式の物でも、閉じたポートで終わる。グラフ・文が増えない事を検査で固定）。
+- **本物の返事（Oxigraph 0.5.9・2026-12-01・宛先は閉じた loopback のポート）**:
+
+| 物 | `LOAD` | `SERVICE`（`ASK`） | 結果 |
+|---|---|---|---|
+| 公式の配布物（HTTP クライアントあり） | 500 `Connection refused (os error 61)` | 500 `Connection refused (os error 61)` | `open` |
+| HTTP クライアントなし | 500 `HTTP client is not available. Enable the feature 'http-client'` | 500 `The service <http://127.0.0.1:<ポート>/sparql> is not supported` | `sealed` |
+
+  （参考: 同じ物で `SELECT` の `SERVICE` は 200 のまま本文が切れる。確かめは `ASK` を使い、500 の文を読む。`LOAD SILENT` は両方 204。公式の物に宛先 `127.0.0.1:1` を渡すと `The port 1 is not allowed for HTTP(S)…` になる。）
+- **見分け**（`verdict_of`・純粋な関数）: `LOAD` は「5xx で `HTTP client is not available`」なら つなげない、2xx か「接続を試みた文」（`connection refused`・`error sending request`・`os error`・`not allowed for http`…）なら つなげる。`SERVICE` は「5xx で `is not supported`」なら つなげない、200 か接続を試みた文なら つなげる。それ以外・届かない・時間切れは `unknown`。**どちらかが `open` なら `open`・両方が つなげない のときだけ `sealed`**。**知らない言い回しは `sealed` にならない**（版を上げて文が変わると `unknown`＝口は閉じたまま・上げる手順 §上の `oxigraph-upgrade.md`）。両方の本物の返事を、`api/tests/test_outer_netcheck.py` の固定の値にした（CI でも必ず走る）。
+
+### 16.3 方針（形ごとの扱い）
+
+`ASTERISM_OUTER_NET_POLICY` = `require`／`warn`。**指定が無い・読めない値は `require`**（既定は閉じる）。差し替え口 `outer_netcheck.UNSET_POLICY` は検査（`api/tests/conftest.py`）だけが使い、製品のコードは `Settings` が読むだけ（AST で固定）。この部品は環境変数を読まない。
+
+| 形 | 方針の決まり方 | `sealed` | `open`・`unknown`・確かめ前 |
+|---|---|---|---|
+| デスクトップ（束ねた形） | 殻（`lib.rs`）が `ASTERISM_OUTER_NET_POLICY=require` と `ASTERISM_OXIGRAPH_OUTER_BIN` を明示して渡す | 口が開く（`/health` の `outer_store: ok`） | **外側の口は 503**（`outer_store.not_ready`）。`/health` の `outer_store` が `net_open`／`net_unknown`／`net_pending` |
+| デスクトップ（束ねた形で外側用のバイナリが無い） | 同上 | — | **外側の子を起こさない**（口は開かない・`outer_store: unset`・ログにエラー） |
+| サーバ（compose・本番） | compose の `environment` が `require` を明示（`asterism.env` より強い）。指定が無くても既定は `require` | 開く | 同上の 503 |
+| 開発（手元の `asterism-local`・開発のスクリプト・テスト） | `asterism-local` は、外側用バイナリが渡されていなければ `warn`。開発のスクリプトは `warn` を明示 | 開く | **警告のログだけで開く**（公式の Oxigraph で外側を起こす） |
+
+- 製品の入口が `require` を明示して渡し、`warn` を渡すのは開発の入口だけ（compose・殻・CI のスモークに `warn` が無い事を検査で固定）。環境変数 1 つで本番の守りが外れる作りにはしていない（ただし `ASTERISM_OUTER_NET_POLICY=warn` を自分で渡せばその形になる。**値を渡す所を、製品の入口が先に `require` で埋める**事で守る）。
+- **取り直し**: 結果は 30 秒覚え、次の口の確認で時間が過ぎていれば取り直す。さらに、外側が届かなかった（`down`）ときに忘れる・デスクトップの見張りが外側の子を起こし直したとき（`note_store_replaced`）・`POST /api/outer/rebuild` のあと は、覚えた「つなげない」を信じずに取り直す。起動では外側の最初の合わせの前に 1 回確かめる。
+- 外側の口が開くのは「出来た印が在る（`ok`）」かつ「`sealed`（または開発の形）」のとき。確かめは外側の口の確認（`OuterDoor.view()`）に挟まる＝`/outer/query`・`/api/sparql`・`/describe`・アプリ内 `/mcp`・束・`/health` の全部に効く。
+
+### 16.4 配り方
+
+- **デスクトップ**: `bundle-backend.sh` が `build-outer-oxigraph.sh` を呼び、`backend/oxigraph-outer` を束ねる（版 0.5.9・`--locked`・組んだ物を実際に起こして LOAD／SERVICE が届かない事を確かめてから置く）。内側は今までどおり公式の物（`backend/oxigraph`）。組む機械に cargo と clang が要る（CI の macOS ランナーには在る・約 3 分・キャッシュ無し）。**ターゲットはその機械のものだけ**（クロスのビルドはしない）。Windows の分岐は無い（`bundle-backend.sh` が元々 Windows を扱わない）。`lib.rs` が `ASTERISM_OXIGRAPH_OUTER_BIN` と `ASTERISM_OUTER_NET_POLICY=require` を渡す。`tauri.conf.json` の resources は `backend` ごとなので変更なし。署名は既存の走査（`Contents/Resources` の実行できる物を全部深く署名）に載る。
+- **サーバ**: 外側の image を自前の `infra/oxigraph-outer/Dockerfile`（多段・組む段と `distroless/cc` の動かすだけの段・基の image は digest まで固定）に。内側は `ghcr.io/oxigraph/oxigraph:0.5.9`（`latest` をやめた）。`compose.yaml`・`compose.prod.yaml`。`ENTRYPOINT` は公式の image と同じ形なので、`command:` はそのまま。
+- ライセンス: `desktop/third-party/oxigraph/`（MIT／Apache-2.0 の本文・依存の一覧）を `backend/licenses/oxigraph/` に同梱。
+
+### 16.5 外から見えて変わる動き（前 → 後）
+
+| # | 所 | 前 | 後 |
+|---|---|---|---|
+| N1 | `/health` の `outer_store`（鍵なし） | `ok`／`building`／`down`／`unset` | 上に **`net_pending`／`net_open`／`net_unknown`** を足す（出来た印が在るのに、外へつなげないと確かめられていない）。欄の語だけ。詳しい文は出さない |
+| N2 | 外側の口（`/outer/query`・`/api/sparql`・`/describe`・アプリ内 `/mcp`・束・単体の MCP）の答え | 外側が出来ていれば開く | **製品の形では、外側の Oxigraph が外へつなげないと確かめられるまで 503**（`outer_store.not_ready`・「準備中」と同じ文）。開発の形は変わらず開く（警告のログ） |
+| N3 | `GET /api/outer/check`（鍵つき） | 食い違い・遅れ・漏れ | 上に **`net_check`**（`policy`・`result`・`load`／`service` の結果・返事の頭の文・`opens_door`）を足す |
+| N4 | デスクトップの外側の子 | 内側と同じ公式の Oxigraph | **HTTP クライアントなしで組んだ物**（束ねた形）。外側用が無ければ起こさない（口は開かない） |
+| N5 | サーバの compose | 内側・外側とも `ghcr.io/oxigraph/oxigraph:latest` | 内側は **`:0.5.9`**・外側は **自前で組んだ image**（`asterism-oxigraph-outer:0.5.9`）。外側の Oxigraph が SERVICE／LOAD で内側・api へ届かない |
+| N6 | 画面（`outerStatus.ts`） | 上の 4 語 | 新しい 3 語も「準備中」として扱う（文言は変えない） |
+| N7 | `ASTERISM_OUTER_NET_POLICY`（新） | — | `require`（既定）／`warn`（開発）。compose が `require` を明示 |
+| N8 | `ASTERISM_OXIGRAPH_OUTER_BIN`（新） | — | 外側の子を起こす Oxigraph（デスクトップの殻が渡す。`ASTERISM_OXIGRAPH_BIN` に並ぶ） |
+| N9 | CI | — | `Desktop Build`／`Release` が外側用を組む（約 3 分増）。スモークが「束ねた形で外側の口が開く」まで確かめる。`ci.yml` に `outer-nohttp` のジョブ（組んで 2 種類の Oxigraph で確かめを走らせる） |
+
+### 16.6 検査
+
+`api/tests/test_outer_netcheck.py`（返事 → 結果の固定の値・方針・取り直し・2 種類の本物）・`test_outer_netcheck_packaging.py`（版・組み方・compose・殻・CI がそろっている事）。HTTP クライアントなしの物（`ASTERISM_OXIGRAPH_OUTER_BIN`）が無い環境では、その物が要る検査は理由つきで飛ばす。**戸口を通さず外側へ直に** `SERVICE`・`LOAD`（`SILENT` の有無・内側の Graph Store からの引き込みも）を投げ、内側に置いた目印が読めない事を確かめる。**対照**として、公式の物では同じ問いで目印が読める事も固定する（この検査が「読めてしまう」を見つけられる証拠）。
+
+### 16.7 W1 の書き直し
+
+W1（守りが戸口 1 枚）は**開発の形だけ**になった。製品の形（デスクトップ・サーバ）は、戸口に加えて、外側の Oxigraph が他のサーバへ届かない事（枚 2・3）。開発の形（外側が公式の Oxigraph）は、戸口の 1 枚に頼る（起動で警告）。閉じる段: 開発の形でも外側を HTTP クライアントなしで起こす（`ASTERISM_OXIGRAPH_OUTER_BIN` を渡せばよい）。
+
+### 16.8 確かめていない物と、確かめ方
+
+| 物 | 状態 | 確かめ方 |
+|---|---|---|
+| サーバの形で、外側のストアから api・内側へ届く道が無い事（compose の網＋HTTP クライアントなしの物） | **確かめていない**（Docker が動かない環境だった） | `docker compose build oxigraph-outer && docker compose up -d` のあと、外側の Oxigraph の口へ直に（外側はホストのポートを持たないので api の container から）: `docker compose exec upload-api curl -s -X POST -H 'Content-Type: application/sparql-query' --data 'ASK { SERVICE <http://upload-api:8080/health> { ?s ?p ?o } }' http://oxigraph-outer:7878/query` が `is not supported`、同じく `/update` へ `LOAD <http://upload-api:8080/health>` が `HTTP client is not available`（api の image に curl が無ければ python の `httpx` で同じ POST）。`GET /api/outer/check`（鍵つき）の `net_check.result` が `sealed`。外側の container に api・内側へ届く別の経路が無い事は `docker network inspect <プロジェクト名>_outer`（`Internal: true`・載っているのは api と外側だけ）。 |
+| `infra/oxigraph-outer/Dockerfile` が組める事・distroless/cc で動く事 | **確かめていない**（Docker が動かない。基の image の tag と digest は registry に在る事を確かめた。同じ crate・同じ引数の組みは scratch でデスクトップ用に確かめた） | `docker build -t asterism-oxigraph-outer:0.5.9 infra/oxigraph-outer` のあと、`docker run --rm asterism-oxigraph-outer:0.5.9 --version` が `oxigraph 0.5.9` |
+| macOS の Developer ID の署名・公証に `oxigraph-outer` が通る事 | **確かめていない**（証明書と Apple の資格情報が要る） | 手順は `oxigraph-upgrade.md` の「ライセンス・署名」 |
+| `ci.yml` の `outer-nohttp` ジョブ・`Desktop Build` のスモークの追加分 | **CI 上で未実行**（構文だけ確かめた） | PR の CI の結果 |
+| `ui/src/outerStatus.ts` の検査 | 手元に `node_modules` が無く未実行 | `cd ui && npm install && npx vitest run src/outerStatus.test.ts` |
+
+### 16.9 残す穴・自分で決めた所
+
+- 確かめは**いま動いている外側の Oxigraph が外へつなげないか**を見る。確かめたあとで、別の（つなげる）物に差し替えられて同じ URL で動いても、次の確認（最大 30 秒後）まで気づかない。見張りの起こし直し・届かなかったときの忘れる・`rebuild` は即時に取り直す。
+- `LOAD` の確かめは、宛先を loopback の閉じたポートにしている。機能が在る物は「接続の失敗」になる（外へは出ない）。確かめの瞬間にそのポートが別の物に開かれても、宛先は loopback のままで外へは出ない。
+- `warn` を環境変数で渡せば、製品の形でも守りを外せる（既定は `require`・製品の入口は `require` を明示）。入口側の明示を固定する検査で守っており、環境変数の存在そのものを無くす作りにはしていない。
+- 内側の公式の Oxigraph は HTTP クライアントありのまま（内側は外へ読みに行く必要が無いが、内側の更新の口は外側の守りの対象外）。
