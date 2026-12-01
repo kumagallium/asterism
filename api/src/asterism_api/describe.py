@@ -166,11 +166,9 @@ _TEXT: dict[str, dict[str, str]] = {
             "公開済みデータを読める状態にしている最中です。"
             "少し待ってから、もう一度開いてください。"
         ),
-        "nc_title": "公開データを開けません",
-        "nc_heading": "公開データの口が閉じたままです",
-        "nc_body": (
-            "待っても開きません。管理する人に、この状態の語を伝えてください。"
-        ),
+        "nc_title": "公開データを読み出せません",
+        "nc_heading": "公開データを読み出せません",
+        "nc_body": "待っても変わりません。管理する人に、この語を伝えてください:",
     },
     "en": {
         "brand": "Asterism",
@@ -237,8 +235,8 @@ _TEXT: dict[str, dict[str, str]] = {
             "Please wait a moment and open it again."
         ),
         "nc_title": "Published data unavailable",
-        "nc_heading": "The door to the published data is closed",
-        "nc_body": "Waiting will not help. Tell the administrator the status word shown here.",
+        "nc_heading": "The published data cannot be read",
+        "nc_body": "Waiting will not change this. Tell the administrator this word:",
     },
 }
 
@@ -1048,7 +1046,7 @@ def render_not_ready(*, lang: str = "ja", state: str | None = None) -> str:
             lang=lang,
             page_title=t["nc_title"],
             heading=t["nc_heading"],
-            body_text=f'{t["nc_body"]} ({state})',
+            body_text=f'{t["nc_body"]} {state}',
             iri=None,
         )
     return _message_page(

@@ -6601,14 +6601,13 @@ export function KantanWizard({
                   {t('kantan:s9.sharePreparing')}
                 </p>
               )}
-              {/* 閉じたまま（待っても開かない）は、「準備中」とは別の一言（状態の語を小さく添える） */}
+              {/* 閉じたまま（待っても開かない）は、「準備中」とは別の一言（状態の語を文の末尾に添える） */}
               {isClosed(outerStatus) && (
                 <p className="kz-note kz-prose" role="status">
                   {/* .kz-note は横並び（flex）。文と状態の語を 1 つの子にまとめて、
                       語が右へ離れて文が狭い幅で折り返すのを防ぐ。 */}
                   <span>
-                    {t('kantan:s9.shareClosed')}{' '}
-                    <small>({statusWord(outerStatus)})</small>
+                    {t('kantan:s9.shareClosed')} <code>{statusWord(outerStatus)}</code>
                   </span>
                 </p>
               )}

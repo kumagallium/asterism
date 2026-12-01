@@ -12,7 +12,10 @@ from asterism_api import describe
 @pytest.mark.parametrize("state", ["net_open", "net_unknown", "unset"])
 def test_closed_states_get_their_own_page(lang: str, state: str) -> None:
     html = describe.render_not_ready(lang=lang, state=state)
-    assert f"({state})" in html  # 状態の語が小さく添わる
+    assert f": {state}" in html  # 状態の語が、文の末尾に添わる
+    # 画面に比喩（「口」・door）を出さない
+    assert "口" not in describe._t("ja")["nc_heading"] + describe._t("ja")["nc_body"]
+    assert "door" not in (describe._t("en")["nc_heading"] + describe._t("en")["nc_body"]).lower()
     ready = describe.render_not_ready(lang=lang)
     assert html != ready
     t = describe._t(lang)
