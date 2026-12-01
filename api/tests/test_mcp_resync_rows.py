@@ -51,6 +51,9 @@ class _RecOxi:
         self.client = OxigraphClient(OxigraphConfig(base_url="http://test"), client=inner)
 
 
+_LOOPBACK_PEER = ("127.0.0.1", 50000)  # デスクトップの画面・MCP クライアントの相手（loopback）
+
+
 def _json_materializer(rml_ttl, csv_dir, *, udfs_path=None, work_dir=None, run_id=None,
                        should_cancel=None) -> Path:
     """source/*.json の各行を 1 トリプルにする（主語は id・値は v）。"""
@@ -133,7 +136,7 @@ def test_resync_rows_only_on_the_app_mcp(tmp_path: Path) -> None:
 
     from .test_mcp_append_rows import _tool_names
 
-    with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as client:
+    with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as client:
         assert "resync_rows" in _tool_names(client)
 
     import asyncio
@@ -171,7 +174,7 @@ def test_resync_token_reaches_the_write_routes_through_the_mounted_mcp(
         start_watcher=False,
         mcp=True,
     )
-    with TestClient(app, base_url=_LOCAL_URL) as client:
+    with TestClient(app, base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as client:
         r = client.post("/mcp", headers=_MCP_HEADERS, json=_INITIALIZE)
         headers = {**_MCP_HEADERS, "mcp-session-id": r.headers["mcp-session-id"]}
         client.post("/mcp", headers=headers,

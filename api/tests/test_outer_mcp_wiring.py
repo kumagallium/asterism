@@ -30,6 +30,9 @@ PUB_TTL = f'<{EX}pub> <{EX}name> "public thing" .'
 SECRET_TTL = f'<{EX}secret> <{EX}name> "LEAKMARK draft" .'
 
 
+_LOOPBACK_PEER = ("127.0.0.1", 50000)  # デスクトップの画面・MCP クライアントの相手（loopback）
+
+
 def _rpc(client: TestClient, session: str, method: str, params: dict, rid: int) -> dict:
     r = client.post(
         "/mcp",
@@ -67,7 +70,7 @@ def _call(client: TestClient, name: str, args: dict) -> str:
 
 def test_the_apps_own_mcp_reads_the_outer_store_not_the_inner_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ASTERISM_EXPOSE_RAW_SPARQL", "1")
-    with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as c:
+    with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as c:
         out = _call(c, "sparql_query", {"query": "SELECT ?s ?n WHERE { GRAPH ?g { ?s ?p ?n } }"})
         assert "public thing" in out  # 外側の公開中の物は読める
         assert "LEAKMARK" not in out  # 内側にだけ在る下書きは読めない（内側のクライアントを読まない）
@@ -82,7 +85,7 @@ def test_the_apps_own_mcp_says_not_ready_until_the_outer_store_is_built(tmp_path
     monkeypatch.setenv("ASTERISM_EXPOSE_RAW_SPARQL", "1")
     app = _app(tmp_path)
     app.state.outer_door = scripted_door(lambda r: None, built=False)  # type: ignore[arg-type,return-value]
-    with TestClient(app, base_url=_LOCAL_URL) as c:
+    with TestClient(app, base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as c:
         for name, args in (
             ("sparql_query", {"query": "SELECT * WHERE { ?s ?p ?o }"}),
             ("find_datasets", {}),
@@ -98,6 +101,6 @@ def test_write_tools_do_not_wait_for_the_outer_store(tmp_path: Path, monkeypatch
     monkeypatch.setenv("ASTERISM_EXPOSE_RAW_SPARQL", "1")
     app = _app(tmp_path)
     app.state.outer_door = scripted_door(lambda r: None, built=False)  # type: ignore[arg-type,return-value]
-    with TestClient(app, base_url=_LOCAL_URL) as c:
+    with TestClient(app, base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as c:
         out = _call(c, "append_rows", {"dataset_id": "nope-00000000", "file_name": "a.json", "rows": [{"a": 1}]})
         assert "準備中" not in out  # 受け口の答え（見つからない 等）が返る

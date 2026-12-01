@@ -36,6 +36,9 @@ _MCP_HEADERS = {
 }
 
 
+_LOOPBACK_PEER = ("127.0.0.1", 50000)  # デスクトップの画面・MCP クライアントの相手（loopback）
+
+
 def _app(tmp_path: Path, *, mcp: bool = True, ui: bool = True):
     return build_local_app(
         token=_TEST_TOKEN,
@@ -59,7 +62,7 @@ def _initialize_result(response) -> dict:
 @pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
 def test_initialize_over_http(tmp_path: Path, path: str) -> None:
     """Both spellings work: no client is asked to guess the trailing slash."""
-    with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as client:
+    with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as client:
         r = client.post(path, headers=_MCP_HEADERS, json=_INITIALIZE)
         body = _initialize_result(r)
         assert body["result"]["serverInfo"]["name"] == "asterism-mcp-tools"
@@ -73,7 +76,7 @@ def test_mcp_is_not_shadowed_by_the_spa(tmp_path: Path) -> None:
     index.html and ``POST /mcp`` answered 405 — the endpoint looked reachable
     to anyone probing with a browser and was not there at all.
     """
-    with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as client:
+    with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as client:
         r = client.post("/mcp", headers=_MCP_HEADERS, json=_INITIALIZE)
         assert "asterism-local-spa" not in r.text
         assert r.headers["content-type"].startswith("text/event-stream")
@@ -85,7 +88,7 @@ def test_mcp_refuses_browser_pages_on_other_origins(tmp_path: Path) -> None:
     """登録した AI クライアントは Origin を付けない（上のテスト）ので通り、
     ブラウザで開いたよそのページ・DNS リバインディングからは届かない
     （MCP 仕様が求める Origin の確認。ADR local-first-distribution.md）。"""
-    with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as client:
+    with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as client:
         r = client.post(
             "/mcp",
             headers={**_MCP_HEADERS, "Origin": "https://evil.example"},
@@ -108,7 +111,7 @@ def test_mcp_can_be_turned_off(tmp_path: Path) -> None:
 
 def test_tools_are_listed(tmp_path: Path) -> None:
     """A registered client sees the typed tools, not an empty server."""
-    with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as client:
+    with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as client:
         r = client.post("/mcp", headers=_MCP_HEADERS, json=_INITIALIZE)
         session = r.headers["mcp-session-id"]
         headers = {**_MCP_HEADERS, "mcp-session-id": session}
@@ -185,7 +188,7 @@ def test_a_metric_added_while_the_app_runs_reaches_mcp(tmp_path: Path, monkeypat
     registry.mkdir()
     monkeypatch.setenv("CSV2RDF_REGISTRY_ROOT", str(registry))
     monkeypatch.delenv("ASTERISM_BUNDLED_TOOLS", raising=False)
-    with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as client:
+    with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as client:
         r = client.post("/mcp", headers=_MCP_HEADERS, json=_INITIALIZE)
         headers = {**_MCP_HEADERS, "mcp-session-id": r.headers["mcp-session-id"]}
         client.post(
