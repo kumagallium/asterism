@@ -20,6 +20,7 @@
 // shows "—" or an explicit empty state rather than a placeholder.
 
 import { fetchProposal, type UpperQuestionsReport } from './api'
+import { fetchOuterStatus, isPreparing } from './outerStatus'
 import { authHeaders } from './authToken'
 import i18n from './i18n'
 import { deriveReuses, localName } from './vocab'
@@ -897,6 +898,8 @@ export async function getGraphStats(): Promise<{
   facts: number | null
   classes: number | null
   datasets: number
+  /** 公開データの写し（外側のストア）がまだ出来ていない（数は「—」でなく「準備中」と出す） */
+  preparing: boolean
 }> {
   const [facts, classes, datasets] = await Promise.all([
     sparqlScalar('SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }'),
@@ -905,5 +908,5 @@ export async function getGraphStats(): Promise<{
     // Home matches the Catalog (which also hides it).
     getCatalogDatasets().then((d) => d.filter((x) => !x.isCrosswalk).length),
   ])
-  return { facts, classes, datasets }
+  return { facts, classes, datasets, preparing: isPreparing(await fetchOuterStatus()) }
 }
