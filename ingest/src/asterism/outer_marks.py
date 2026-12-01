@@ -20,7 +20,6 @@ import contextlib
 import contextvars
 import logging
 import os
-import re
 import secrets
 from collections.abc import AsyncIterator, Iterable
 from typing import Any, Final
@@ -74,16 +73,70 @@ _SMALL_EXACT: Final[frozenset[str]] = frozenset(
         _LC + "vocab/sources",  # 取り込み元の目録
     }
 )
-_GRAPH_REF = re.compile(r"GRAPH\s*<([^<>\s]+)>", re.IGNORECASE)
-_WHOLE_OP = re.compile(
-    r"\b(?:DROP|CLEAR)\s+(?:SILENT\s+)?GRAPH\s*<([^<>\s]+)>"
-    r"|\b(?:MOVE|COPY|ADD)\s+(?:SILENT\s+)?(?:GRAPH\s*)?<([^<>\s]+)>\s+TO\s+(?:GRAPH\s*)?<([^<>\s]+)>"
-    r"|\bLOAD\s+(?:SILENT\s+)?<[^<>\s]+>\s+INTO\s+GRAPH\s*<([^<>\s]+)>",
-    re.IGNORECASE,
-)
-_MODIFY = re.compile(
-    r"\s*(?:WITH\s*<[^>]*>\s*)?(?:INSERT|DELETE)\b(?!\s*(?:DATA|WHERE)\b)", re.IGNORECASE
-)
+
+
+def _tokens(op: str) -> list[str]:
+    """更新の 1 文を、語（大文字にそろえる）と ``<IRI>`` の列にする。
+
+    正規表現を使わない（空白の繰り返しで遅くなる形を作らない）。``<`` から、空白・``<`` を
+    含まずに ``>`` で閉じる物だけを IRI とする。記号（``{`` ``}`` など）は 1 文字の語。
+    """
+    out: list[str] = []
+    i, n = 0, len(op)
+    while i < n:
+        c = op[i]
+        if c.isspace():
+            i += 1
+        elif c == "<":
+            j = i + 1
+            while j < n and not op[j].isspace() and op[j] not in "<>":
+                j += 1
+            if j < n and op[j] == ">" and j > i + 1:
+                out.append(op[i : j + 1])
+                i = j + 1
+            else:
+                out.append("<")
+                i += 1
+        elif c.isalnum() or c == "_":
+            j = i
+            while j < n and (op[j].isalnum() or op[j] == "_"):
+                j += 1
+            out.append(op[i:j].upper())
+            i = j
+        else:
+            out.append(c)
+            i += 1
+    return out
+
+
+def _iri(tok: str) -> str | None:
+    return tok[1:-1] if len(tok) > 2 and tok[0] == "<" and tok[-1] == ">" else None
+
+
+def _graph_refs(toks: list[str]) -> list[str]:
+    """``GRAPH <IRI>`` の IRI（語の並びの上で）。"""
+    out: list[str] = []
+    for k in range(len(toks) - 1):
+        if toks[k] == "GRAPH":
+            g = _iri(toks[k + 1])
+            if g:
+                out.append(g)
+    return out
+
+
+def _whole_op_targets(toks: list[str]) -> list[str]:
+    """グラフ丸ごとの操作（DROP・CLEAR・MOVE・COPY・ADD・LOAD … INTO）の書き先。"""
+    if not toks:
+        return []
+    rest = [t for t in toks[1:] if t != "SILENT"]
+    head = toks[0]
+    if head in ("DROP", "CLEAR"):
+        return _graph_refs(rest)
+    if head in ("MOVE", "COPY", "ADD"):
+        return [g for g in (_iri(t) for t in rest) if g]
+    if head == "LOAD" and "INTO" in rest:
+        return _graph_refs(rest[rest.index("INTO") :])
+    return []
 
 
 def is_mirrored_small(graph: str) -> bool:
@@ -91,36 +144,28 @@ def is_mirrored_small(graph: str) -> bool:
     return graph in _SMALL_EXACT or graph.startswith(_SMALL_PREFIXES)
 
 
-def _find_word(text: str, word: str) -> int:
-    """``word`` が語として現れる最初の位置（無ければ -1）。大文字小文字は見ない。"""
-    upper = text.upper()
-    at = upper.find(word)
-    while at >= 0:
-        before = upper[at - 1] if at > 0 else " "
-        after = upper[at + len(word)] if at + len(word) < len(upper) else " "
-        if not (before.isalnum() or before == "_") and not (after.isalnum() or after == "_"):
-            return at
-        at = upper.find(word, at + 1)
-    return -1
-
-
 def update_targets(update: str) -> set[str]:
     """更新の文の書き先のグラフ（読むだけの ``WHERE`` の中の IRI は数えない）。"""
     out: set[str] = set()
     for op in update.split(";"):
-        for m in _WHOLE_OP.finditer(op):
-            out.update(g for g in m.groups() if g)
-        # 先頭の語と ``WHERE`` の位置は、正規表現ではなく文字列の操作で見る
-        # （空白の繰り返しで遅くなる形を作らない）。
-        body = op.lstrip()
-        first = body.split(None, 1)[0].upper() if body else ""
-        head = op
-        if _MODIFY.match(body):
-            at = _find_word(op, "WHERE")
-            if at >= 0:
-                head = op[:at]
-        if first.startswith(("INSERT", "DELETE", "WITH")):
-            out.update(_GRAPH_REF.findall(head))
+        toks = _tokens(op)
+        if not toks:
+            continue
+        out.update(_whole_op_targets(toks))
+        if toks[0] not in ("INSERT", "DELETE", "WITH"):
+            continue
+        if toks[0] == "WITH":
+            g = _iri(toks[1]) if len(toks) > 1 else None
+            if g:
+                out.add(g)
+        # ``INSERT DATA``・``DELETE DATA``・``DELETE WHERE`` は、文の全部が書き先。
+        # それ以外（``DELETE {…} INSERT {…} WHERE {…}``）は ``WHERE`` の前までが書き先。
+        verb_at = next((k for k, t in enumerate(toks) if t in ("INSERT", "DELETE")), 0)
+        nxt = toks[verb_at + 1] if verb_at + 1 < len(toks) else ""
+        head = toks
+        if nxt not in ("DATA", "WHERE") and "WHERE" in toks:
+            head = toks[: toks.index("WHERE")]
+        out.update(_graph_refs(head))
     return out
 
 
