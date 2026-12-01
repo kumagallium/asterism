@@ -963,6 +963,7 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | 17 | `/docs`・`/redoc`・`/openapi.json`（サーバの形） | 鍵なしで配る | 鍵が要る（`/docs/oauth2-redirect` は付けない） | 番号なし |
 | 18 | `include_router(prefix=…)` の路線 | 接頭辞を見ずに許可リストを引く | 完全なパスで引く。同じルーターを接頭辞つき・なしで 2 回 include した物は、ルートの実体ごとに完全なパスの集合を持ち、**全部が許可リストに在るときだけ**鍵なし | 番号なし |
 | 19 | `/demo/ask/`（末尾の `/`）・`/demo/` | 上流へ送られる | 400（空の区切りを通さない。`/demo/ask` は今までどおり） | 番号なし |
+| 20 | Ask の使用量の記録 | `demo-agent` が `POST /api/usage` を鍵つきで送る（デスクトップ・デモの compose だけ。本番は `ASTERISM_API_URL` 未設定で送らず、台帳に残らなかった） | api の中継が返事のヘッダから記録する。**中継を通る全部の形（本番を含む）で、Ask の使用量が台帳に残るようになる**。`demo-agent` に鍵は無い | 番号なし |
 
 #### `/docs` の使い方（サーバの形）
 
@@ -970,5 +971,5 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 ### 15.8 残す穴・設計側への問い
 
-- `demo-agent` が持つ `ASTERISM_API_TOKEN`: Ask の使用量を `POST {ASTERISM_API_URL}/api/usage`（`{feature:"ask", provider, model_id, 各トークン数}`）へ `X-Asterism-Token` つきで送るため（デスクトップの子・デモの compose）。鍵が無い・合わないと api が 401／503 を返し、**送り側が握りつぶす**ので、答えは変わらず、Ask の使用量が使用量の台帳に残らないだけ。本番は `ASTERISM_API_URL` が未設定で送らない。いったん残す（鍵を渡さない形にするなら、使用量は api の側で中継の応答から記録する案）。
+- `demo-agent` に鍵を持たせない（設計側の答え・実装済み）: `demo-agent` は `ASTERISM_API_TOKEN`・`ASTERISM_API_URL` を読まず、`/api/usage` を呼ばない。Ask の使用量（`feature:"ask"`・provider・model_id・各トークン数）は、返事のヘッダ `X-Asterism-Usage`（JSON）に添えるだけにし、**api の中継（`demo_relay.py`）が読んで api の中で台帳へ記録し、画面へ渡す返事からは落とす**。`/demo/ask` は流れない返事（JSON）で、流れる返事（SSE）の形は今の `demo-agent` に無いので、ヘッダ方式が返事の本文・状態を変えずに済む形。ヘッダが無い・壊れている・範囲外・記録の失敗のときは、記録しないだけで返事は壊さない。デスクトップの子の環境（`local.demo_agent_env`）・デモの compose・本番の compose（`env_file` に鍵が在るので `ASTERISM_API_TOKEN`・`ASTERISM_API_URL` を空で上書き）から、鍵を除いた。`POST /api/usage` の口は残る（鍵つき・呼ぶ側は今は無い）。
 - 鍵なしの `/api/instance`・`/api/desktop/update-check` は、環境の指紋（版・変換の可否）を返す。

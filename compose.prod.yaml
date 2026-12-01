@@ -144,6 +144,10 @@ services:
       # single-user 起動は最初から "1"（asterism_api.local）— 本番だけが閉じて
       # いた非対称を解消する。外向き MCP フロントは今までどおり false。
       ASTERISM_EXPOSE_RAW_SPARQL: "1"
+      # demo-agent は api の鍵を持たない（P0 Step 4c）。env_file（asterism.env）に鍵が在っても、ここで
+      # 空にして上書きする（environment は env_file に勝つ）。使用量は api の中継が返事から記録する。
+      ASTERISM_API_TOKEN: ""
+      ASTERISM_API_URL: ""
     volumes:
       - asterism-data:/data/sources:ro
     depends_on: [oxigraph-inner]
