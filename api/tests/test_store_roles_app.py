@@ -33,6 +33,8 @@ def _settings(tmp: Path, **extra: str) -> Settings:
         "CSV2RDF_REGISTRY_ROOT": str(tmp / "registry"),
         "CSV2RDF_OXIGRAPH_URL": "http://test",
         "CSV2RDF_SETTLE_S": "0.0",
+        # サーバの形（ストアを URL から作る）の起動は鍵を要る（P0 Step 4c）。検査用の鍵
+        "ASTERISM_API_TOKEN": "test-key-5f3a9c1e7b2d4a6e8c0b",
         **extra,
     }
     return Settings(env)
