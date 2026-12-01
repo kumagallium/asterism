@@ -246,3 +246,96 @@ async def test_hub_signature_follows_the_alignment_graph(oxi_pair) -> None:  # t
         assert res.hubs_rebuilt, "線が変わったのにハブを作り直していない"
     finally:
         await st.aclose()
+
+
+async def test_confirmed_store_apply_does_not_swallow_the_outer_failure(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    # 変異: confirmed_store.apply の ``except OuterWithdrawError: raise`` を消す → 握って続ける
+    from asterism import confirmed_store as cs
+    from asterism import crosswalk_runtime as cr
+    from asterism import relation_catalog
+
+    rel = sorted(relation_catalog.align_relations())[0]
+    src, tgt = cr.canonical_ends(rel, f"{EX}term/k-a", f"{EX}term/k-b")
+    rel_iri = relation_catalog.align_relations()[rel]
+    c = RelClient()
+    await put(c, substrate.ALIGNMENT_GRAPH, f"<{src}> <{rel_iri}> <{tgt}> .")
+    plan = cs.Plan(source="s", batch="b", drops=[(src, rel, tgt)])
+    _down(c)
+    with pytest.raises(OuterWithdrawError):
+        await cs.apply(c, tmp_path, plan, source="s", ticket=_testing_ticket())
+    d = await c.sparql_select(
+        f"SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?s ?p ?o }} }}"
+    )
+    assert d["results"]["bindings"][0]["n"]["value"] == "1"  # 内側は外していない
+
+
+async def test_role_and_provenance_updates_send_only_the_removal_first(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    # 変異: set_term_role / move_provenance の outer_removal を外す → 外側が先に何も外さない
+    from asterism import crosswalk_runtime as cr
+    from asterism import relation_catalog
+    from asterism import shared_vocab as sv
+
+    seen: list[str] = []
+
+    class _M:
+        async def apply_removal(self, update: str, graphs=()) -> None:  # type: ignore[no-untyped-def]
+            seen.append(update)
+
+        async def sync_after(self, graphs=(), *, hub: bool = False) -> None:  # type: ignore[no-untyped-def]
+            return None
+
+    c = RelClient()
+    await sv.mint_term(
+        c,
+        tmp_path,
+        slug="rolled",
+        kind="class",
+        label="語",
+        cqs=[],
+        at=AT,
+        theme_id="t",
+        ticket=_testing_ticket(),
+    )
+    c.outer_mirror = _M()
+    await sv.set_term_role(
+        c, "rolled", sorted(sv.ROLES)[0], at=AT, by="human", ticket=_testing_ticket()
+    )
+    assert len(seen) == 1 and "INSERT" not in seen[0] and "DELETE" in seen[0]
+    # 来歴の移し替え: 消す部分だけが外側へ先に
+    seen.clear()
+    rel = sorted(relation_catalog.align_relations())[0]
+    src, tgt = cr.canonical_ends(rel, f"{EX}term/m-a", f"{EX}term/m-b")
+    align_iri = cr._alignment_iri(src, rel, tgt)
+    await put(
+        c,
+        substrate.ALIGNMENT_GRAPH,
+        f"<{align_iri}> a <{cr.XW}Alignment> ; <{cr.XW}batch> {lit('old')} .",
+    )
+    await cr.move_provenance(
+        c, src, tgt, rel, batch="new", drafted_by="human", at=AT, ticket=_testing_ticket()
+    )
+    assert len(seen) == 1 and "INSERT" not in seen[0] and "DELETE" in seen[0]
+
+
+async def test_apply_removal_and_withdraw_forget_the_synced_records(oxi_pair) -> None:  # type: ignore[no-untyped-def]
+    # 変異: apply_removal の「控えを同じ更新で消す」を外す／withdraw_dataset の「控えを消す」を外す
+    st, _ = await _world(oxi_pair)
+    try:
+        g = substrate.SHARED_VOCAB_GRAPH
+        assert g in await st.mirror._synced()
+        await st.mirror.apply_removal(f"DELETE WHERE {{ GRAPH <{g}> {{ ?s ?p ?o }} }}", [g])
+        assert g not in await st.mirror._synced()  # 控えが無い → 遅れとして必ず見つかる
+        assert (await st.mirror.check(deep=False))["lag"] >= 1
+        await st.mirror.sync()
+        await st.mirror.withdraw_dataset("ds-b")
+        synced = await st.mirror._synced()
+        for gg in (
+            substrate.ontology_graph_iri("ds-b"),
+            substrate.meta_graph_iri("ds-b"),
+        ):
+            assert gg not in synced
+        from asterism.outer_mirror import HUB_SIGNATURE_KEY
+
+        assert HUB_SIGNATURE_KEY not in synced
+    finally:
+        await st.aclose()

@@ -20,6 +20,7 @@ from asterism import confirmed_store as cs
 from asterism import knowledge_bundle as kb
 from asterism import pair_relations as pr
 from asterism import record_store, records
+from asterism.outer_mirror import OuterWithdrawError
 from asterism.record_ticket import RecordTicket
 from fastapi import FastAPI
 
@@ -117,6 +118,8 @@ async def sync_ledger(
         out["remaining"] = rep.remaining
         out["attempted"] = rep.attempted
         return new, out
+    except OuterWithdrawError:
+        raise  # 外側から外せなかった: 握らず上げる（route は 503）。内側は外していない（外側が先）
     except Exception:
         logger.warning("knowledge store: could not place confirmed relations", exc_info=True)
         return ledger, {**_EMPTY, "error": True}
@@ -125,7 +128,8 @@ async def sync_ledger(
 async def catch_up(app: FastAPI, root: Path, source: str, dataset_id: str) -> dict:
     """台帳の確認済みのうち、ストアに置いていない件（14e-1 で先に付けた確認）を、試す件が無くなる
     まで（1 回 50 件を最大 :data:`_MAX_ROUNDS` 回）追い付かせる。呼び手が取り込み元を押さえている
-    前提。落ちても例外にしない（返りの ``error``）。"""
+    前提。落ちても例外にしない（返りの ``error``）。ただし外側から外せなかった
+    （``OuterWithdrawError``）ときは握らず上げる。裏の仕事の呼び手が警告して次回に回す。"""
     total = {"placed": 0, "removed": 0, "failed": [], "backlog_failed": 0}
     try:
         src = registry.source_dir(root, dataset_id)

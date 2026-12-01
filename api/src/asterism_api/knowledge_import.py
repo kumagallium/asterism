@@ -30,6 +30,7 @@ from typing import Any
 from asterism import knowledge_bundle as kb
 from asterism import ledger_answer, records
 from asterism import pair_relations as pr
+from asterism.outer_mirror import OuterWithdrawError
 from asterism import record_ticket as rt
 from fastapi import FastAPI, HTTPException, Request
 
@@ -258,7 +259,11 @@ async def run_import(
         rel_card["error"] = error
 
     emit(stage="done", message="まとめています")
-    await catch_up(app, root, source, dataset_id)  # 14e-1b: 先に付けた確認を正本に追い付かせる
+    try:
+        await catch_up(app, root, source, dataset_id)  # 14e-1b: 先に付けた確認を正本に追い付かせる
+    except OuterWithdrawError:
+        # 裏の仕事（人の操作ではない）: 外側から外せなければ、内側も外していない。次回に回す
+        logger.warning("knowledge import: catch-up skipped (outer store unreachable)")
     questions, total = await _questions(root, source, dataset_id, lang)
     meta = registry.load_meta(root, dataset_id) or {}
     ks = meta.get("knowledge_source") or {}

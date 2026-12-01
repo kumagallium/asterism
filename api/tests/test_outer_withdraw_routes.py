@@ -66,3 +66,21 @@ def test_theme_removal_does_not_swallow_the_outer_failure(
         r = client.delete("/api/themes/whatever")
     # 未知のテーマは 404 で先に止まる。カスケードまで届く形では 503（下の ingest 側の検査）
     assert r.status_code in (404, 503)
+
+
+@pytest.mark.asyncio
+async def test_sync_ledger_and_catch_up_do_not_swallow_the_outer_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 変異: knowledge_store.sync_ledger の ``except OuterWithdrawError: raise`` を消す → 握って error 返し
+    from types import SimpleNamespace
+
+    from asterism import confirmed_store as cs
+
+    from asterism_api import knowledge_store as ks
+
+    monkeypatch.setattr(cs, "sync", _boom)
+    app = SimpleNamespace(state=SimpleNamespace(client=object()))
+    monkeypatch.setattr(ks, "_lock", lambda a: __import__("asyncio").Lock())
+    with pytest.raises(OuterWithdrawError):
+        await ks.sync_ledger(app, tmp_path, {}, object(), "ds")  # type: ignore[arg-type]
