@@ -665,9 +665,13 @@ class OuterMirror:
         sig_rec = synced.get(HUB_SIGNATURE_KEY, {}).get(SYNCED_PRINT)
         for hk in sorted(plan.hubs):
             st = "ok"
-            if hk not in hub_keys or hk not in names or sig_rec is None or sig_rec != sig_now:
-                st = "lag"
-            elif await _has_triples(self.inner, hk) and not await _has_triples(self.outer, hk):
+            gone = hk not in hub_keys or hk not in names or sig_rec is None or sig_rec != sig_now
+            empty = (
+                not gone
+                and await _has_triples(self.inner, hk)
+                and not await _has_triples(self.outer, hk)
+            )
+            if gone or empty:
                 st = "lag"
             add(hk, "hub", st, present=hk in names)
         # 在るべきでない物
@@ -953,9 +957,12 @@ class OuterMirror:
             out_ctl = await self._outer_control()
             missing = [h for h in plan.hubs if h not in out_ctl]
             for h in plan.hubs:  # 旗は在るが、外側のハブが空（作り直しの途中で落ちた）
-                if h not in missing and await _has_triples(self.inner, h):
-                    if not await _has_triples(self.outer, h):
-                        missing.append(h)
+                if (
+                    h not in missing
+                    and await _has_triples(self.inner, h)
+                    and not await _has_triples(self.outer, h)
+                ):
+                    missing.append(h)
             if missing and not defer_hub:
                 await self._rebuild_hubs(plan, res, only=missing)
         # 6. 在るべきでない物を消す（旗を切り替えたあと・消すのは最後）
