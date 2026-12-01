@@ -3288,6 +3288,13 @@ class Settings:
             self.data_root = self.registry_root.parent
         # 秘密の環境変数での上書き（空の指定も「指定あり」として拒否側に倒すため、None と区別する）
         self.retired_secret_env: str | None = e.get(retired_secret_mod.ENV_NAME)
+        # 外す操作が、外側の更新（大きい版の写し）を待つ上限の秒。超えたら操作を失敗にする
+        try:
+            self.outer_lock_wait_s: float = max(
+                1.0, float(e.get("ASTERISM_OUTER_LOCK_WAIT_S") or 120.0)
+            )
+        except ValueError:
+            self.outer_lock_wait_s = 120.0
         # The MCP endpoint this process actually serves, as the literal URL a
         # person registers in their AI client (ADR mcp-endpoint-on-the-app.md).
         # Only ``asterism-local`` sets it, because only it knows the port that
@@ -6275,6 +6282,9 @@ def build_app(
                 OuterIO(OuterStore.wrap(outer_reader_client), outer_writer),
                 hub_builder=_outer_hub_builder,
             )
+            # 消えた ID の控えの書き手（置き換え・取り外し）。秘密と内側の書き手を api が渡す
+            outer_mirror.retire_job_factory = lambda kind, at: _retire_job(kind, at)
+            outer_mirror.lock_wait_s = cfg.outer_lock_wait_s
         # 記録（置いた記録）: 最初の写し。**どの札よりも先**に、前から在る線・用語・版・目録の
         # 項目の全部に「置かれた・pre-model」を足す（印が無いときだけ・途中で止めても続きから）。
         # 失敗しても起動は止めない（あとの写しが差を拾う）。
@@ -6450,9 +6460,20 @@ def build_app(
         except Exception:
             logger.warning("retired ids: secret resolution failed (feature stopped)", exc_info=True)
             app.state.retired_secret = retired_secret_mod.SecretState(retired_secret_mod.INVALID)
+        app.state.retired_unrecorded = retired_secret_mod.load_unrecorded(cfg.data_root)
         # 取り下げ済みの物に、控えを作る（内側に本体が在る。掃除・外側の合わせより前）
         _sec = app.state.retired_secret
         if _sec.usable and _sec.secret is not None:
+            try:
+                # 書きかけの回を内側の正と突き合わせる（公開のまま→消す・取り下げ済み→作り直す）
+                _fixed = await retired_ids_mod.resolve_pending(client)
+                if any(_fixed.values()):
+                    logger.warning(
+                        "retired ids: resolved leftover pending runs: %s",
+                        {k: len(v) for k, v in _fixed.items()},
+                    )
+            except Exception:
+                logger.warning("retired ids: pending-run cleanup failed", exc_info=True)
             try:
                 _secret = _sec.secret
                 _made = await retired_ids_mod.migrate_withdrawn(
@@ -12028,7 +12049,9 @@ def build_app(
     def _note_unrecorded() -> None:
         """秘密が使えず、控えなしで外した操作を数える（``/health``）。外側が無い形は数えない。"""
         if outer_marks.mirror_of(app.state.client) is not None:
-            app.state.retired_unrecorded = getattr(app.state, "retired_unrecorded", 0) + 1
+            n = getattr(app.state, "retired_unrecorded", 0) + 1
+            app.state.retired_unrecorded = n
+            retired_secret_mod.save_unrecorded(cfg.data_root, n)  # 再起動で 0 に戻さない
 
     def _retire_job(kind: str, at: str) -> retired_ids_mod.RetireJob | None:
         """消えた ID の控えの書き手。外側が無い・秘密が使えない（止めている）ときは ``None``

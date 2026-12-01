@@ -83,6 +83,10 @@ def fingerprint_of(secret: bytes) -> str:
     return hmac.new(secret, _FINGERPRINT_WORD, hashlib.sha256).digest()[:8].hex()
 
 
+def is_iso(value: str) -> bool:
+    return bool(_ISO.match(value))
+
+
 def is_key(value: str) -> bool:
     return bool(_HEX.match(value))
 
@@ -353,8 +357,13 @@ class RetireJob:
         return [self.key_of(i) for i in iris]
 
     async def write_run(
-        self, held_iris: Iterable[str], pointed_iris: Iterable[str], state: str = STATE_PENDING
+        self,
+        held_iris: Iterable[str],
+        pointed_iris: Iterable[str],
+        state: str = STATE_PENDING,
+        graph: str | None = None,
     ) -> str:
+        """回を書く。``graph`` を渡すと、その回へ足す（置き換え・取り外しが、同じ回へ候補を足す）。"""
         return await write_run(
             self.client,
             kind=self.kind,
@@ -363,7 +372,12 @@ class RetireJob:
             pointed=self.keys(pointed_iris),
             fingerprint=self.fingerprint,
             state=state,
+            graph=graph,
         )
+
+    async def drop_keys(self, graph: str, iris: Iterable[str]) -> None:
+        """回から、いま引ける物を外す（候補を絞る）。"""
+        await drop_keys(self.client, graph, self.keys(iris))
 
     async def set_state(self, graph: str, state: str) -> None:
         await set_state(self.client, graph, state)
@@ -439,3 +453,68 @@ async def migrate_withdrawn(client: Any, make_job: Any) -> list[str]:
         await job.index_set(key, run)
         made.append(key)
     return made
+
+
+async def pending_runs(client: Any) -> list[RunInfo]:
+    """書きかけの回の一覧（起動時の片付けが読む）。"""
+    return [r for r in await list_runs(client) if r.state == STATE_PENDING]
+
+
+async def run_key_count(reader: Any, graph: str) -> int:
+    """回に残っている鍵の数（候補を絞って 0 になった回は消す）。"""
+    _check_graph(graph, RETIRED_RUN_BASE)
+    data = await reader.sparql_select(
+        f"SELECT (COUNT(?k) AS ?c) WHERE {{ GRAPH <{graph}> {{ ?n <{P_KEY}> ?k }} }}"
+    )
+    rows = _rows(data)
+    return int(rows[0]["c"]["value"]) if rows else 0
+
+
+async def index_entries(reader: Any) -> dict[str, str]:
+    """索引の全部（鍵 → 回のグラフ）。"""
+    data = await reader.sparql_select(
+        f"SELECT ?k ?g WHERE {{ GRAPH <{INDEX_GRAPH}> {{ ?k <{P_RUN}> ?g }} }}"
+    )
+    return {b["k"]["value"]: b["g"]["value"] for b in _rows(data)}
+
+
+async def resolve_pending(client: Any) -> dict[str, list[str]]:
+    """起動時の片付け（契約 §7.1）: 書きかけのまま残った回を、内側の正と突き合わせる。
+
+    * 取り下げ・削除の回（索引にデータセットの鍵が在る）: 内側が公開のまま → 回を消す／
+      取り下げ済み → 回を消して、あとの移行（``migrate_withdrawn``）が内側の本体から作り直す／
+      それ以外（墓標＝削除済み）→ 成り立たせる。
+    * 置き換え・取り外しの回: 内側の正はすでに書いてある（公開・線の外しのあとに回を成り立たせる順）。
+      候補（ID の値）は内側に残さないので絞れない。上位集合のまま成り立たせる。データが在る ID は、
+      返事の順で 200 が先なので、偽の 410 は出ない。外側の合わせが済むまで、消えた ID は 503 のまま。
+    索引は、片付けた回の分を消す。何をしたかを返す（``dropped``・``rebuilt``・``settled``）。"""
+    out: dict[str, list[str]] = {"dropped": [], "rebuilt": [], "settled": []}
+    runs = await pending_runs(client)
+    if not runs:
+        return out
+    entries = await index_entries(client)
+    by_run = {g: k for k, g in entries.items()}
+    for r in runs:
+        key = by_run.get(r.graph)
+        verdict = "settle"
+        if key is not None and substrate.dataset_id_of_key(key) is not None:
+            data = await client.sparql_select(
+                f"SELECT ?s WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ "
+                f"<{key}> <{substrate.STATUS_PREDICATE}> ?s }} }}"
+            )
+            status = {b["s"]["value"] for b in _rows(data)}
+            if substrate.STATUS_PROMOTED in status:
+                verdict = "drop"
+            elif substrate.STATUS_RETRACTED in status:
+                verdict = "rebuild"
+        if verdict == "settle":
+            await set_state(client, r.graph, STATE_SETTLED)
+            out["settled"].append(r.graph)
+        else:
+            await drop_run(client, r.graph)
+            out["dropped" if verdict == "drop" else "rebuilt"].append(r.graph)
+        if key is not None:
+            await client.sparql_update(
+                f"DELETE WHERE {{ GRAPH <{INDEX_GRAPH}> {{ <{key}> <{P_RUN}> ?o }} }}"
+            )
+    return out

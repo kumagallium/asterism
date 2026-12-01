@@ -738,17 +738,25 @@ async def remove_hub(client, perspective_id: str = DEFAULT_PERSPECTIVE_ID) -> No
     """Tear down a perspective: drop its graph and clear its control ``promoted`` flag."""
     hub_graph = crosswalk_graph_iri(perspective_id)
     mirror = outer_marks.mirror_of(client)
-    if mirror is not None:
-        # 外す向き: 外側のハブを先に外す（外せなければ操作も失敗）
-        await mirror.apply_removal(
-            f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{hub_graph}> ?p ?o }} }} ; "
-            f"DROP SILENT GRAPH <{hub_graph}>"
+
+    async def _inner() -> None:
+        await substrate.drop_graph(client, hub_graph)
+        await client.sparql_update(
+            f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ "
+            f"<{hub_graph}> <{substrate.STATUS_PREDICATE}> ?o }} }}"
         )
-    await substrate.drop_graph(client, hub_graph)
-    await client.sparql_update(
-        f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ "
-        f"<{hub_graph}> <{substrate.STATUS_PREDICATE}> ?o }} }}"
-    )
+
+    if mirror is not None:
+        # 外す向き: 外側のハブを先に外す（外せなければ操作も失敗）。引けなくなる ID の回を
+        # 内側の正を書くまで書きかけで置く
+        async with mirror.detaching(
+            f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{hub_graph}> ?p ?o }} }} ; "
+            f"DROP SILENT GRAPH <{hub_graph}>",
+            [hub_graph],
+        ):
+            await _inner()
+    else:
+        await _inner()
     await outer_marks.after_write(client, [hub_graph])
 
 

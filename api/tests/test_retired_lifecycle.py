@@ -289,7 +289,7 @@ def test_withdrawal_while_the_secret_is_unusable_is_counted_and_made_up_at_next_
         assert _runs(inner) == {}
     with TestClient(_app(tmp_path, inner, outer)) as client:  # 秘密のファイルは残っている
         _wait_outer_built(outer)
-        assert client.get("/health").json()["retired_ids"]["unrecorded_operations"] == 0
+        assert client.get("/health").json()["retired_ids"]["unrecorded_operations"] == 1  # 起動をまたいで残る
         import time
 
         deadline = time.monotonic() + 30  # 起動の外側の合わせ（裏の仕事）が控えを写すまで

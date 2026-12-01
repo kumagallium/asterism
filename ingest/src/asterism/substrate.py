@@ -197,6 +197,8 @@ THEME_IRI_BASE: str = "https://kumagallium.github.io/asterism/theme/"
 ASTERISM_NS: str = "https://kumagallium.github.io/asterism/vocab#"
 STATUS_PREDICATE: str = ASTERISM_NS + "status"
 INVALIDATED_PREDICATE: str = "http://www.w3.org/ns/prov#invalidatedAtTime"
+#: 公開の操作の時刻（旗の近くに置く。写す役が、置き換えで消えた ID の「いつ」に読む）。
+PUBLISHED_AT_PREDICATE: str = "https://kumagallium.github.io/asterism/vocab#publishedAt"
 STATUS_ACTIVE: str = "active"
 # A canonical graph is *citable* iff the control graph flags it "promoted"
 # (memory-bounded promote — the flag, not graph existence, gates the Ask scope, so
@@ -1349,11 +1351,14 @@ def _promoted_flag_update(
     ]
     if live_graph:
         ops.append(f"DELETE WHERE {{ {c} {{ <{dataset_key}> <{LIVE_GRAPH_PREDICATE}> ?o }} }}")
+        ops.append(f"DELETE WHERE {{ {c} {{ <{dataset_key}> <{PUBLISHED_AT_PREDICATE}> ?o }} }}")
     if clear_staged:
         ops.append(f"DELETE WHERE {{ {c} {{ <{dataset_key}> <{STAGED_GRAPH_PREDICATE}> ?o }} }}")
     ins = f'<{dataset_key}> <{STATUS_PREDICATE}> "{STATUS_PROMOTED}"'
     if live_graph:
         ins += f" ; <{LIVE_GRAPH_PREDICATE}> <{live_graph}>"
+        stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        ins += f' ; <{PUBLISHED_AT_PREDICATE}> "{stamp}"^^<{_XSD_DATETIME}>'
     ops.append(f"INSERT DATA {{ {c} {{ {ins} }} }}")
     return " ;\n".join(ops)
 

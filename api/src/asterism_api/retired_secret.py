@@ -150,3 +150,41 @@ def _create(path: Path) -> SecretState:
 def _unlink(path: Path) -> None:
     with contextlib.suppress(OSError):
         path.unlink()
+
+
+# ---------------------------------------------------------------------------
+# 秘密が使えない間に、控えなしで外した操作の回数（起動をまたいで残す）
+
+UNRECORDED_FILE: Final[str] = "retired-unrecorded.json"
+
+
+def load_unrecorded(root: Path | None) -> int:
+    """データの根の小さなファイルから、回数を読む（無い・壊れていれば 0）。削除した物は二度と控えを
+    作れないので、再起動で黙って 0 に戻さない。"""
+    if root is None:
+        return 0
+    try:
+        import json
+
+        data = json.loads((root / UNRECORDED_FILE).read_text(encoding="utf-8"))
+        n = int(data.get("count", 0))
+        return n if n > 0 else 0
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0
+
+
+def save_unrecorded(root: Path | None, count: int) -> bool:
+    """回数を書く（一時ファイル → 置き換え）。書けなければ ``False``（回数はこの起動のあいだだけ）。"""
+    if root is None:
+        return False
+    try:
+        import json
+
+        root.mkdir(parents=True, exist_ok=True)
+        tmp = root / (UNRECORDED_FILE + ".tmp")
+        tmp.write_text(json.dumps({"count": int(count)}), encoding="utf-8")
+        os.replace(tmp, root / UNRECORDED_FILE)
+        return True
+    except OSError:
+        logger.warning("retired ids: could not persist the unrecorded count", exc_info=True)
+        return False
