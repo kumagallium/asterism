@@ -159,7 +159,9 @@ from fastapi import (
     UploadFile,
 )
 from fastapi import Path as PathParam
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from asterism_api import (
@@ -3153,7 +3155,7 @@ class Settings:
         self.expose_raw_sparql = raw_sparql_enabled(e)
         # Operator-set shared secret gating the write / design / raw-SPARQL routes.
         # Unset → those routes fail closed (503) so a sensitive store is never
-        # mutated or root-read anonymously. Read-only catalog / health routes stay
+        # mutated or root-read anonymously. Only the keyless allowlist (read_keys) stays
         # open. Set it (and front the service with an authenticating proxy) before
         # exposing the api beyond loopback.
         self.api_token = (e.get("ASTERISM_API_TOKEN") or "").strip() or None
@@ -6465,13 +6467,31 @@ def build_app(
         lambda authorization, x_asterism_token: _write_credential_ok(
             cfg, authorization, x_asterism_token
         ),
+        lambda: app.routes,
     )
+    # /docs・/redoc・/openapi.json は FastAPI 組み込みをやめ、下で同じ名前の普通のルートとして
+    # 付ける（口の一覧と欄の定義を鍵なしで配らない・門が掛かる）。
     app = FastAPI(
         title="Asterism upload API",
         version="0.1.0",
         lifespan=lifespan,
         dependencies=[Depends(read_gate)],
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
+
+    @app.get("/openapi.json", include_in_schema=False)
+    async def _openapi_json() -> JSONResponse:
+        return JSONResponse(get_openapi(title=app.title, version=app.version, routes=app.routes))
+
+    @app.get("/docs", include_in_schema=False)
+    async def _swagger_ui() -> HTMLResponse:
+        return get_swagger_ui_html(openapi_url="/openapi.json", title=f"{app.title} - Swagger UI")
+
+    @app.get("/redoc", include_in_schema=False)
+    async def _redoc() -> HTMLResponse:
+        return get_redoc_html(openapi_url="/openapi.json", title=f"{app.title} - ReDoc")
     # 外側の読むだけの戸口（Step 4b）。外側の口（/outer/query・/api/sparql・/describe・
     # アプリ内 /mcp）は、この戸口越しにだけ外側を読む。内側へは読みに行かない。
     app.state.outer_door = outer_door or OuterDoor(DoorSettings.from_env(cfg.outer_store_url))
@@ -6510,8 +6530,8 @@ def build_app(
         the opposite of an anonymously-open default — so a sensitive store is
         never mutated or root-read without a credential. When it is set, the
         caller must present it as ``Authorization: Bearer <token>`` or
-        ``X-Asterism-Token: <token>`` (constant-time compared). Read-only
-        catalog / health / job-stream routes stay open.
+        ``X-Asterism-Token: <token>`` (constant-time compared). Reads need the key
+        too (app-wide gate, ``read_keys``); only the allowlisted routes stay open.
         """
         token = cfg.api_token
         if not token:
@@ -12807,9 +12827,9 @@ def build_app(
     async def job_cancel(job_id: str) -> JSONResponse:
         """Cancel one background job (idempotent — cancelling a finished job is OK).
 
-        Unauthenticated by the same reasoning as the stream route above: job ids
-        are per-process handles whose stream (the full result) is already open,
-        so cancel adds no new exposure. The SSE stream ends with a ``cancelled``
+        Needs the api key like every route that is not on the keyless allowlist
+        (``read_keys.KEYLESS_ROUTES``; P0 Step 4c) — the stream above needs it too.
+        The SSE stream ends with a ``cancelled``
         event; the job's cooperative ``should_cancel`` stops the LLM work at its
         next checkpoint and its late result is discarded."""
         jobs: JobManager = app.state.jobs

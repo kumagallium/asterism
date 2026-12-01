@@ -285,3 +285,189 @@ def test_pdf_runtime_state_needs_the_key_but_loopback_reads_it(tmp_path: Path) -
     app = _app(tmp_path, pdf=True)
     assert _as(app, LAN, "GET", "/api/pdf-runtime").status_code == 401
     assert _as(app, LOOPBACK, "GET", "/api/pdf-runtime").status_code == 200
+
+
+# --------------------------------------------------------------------------- loopback の判定（LAN 側の相手の種類）
+
+LAN_PEERS = [
+    ("192.0.2.77", 5),
+    ("192.168.1.20", 5),
+    ("10.0.0.9", 5),
+    ("172.16.4.3", 5),
+    ("fe80::1", 5),  # IPv6 のリンクローカル
+    ("fd00::5", 5),
+    ("::ffff:192.168.1.20", 5),
+]
+
+
+@pytest.mark.parametrize("peer", LAN_PEERS, ids=[p[0] for p in LAN_PEERS])
+def test_lan_peers_are_not_loopback_and_get_no_key(tmp_path: Path, peer: tuple[str, int]) -> None:
+    from asterism_api.loopback import is_loopback_client
+
+    assert not is_loopback_client(peer)
+    app = _app(tmp_path, pdf=True)
+    assert _as(app, peer, "GET", "/api/sky").status_code == 401  # 鍵は足されない
+    assert _as(app, peer, "GET", "/health").status_code == 200  # 鍵なしで残す口は答える
+
+
+@pytest.mark.parametrize("peer", [("127.0.0.1", 1), ("127.0.0.2", 1), ("::1", 1)])
+def test_loopback_peers_are_loopback(peer: tuple[str, int]) -> None:
+    from asterism_api.loopback import is_loopback_client
+
+    assert is_loopback_client(peer)
+    assert not is_loopback_client(None)
+    assert not is_loopback_client(("not-an-ip", 1))
+
+
+# --------------------------------------------------------------------------- /mcp の入口（デスクトップは loopback だけ）
+
+_MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+
+
+def _mcp_rpc(method: str, params: dict[str, Any] | None = None, rid: int = 1) -> dict[str, Any]:
+    body: dict[str, Any] = {"jsonrpc": "2.0", "id": rid, "method": method}
+    if params is not None:
+        body["params"] = params
+    return body
+
+
+def test_desktop_mcp_refuses_anyone_who_is_not_loopback_with_a_loopback_host(
+    tmp_path: Path,
+) -> None:
+    """0.0.0.0 で bind して LAN の IP から届く形（local_wide）を、コードで断る。"""
+    app = _app(tmp_path, mcp=True)
+    init = _mcp_rpc(
+        "initialize",
+        {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "t", "version": "1"},
+        },
+    )
+    calls = [
+        init,
+        _mcp_rpc("tools/list", rid=2),
+        _mcp_rpc("tools/call", {"name": "list_metrics", "arguments": {}}, rid=3),
+    ]
+    for peer in LAN_PEERS:
+        for call in calls:
+            for host in ("127.0.0.1:8765", "192.168.1.5:8765"):
+                for path in ("/mcp", "/mcp/"):
+
+                    async def go(peer=peer, call=call, host=host, path=path):  # type: ignore[no-untyped-def]
+                        async with app.router.lifespan_context(app):
+                            tr = httpx.ASGITransport(app=app, client=peer)
+                            async with httpx.AsyncClient(
+                                transport=tr, base_url=f"http://{host}"
+                            ) as c:
+                                return await c.post(
+                                    path, headers={**_MCP_HEADERS, "Host": host}, json=call
+                                )
+
+                    r = asyncio.run(go())
+                    assert r.status_code == 403, (peer, call["method"], host, path, r.status_code)
+    # 鍵を持っていても、デスクトップの /mcp は LAN から通さない
+    r = _as(
+        app, LAN, "POST", "/mcp", headers={**_MCP_HEADERS, "X-Asterism-Token": TOKEN}, json=init
+    )
+    assert r.status_code == 403
+    # loopback の相手でも、Host が loopback の名前でなければ断る（DNS リバインディング）
+    r = _as(
+        app, LOOPBACK, "POST", "/mcp", headers={**_MCP_HEADERS, "Host": "evil.example"}, json=init
+    )
+    assert r.status_code == 403
+    # loopback かつ Host が loopback なら通る（今までどおり）
+    r = _as(app, LOOPBACK, "POST", "/mcp", headers=_MCP_HEADERS, json=init)
+    assert r.status_code == 200, r.text
+
+
+def test_server_form_mcp_needs_the_key(tmp_path: Path) -> None:
+    """サーバの形（単一ユーザーでない）で /mcp が付いていれば、鍵が要る。"""
+    from asterism_api.main import build_app
+    from asterism_api.mcp_mount import attach_mcp
+
+    s = _settings(tmp_path)
+    s.single_user = False
+    app = build_app(s, oxigraph_client=_store(), start_watcher=False)
+    assert attach_mcp(app, s)
+    init = _mcp_rpc(
+        "initialize",
+        {
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": {"name": "t", "version": "1"},
+        },
+    )
+    assert _as(app, LAN, "POST", "/mcp", headers=_MCP_HEADERS, json=init).status_code == 401
+    assert (
+        _as(
+            app, LAN, "POST", "/mcp", headers={**_MCP_HEADERS, "X-Asterism-Token": "no"}, json=init
+        ).status_code
+        == 401
+    )
+    ok = _as(
+        app, LAN, "POST", "/mcp", headers={**_MCP_HEADERS, "X-Asterism-Token": TOKEN}, json=init
+    )
+    assert ok.status_code == 200, ok.text
+
+
+# --------------------------------------------------------------------------- 空の鍵（環境変数）
+
+
+def test_an_empty_key_in_the_environment_is_treated_as_unset() -> None:
+    from asterism_api.local import apply_env_defaults
+
+    for empty in ("", "   ", "\t"):
+        env = {"ASTERISM_API_TOKEN": empty, "ASTERISM_SINGLE_USER": ""}
+        apply_env_defaults({"ASTERISM_API_TOKEN": "generated", "ASTERISM_SINGLE_USER": "1"}, env)
+        assert env["ASTERISM_API_TOKEN"] == "generated"
+        assert env["ASTERISM_SINGLE_USER"] == "1"
+    env = {"ASTERISM_API_TOKEN": "mine"}
+    apply_env_defaults({"ASTERISM_API_TOKEN": "generated", "ASTERISM_X": "y"}, env)
+    assert env == {"ASTERISM_API_TOKEN": "mine", "ASTERISM_X": "y"}  # 利用者の値が勝つ
+
+
+# --------------------------------------------------------------------------- /demo の中継のパス
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "/demo/%2e%2e/health",
+        "/demo/%2E%2E/health",
+        "/demo/..%2fhealth",
+        "/demo/a%2fb",
+        "/demo/a%5cb",
+        "/demo/a//b",
+        "/demo/%252e%252e/health",
+        "/demo/a%00b",
+    ],
+)
+def test_demo_relay_never_sends_a_path_that_leaves_demo(tmp_path: Path, raw: str) -> None:
+    demo = _Demo()
+    app = _app(tmp_path, demo)
+
+    async def go() -> httpx.Response:
+        async with app.router.lifespan_context(app):
+            tr = httpx.ASGITransport(app=app, client=LOOPBACK)
+            async with httpx.AsyncClient(transport=tr, base_url=URL) as c:
+                return await c.get(raw)
+
+    r = asyncio.run(go())
+    assert r.status_code == 400, (raw, r.status_code)
+    assert demo.seen == [], "上流へ送られた"
+
+
+def test_demo_relay_still_passes_normal_paths(tmp_path: Path) -> None:
+    demo = _Demo()
+    app = _app(tmp_path, demo)
+    r = _as(app, LOOPBACK, "GET", "/demo/provenance", params={"iri": "https://example.org/a"})
+    assert r.status_code == 200
+    assert demo.seen[0].url.path == "/demo/provenance"
+    from asterism_api.demo_relay import _safe_relay_path
+
+    assert _safe_relay_path("ask", b"/demo/ask")
+    assert not _safe_relay_path("..", b"/demo/..")
+    assert not _safe_relay_path(
+        "./ask", b"/demo/./ask"
+    )  # httpx は ./ を畳むので、ここでは単体で確かめる

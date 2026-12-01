@@ -824,7 +824,7 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 ### 15.1 作り
 
-- **門は 1 か所**: アプリ全体の依存（`FastAPI(dependencies=[…])`）。口ごとに付けない。許可リスト（`KEYLESS_ROUTES`＝ルート 13 本・`KEYLESS_NON_API`＝docs・MCP の入口・静的な配り物）に載せていない口は、あとから足されても自動で鍵が要る（既定は閉じる）。許可リストの増減は、固定の一覧の検査（`test_read_keys.py`）が見張る。
+- **門は 1 か所**: アプリ全体の依存（`FastAPI(dependencies=[…])`）。口ごとに付けない。許可リスト（`KEYLESS_ROUTES`＝ルート 13 本・`KEYLESS_NON_API`＝MCP の入口・静的な配り物。docs は鍵つき）に載せていない口は、あとから足されても自動で鍵が要る（既定は閉じる）。許可リストの増減は、固定の一覧の検査（`test_read_keys.py`）が見張る。
 - 判定は書き込みの門と同じ関数（`Authorization: Bearer` か `X-Asterism-Token`・定数時間）。`GET /api/sky` は鍵が要る 1 本で、鍵の有無で中身を変える分岐は持たない（星図の下書きの足し込みは鍵つきの 1 つの形）。
 - **鍵が未設定のとき**: 既定は閉じる（データを返す読み口は 503・書き込みの口と同じ形）。開ける差し替え口 `read_keys.UNSET_KEY_POLICY` は検査の側（`api/tests/conftest.py` の自動の仕掛け）だけが使う。環境変数では開けない。製品のコードがこの名前に触らない事・`read_keys.py` が環境変数を読まない事を AST で固定する。
 - **サーバの形で鍵が未設定なら起動を失敗**（C16）: `asterism-api` は決まった文で終了コード 2。uvicorn の factory 指定（`uvicorn asterism_api.main:build_app --factory`）は、本物の起動（URL からストアのクライアントを作る形）の lifespan で同じ文を出して失敗する。文にパス・秘密は入らない。単一ユーザー（デスクトップ）は対象外（`asterism-local` が鍵を決め、loopback の要求に足す）。
@@ -866,7 +866,7 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 ### 15.4 下調べ（`prP0-step0-keys.draft.md`・main の古い時点）との増減
 
-下調べの 224 行（読み口 125・書き込み 99。メソッドごと）と、今の枝（サーバの形）227 本・デスクトップの形 232 本（＋PDF の部品 3・中継 2）を、コードから突き合わせた。
+下調べの 224 行（読み口 125・書き込み 99。メソッドごと）と、今の枝（サーバの形）230 本（docs・説明書の 3 本を含む）・デスクトップの形 235 本（＋PDF の部品 3・中継 2）を、コードから突き合わせた。
 
 | 区分 | 本 | 中身 |
 |---|---|---|
@@ -874,7 +874,7 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | 消えた口（アプリの口ではなくなった） | 6 | `demo-agent` 自身の 4 本（`/demo/ask`・`/demo/provenance`・`/demo/schema`・`/demo/sparql`。`api` の `/demo/{path}` の中継の向こう）と、MCP の書き込み道具 2 本（`/api/inbox/rows` に付け替え済み・4b） |
 | 鍵なし → 鍵つきに変えた口 | 82 | 下調べで「鍵なし」または「鍵で変わる」だった物のうち、鍵なしで残らない全部（`GET /api/sky`・`/api/datasets*`・`/jobs`・`/api/vocab/*`・取り下げた版の値を返していた 3 本ほか）。デスクトップの `/demo/*` 中継 2 も鍵つき |
 | 鍵なしのまま | 13 | §15.3 |
-| 鍵つき（今の枝・サーバの形） | 214 | 227 − 13 |
+| 鍵つき（今の枝・サーバの形） | 217 | 230 − 13 |
 
 ### 15.5 外から見えて変わる動き（前 → 後）
 
@@ -902,7 +902,58 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 - 配り方: compose の構文・`demo-agent` のポートが無い・caddy が `demo-agent` へ直に流さない・開発の鍵・`ASTERISM_ALLOW_DEV_KEY` の出どころ。
 - 手元で通した: デスクトップの形（`asterism-local`・本物の Oxigraph）・サーバの形（`asterism-api`＋本物の Oxigraph 2 つ）・開発の形（vite の proxy）。**束ねた Tauri の版と Docker は走らせていない**（確かめていない）。
 
-### 15.7 残す穴・設計側への問い
+### 15.7 検査 1 回目の直し（鍵なしの漏れは 0・条件付き合格のあと）
+
+| # | 直し |
+|---|---|
+| 1 | UI: `relations/catalog.ts` の引数の既定値が素の `fetch` だったのを `apiFetch` に。守りの検査は、正規表現でなく TypeScript の構文木で「グローバルの `fetch` という識別子への参照」（呼び・既定値・代入・引数渡し・`window.fetch`）を全部拾う（許すのは `apiFetch.ts`・`sseStream.ts`・`desktop/backend.ts` だけ）。元の形に戻すと落ちる |
+| 2 | 鍵が未設定の既定（閉じる）を、新しいプロセスで import した値そのもの（`product_default` の印のテスト）と、autouse の差し替えを外した印のテストで固定（既定を開く変異が落ちる） |
+| 3 | uvicorn の factory 指定の起動失敗（lifespan）を固定。起動失敗の出力に、決まった文のほか uvicorn の traceback（ソースの場所の絶対パス）が出る点は、lifespan の中の例外を uvicorn が自分で整形するので、決まった文だけで終わらせられない（文そのものにはパス・秘密を含めない）。決まった文だけで終わるのは `asterism-api` の入口 |
+| 4 | デスクトップの `/mcp`: 入口の門 `mcp_mount._McpDoor`。単一ユーザーの形は、相手が loopback かつ `Host` が loopback の名前のときだけ通す（ほかは 403・鍵を持っていても通さない。判定は鍵を足す側と同じ `loopback.py`）。サーバの形で `/mcp` が付いていれば鍵が要る（401）。0.0.0.0 で bind して LAN の IP から届く形でも、`initialize`・`tools/list`・`tools/call` は 403 |
+| 5 | デスクトップで環境変数 `ASTERISM_API_TOKEN` が空・空白だけのとき、未設定として扱い生成した鍵を使う（全部の口が 503 になる事故を防ぐ。ほかの `local_env` の値も同じ） |
+| 6 | 門は「ルートの実体 → 接頭辞つきの完全なパス」の表（検査の走査と同じ `flatten_routes`）で許可リストを引く。接頭辞つきで `/health` と同じ形の路線を足しても鍵なしでは通らない。表に無い実体は鍵が要る |
+| 7 | `/demo/*` の中継は、`..`・`.`・空の区切り・エンコードされた区切り（`%2f`・`%5c`）・解いても `%` が残る形・NUL を 400 にして、上流へ送らない |
+| 8 | 文書の食い違い 3 か所（`read_keys.py` の docstring・`main.py` の `job_cancel`／`require_write_auth` の docstring・`asterism.env.example`）を直した |
+| 9 | サーバの形では `/docs`・`/redoc`・`/openapi.json` も鍵が要る（FastAPI 組み込みをやめ、同じ名前の普通のルートとして付けて門を掛ける。`/docs/oauth2-redirect` は使っていないので付けない）。デスクトップは loopback の要求に鍵が足されるので今までどおり開く |
+| 10 | loopback の判定の検査に、LAN 側の相手を足した（`192.168.*`・`10.*`・`172.16.*`・IPv6 のリンクローカル・ユニークローカル・IPv4 射影）。判定を緩める変異が落ちる |
+
+#### 鍵つきになった「読むだけの POST」（前は鍵なし）
+
+| 口 | 何をするか |
+|---|---|
+| `POST /api/cards/run`・`/api/sets/resolve`・`/api/cards/converse` | 1 件の事実の取り出し・集合の解決・種類のスキーマ |
+| `POST /api/inspect`・`/api/propose`・`/api/propose/skeleton`・`/assemble`・`/validate`・`/continue`・`/api/design/column-meanings`・`/api/refine` | 渡した表・staging・下書きの設計を読み、AI／決まりで設計を返す |
+| `POST /api/datasets/{id}/trial-queries/run`・`/tools/{tool}/run` | 試しの問い・道具の実行 |
+| `POST /api/ground/terms`・`/api/ground/schema`・`/api/themes/match`・`/api/vocab/decide/preview` | 渡した列・語を同梱カタログ・共有語彙と突き合わせる |
+| `POST /api/consult/graph` | 前は `home` だけ鍵なし。今は全部の画面で鍵が要る |
+| （ほか「書かない」鍵なしの 5 本）`POST /api/models/available`・`/api/design/consult`・`/api/crosswalk/normalizer/preview`・`/api/jobs/{id}/cancel`・`/api/themes/describe` | 外の提供元への問い合わせ・純計算・ジョブの取り消し |
+
+#### 契約の「データを返さない口」と、鍵なしで残す 13 本の差
+
+契約の表（下調べの「データを返さない」で鍵なしの行）を 1 行ずつ見た結果:
+
+| 口 | 結果 | 理由 |
+|---|---|---|
+| `GET /health`・`/api/instance`・`/api/desktop/update-check`・`/api/llm/capabilities`・`/api/vocabularies`・`/api/ground`・`/api/units/resolve`・`/api/quantitykinds/resolve`・`/api/crosswalk/normalizer/primitives` | 鍵なしのまま（9 本） | 定数・疎通・設定のみ |
+| `GET /api/appdata/info` | 鍵つきへ | 絶対パス |
+| `GET /api/llm/server-keys` | 鍵つきへ | どの提供元に鍵が在るか |
+| `GET /api/pdf-runtime` | 鍵つきへ | 失敗時の絶対パス |
+| `GET /api/ai/aptitude`・`/api/appdata/settings`・`/api/usage` | 鍵つきへ | 利用者の保存物・使用量（下調べで「データを返さない」とされていたが、利用者の物） |
+| `POST /api/ground/terms`・`/api/ground/schema` | 鍵つきへ | 利用者が渡した列・語を受ける |
+
+鍵なしで残る 13 本は、上の 9 本＋ `GET /describe`・`GET`／`POST /outer/query`・`POST /api/inbox/rows`（契約の「ID を引く口」「戸口」「提案を届ける口」）。`GET /api/ai/aptitude`・`/api/appdata/settings`・`/api/usage`・`/api/appdata/info`・`/api/llm/server-keys`・`/api/pdf-runtime`・`POST /api/ground/*` の計 8 本が、契約の 22 本から鍵つきへ移った差。
+
+#### 動きの変更（足した行）
+
+| # | 所 | 前 | 後 | C |
+|---|---|---|---|---|
+| 14 | デスクトップの `/mcp` | bind が 127.0.0.1 固定である事に頼り、相手を見ない | 相手が loopback かつ Host が loopback の名前でなければ 403（0.0.0.0 に bind しても LAN から届かない） | 番号なし |
+| 15 | デスクトップで環境変数 `ASTERISM_API_TOKEN=""` | 空の鍵のまま・全部の口が 503 | 未設定として扱い、生成した鍵を使う | 番号なし |
+| 16 | `/demo/%2e%2e/…` などの形 | 上流へ送られうる | 400（上流へ送らない） | 番号なし |
+| 17 | `/docs`・`/redoc`・`/openapi.json`（サーバの形） | 鍵なしで配る | 鍵が要る（`/docs/oauth2-redirect` は付けない） | 番号なし |
+| 18 | `include_router(prefix=…)` の路線 | 接頭辞を見ずに許可リストを引く | 完全なパスで引く | 番号なし |
+
+### 15.8 残す穴・設計側への問い
 
 - `demo-agent` が持つ `ASTERISM_API_TOKEN`: Ask の使用量を `POST {ASTERISM_API_URL}/api/usage`（`{feature:"ask", provider, model_id, 各トークン数}`）へ `X-Asterism-Token` つきで送るため（デスクトップの子・デモの compose）。鍵が無い・合わないと api が 401／503 を返し、**送り側が握りつぶす**ので、答えは変わらず、Ask の使用量が使用量の台帳に残らないだけ。本番は `ASTERISM_API_URL` が未設定で送らない。いったん残す（鍵を渡さない形にするなら、使用量は api の側で中継の応答から記録する案）。
 - 鍵なしの `/api/instance`・`/api/desktop/update-check` は、環境の指紋（版・変換の可否）を返す。

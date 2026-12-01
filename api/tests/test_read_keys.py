@@ -167,7 +167,7 @@ def test_the_surface_is_in_the_expected_size(surface: list[tuple[str, str, str]]
     """全数（今の枝）。増えたら、足した口が鍵つきか許可リストかを意識して数を直す。"""
     gets = [s for s in surface if s[0] == "GET"]
     keyless = [s for s in surface if (s[0], s[1]) in read_keys.KEYLESS_ROUTES]
-    assert len(gets) == 95
+    assert len(gets) == 98
     assert len(surface) - len(keyless) > 0
     assert len(keyless) + len(LOCAL_ONLY) == len(EXPECTED_KEYLESS)
 
@@ -235,7 +235,8 @@ def test_keyed_route_refuses_without_key_and_answers_like_before_with_it(
     before = _call(ungated_client, method, path, headers=AUTH)
     assert with_key.status_code == before.status_code, (method, route)
     assert with_key.status_code != 401
-    assert _body(with_key) == _body(before), (method, route)
+    if route != "/openapi.json":  # 門の Header 引数が各口の説明に載るので、説明書は中身を比べない
+        assert _body(with_key) == _body(before), (method, route)
     # Bearer でも通る（書き込みの門と同じ受け方）
     bearer = _call(keyed_client, method, path, headers={"Authorization": f"Bearer {KEY}"})
     assert bearer.status_code == with_key.status_code
@@ -430,7 +431,9 @@ def test_unset_key_closes_every_data_route_by_default(
             r = c.get(path)
             assert r.status_code == 503, path
             assert r.json()["detail"] == read_keys.UNSET_MESSAGE
-            assert c.get(path, headers=AUTH).status_code == 503  # 比べる相手が無いので、鍵つきも通さない
+            assert (
+                c.get(path, headers=AUTH).status_code == 503
+            )  # 比べる相手が無いので、鍵つきも通さない
         assert c.get("/health").status_code == 200
         assert c.get("/api/instance").status_code == 200
 
@@ -458,7 +461,9 @@ def test_the_open_policy_is_only_reachable_from_tests() -> None:
     # read_keys.py の中でも、読むのは門の 1 か所だけ（別の所で上書きしない）
     tree = ast.parse((root / "api/src/asterism_api/read_keys.py").read_text(encoding="utf-8"))
     writes = [
-        n for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "UNSET_KEY_POLICY" and isinstance(n.ctx, ast.Store)
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Name) and n.id == "UNSET_KEY_POLICY" and isinstance(n.ctx, ast.Store)
     ]
     assert len(writes) == 1  # 定義だけ
     # 環境変数では開けない
@@ -469,6 +474,96 @@ def test_dev_key_is_refused_in_the_server_form() -> None:
     with pytest.raises(read_keys.ServerKeyMissing) as e:
         read_keys.ensure_server_key("local-dev", single_user=False)
     assert str(e.value) == read_keys.DEV_KEY_REFUSED_MESSAGE
-    read_keys.ensure_server_key("local-dev", single_user=False, allow_dev_key=True)  # 開発の compose
+    read_keys.ensure_server_key(
+        "local-dev", single_user=False, allow_dev_key=True
+    )  # 開発の compose
     read_keys.ensure_server_key("local-dev", single_user=True)  # デスクトップは別の仕組み
     read_keys.ensure_server_key("a-real-long-random-key", single_user=False)
+
+
+# --------------------------------------------------------------------------- 製品の既定・起動・接頭辞・docs
+
+
+def test_the_product_default_is_closed_in_a_fresh_process() -> None:
+    """conftest の差し替えに頼らず、新しいプロセスで import した既定の値そのものを確かめる。"""
+    import subprocess
+    import sys
+
+    code = (
+        "import asterism_api.read_keys as r;"
+        "assert r.UNSET_KEY_POLICY is r.refuse_when_key_unset;"
+        "import sys;"
+        "from fastapi import HTTPException;"
+        "\ntry:\n    r.UNSET_KEY_POLICY()\nexcept HTTPException as e:\n    print(e.status_code)\n"
+        "else:\n    print('OPEN')"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", code], capture_output=True, text=True, check=False
+    )
+    assert out.stdout.strip() == "503", out.stderr[-300:]
+
+
+@pytest.mark.product_default
+def test_an_app_built_without_a_key_is_closed_for_data_routes(tmp_module: Path) -> None:
+    """autouse の差し替えを外した印のテスト: 鍵なしで組んだ build_app の、データを返す口は 503。"""
+    assert read_keys.UNSET_KEY_POLICY is read_keys.refuse_when_key_unset
+    app = _make_app(tmp_module / "default-closed", token=None)
+    with TestClient(app, raise_server_exceptions=False) as c:
+        for path in ("/api/sky", "/api/datasets", "/jobs", "/api/vocab/fit", "/docs"):
+            assert c.get(path).status_code == 503, path
+        assert c.get("/health").status_code == 200  # 鍵なしで残す口は答える
+
+
+@pytest.mark.product_default
+def test_lifespan_refuses_to_start_in_the_server_form_without_a_key(tmp_path: Path) -> None:
+    """uvicorn の factory 指定（`build_app` をそのまま呼ぶ）でも、本物の起動（ストアを URL から作る形）の
+    lifespan が、鍵が未設定・開発の鍵のままなら起動を失敗にする。"""
+    for token, msg in (
+        (None, read_keys.SERVER_KEY_MISSING_MESSAGE),
+        ("local-dev", read_keys.DEV_KEY_REFUSED_MESSAGE),
+    ):
+        app = build_app(_settings(tmp_path / str(token), token=token), start_watcher=False)
+        with pytest.raises(read_keys.ServerKeyMissing) as e, TestClient(app):
+            pass
+        assert str(e.value) == msg
+        assert str(tmp_path) not in str(e.value)
+    # 鍵があれば、この確かめは通る（ストアへ届かず別の理由で落ちてもよい＝鍵の確かめではない）
+    s = _settings(tmp_path / "ok", token="a-long-random-key")
+    read_keys.ensure_server_key(
+        s.api_token, single_user=s.single_user, allow_dev_key=s.allow_dev_key
+    )
+
+
+def test_a_prefixed_router_is_not_taken_for_a_keyless_route(tmp_module: Path) -> None:
+    """接頭辞つきで `/health` と同じ形の路線を足しても、鍵なしでは通らない（完全なパスで引く）。"""
+    from fastapi import APIRouter
+
+    app = _make_app(tmp_module / "prefix")
+    router = APIRouter()
+
+    @router.get("/health")
+    async def sneaky() -> dict[str, str]:
+        return {"secret": "x"}
+
+    @router.get("/describe")
+    async def sneaky2() -> dict[str, str]:
+        return {"secret": "x"}
+
+    app.include_router(router, prefix="/v1")
+    with TestClient(app) as c:
+        assert c.get("/health").status_code == 200  # 本物の /health は鍵なしのまま
+        assert c.get("/v1/health").status_code == 401
+        assert c.get("/v1/describe").status_code == 401
+        assert c.get("/v1/health", headers=AUTH).status_code == 200
+    # 表の完全なパスは、検査の走査と同じ関数
+    paths = {p for p, _ in read_keys.flatten_routes(app.routes)}
+    assert {"/v1/health", "/v1/describe", "/health"} <= paths
+
+
+def test_the_api_description_pages_need_the_key(keyed_client: TestClient) -> None:
+    """/docs・/redoc・/openapi.json は、サーバの形では鍵が要る（口の一覧と欄の定義を鍵なしで配らない）。"""
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert keyed_client.get(path).status_code == 401, path
+        assert keyed_client.get(path, headers=AUTH).status_code == 200, path
+    assert "/openapi.json" not in read_keys.KEYLESS_NON_API
+    assert "/docs" not in read_keys.KEYLESS_NON_API

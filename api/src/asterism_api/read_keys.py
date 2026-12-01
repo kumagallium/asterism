@@ -10,11 +10,15 @@
 * ``GET /api/sky`` は鍵が要る 1 本。鍵の有無で中身を変える分岐は持たない。
 * 鍵の判定は書き込みの門と同じ関数（``Authorization: Bearer`` か ``X-Asterism-Token``・定数時間）。
 * **サーバの形で鍵が未設定なら、起動を失敗にする**（``ensure_server_key``・C16）。鍵が
-  未設定のままアプリの部品（``build_app``）を直に組む使い方（検査・埋め込み）では、門は
-  開いたまま（鍵を比べる相手がいない）。製品の入口（サーバの ``asterism-api``・デスクトップの
-  ``asterism-local``・compose）は、どれも鍵を決めてから組む。
-* ルートでない物（FastAPI の ``/docs`` の類・``/mcp`` の入口・静的な配り物）は、
-  ``KEYLESS_NON_API`` に理由つきで載せる。
+  未設定のままアプリの部品（``build_app``）を直に組んだ場合も、**既定は閉じる**
+  （データを返す読み口は 503・書き込みの口と同じ形）。開ける差し替え口 ``UNSET_KEY_POLICY`` は
+  検査の側（``api/tests/conftest.py``）だけが使い、環境変数では開けない。
+* 許可リストの引きは、**ルートの実体 → 接頭辞つきの完全なパス**の表で行う
+  （``include_router(prefix=…)`` の接頭辞が入る。検査の走査と同じ ``flatten_routes``）。
+* ``/docs``・``/redoc``・``/openapi.json`` も、サーバの形では鍵が要る（口の一覧と欄の定義を
+  鍵なしで配らない）。FastAPI 組み込みをやめ、同じ名前の普通のルートとして付ける（門が掛かる）。
+* ルートでない物（``/mcp`` の入口・静的な配り物）は、``KEYLESS_NON_API`` に理由つきで載せる。
+  ``/mcp`` は自前の入口の門（``mcp_mount._McpDoor``）を持つ。
 """
 
 from __future__ import annotations
@@ -49,10 +53,6 @@ KEYLESS_ROUTES: Final[dict[tuple[str, str], str]] = {
 
 # ルートでない物（Starlette の Route／Mount）。名前は ``route.path``。
 KEYLESS_NON_API: Final[dict[str, str]] = {
-    "/openapi.json": "口の名前と形だけ（データを返さない）",
-    "/docs": "API の説明ページ（静的）",
-    "/docs/oauth2-redirect": "API の説明ページの付属（静的）",
-    "/redoc": "API の説明ページ（静的）",
     "/mcp": "MCP の入口（読むだけの道具は外側の戸口と同じ読み手・同じ範囲。単一ユーザーの loopback だけ）",
     "/mcp/": "MCP の入口の末尾スラッシュ付き（同上）",
     "": "静的な配り物（画面のファイル）。データを返さない",
@@ -79,12 +79,27 @@ UNSET_KEY_POLICY: Callable[[], None] = refuse_when_key_unset
 def make_read_gate(
     get_token: Callable[[], str | None],
     credential_ok: Callable[[str | None, str | None], bool],
+    get_routes: Callable[[], Any] | None = None,
 ) -> Callable[..., None]:
     """アプリ全体の依存として使う門を作る。
 
     ``get_token`` は今の鍵（未設定は None）。``credential_ok`` は ``(Authorization, X-Asterism-Token)``
-    を受けて、鍵が合うかを返す（書き込みの門と同じ判定）。
+    を受けて、鍵が合うかを返す（書き込みの門と同じ判定）。``get_routes`` はアプリの ``routes``
+    （接頭辞つきの完全なパスの表を作る元）。
     """
+    table: dict[int, str] = {}
+    keep: list[Any] = []  # 表に入れたルートの実体を生かしておく（id が使い回されない）
+
+    def full_path(route: Any) -> str | None:
+        if get_routes is None:
+            return getattr(route, "path", None)
+        if id(route) not in table:
+            table.clear()
+            keep.clear()
+            for path, r in flatten_routes(get_routes()):
+                table[id(r)] = path
+                keep.append(r)
+        return table.get(id(route))  # 表に無い物は None＝許可リストに当たらない＝鍵が要る
 
     def read_gate(
         request: Request,
@@ -92,7 +107,7 @@ def make_read_gate(
         x_asterism_token: str | None = Header(default=None),
     ) -> None:
         route: Any = request.scope.get("route")
-        path = getattr(route, "path", None)
+        path = full_path(route) if route is not None else None
         if (request.method, path) in KEYLESS_ROUTES:
             return
         if not get_token():

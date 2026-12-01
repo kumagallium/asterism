@@ -31,7 +31,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import importlib.util
-import ipaddress
 import json
 import logging
 import os
@@ -67,6 +66,7 @@ from starlette.websockets import WebSocketClose
 
 from asterism_api import appdata, demo_sample, exchange, registry
 from asterism_api.demo_relay import create_demo_relay
+from asterism_api.loopback import LOOPBACK_HOST_RE, is_loopback_client
 from asterism_api.mcp_mount import MCP_PATH, attach_mcp
 
 if TYPE_CHECKING:
@@ -218,6 +218,14 @@ def local_env(
     }
 
 
+def apply_env_defaults(values: dict[str, str], environ: Any) -> None:
+    """``values`` を環境へ入れる。利用者が決めた値が勝つ。ただし空・空白だけは未設定として扱い、
+    生成した値を使う（空の鍵のままだと、全部の口が 503 になる）。"""
+    for key, value in values.items():
+        if not (environ.get(key) or "").strip():
+            environ[key] = value
+
+
 # ---------------------------------------------------------------------------
 # loopback token injection (caddy header_up equivalent)
 
@@ -252,13 +260,8 @@ class LoopbackTokenInjector:
         await self._app(scope, receive, send)
 
 
-def _is_loopback(client: tuple[str, int] | None) -> bool:
-    if client is None:
-        return False
-    try:
-        return ipaddress.ip_address(client[0]).is_loopback
-    except ValueError:
-        return False
+# 判定は loopback.py の関数（鍵を足す・/mcp を断るのと同じ）
+_is_loopback = is_loopback_client
 
 
 # ---------------------------------------------------------------------------
@@ -267,7 +270,7 @@ def _is_loopback(client: tuple[str, int] | None) -> bool:
 # 窓（Tauri）とブラウザがこのサーバを開くときの名前。``--host`` が無く
 # 127.0.0.1 にしか bind しないので、正規の Host はこの 3 つのどれか（＋ポート）。
 # 文字列として厳密に照らす（URL として解釈すると ``evil@127.0.0.1`` も通る）。
-_LOOPBACK_HOST_RE = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?")
+_LOOPBACK_HOST_RE = LOOPBACK_HOST_RE
 # 状態を変えないメソッド。OPTIONS は CORS のプリフライトで、通しても
 # 405 が返るだけ（CORS の許可ヘッダは出さない）＝本番の要求は送られない。
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -1291,8 +1294,8 @@ def build_local_app(
     """
     from asterism_api.main import Settings, build_app
 
-    if pdf_runtime is not None and settings is None:
-        settings = Settings()  # 書き込みゲートが build_app と同じ設定を見るため
+    if settings is None:
+        settings = Settings()  # 書き込みゲート・/mcp の門が build_app と同じ設定を見るため
     app = build_app(settings, oxigraph_client=oxigraph_client, start_watcher=start_watcher)
     if demo_agent_url is not None:
         app.state.demo_agent_url = demo_agent_url  # チャットの「答えて」の行き先
@@ -1520,10 +1523,9 @@ def main(argv: list[str] | None = None) -> int:
                 outer_supervisor.start()
 
     mcp_url = None if args.no_mcp else f"http://127.0.0.1:{args.port}{MCP_PATH}"
-    for key, value in local_env(
-        home, oxigraph_url, token, mcp_url=mcp_url, outer_url=outer_url
-    ).items():
-        os.environ.setdefault(key, value)
+    apply_env_defaults(
+        local_env(home, oxigraph_url, token, mcp_url=mcp_url, outer_url=outer_url), os.environ
+    )
 
     ui_dist = find_ui_dist(args.ui_dist)
     if ui_dist is None:

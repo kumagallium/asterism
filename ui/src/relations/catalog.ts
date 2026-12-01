@@ -11,6 +11,7 @@
 import { useSyncExternalStore } from 'react'
 import { BUILTIN_CATALOG } from './builtinCatalog'
 import { exerciseCatalog } from './relationFns'
+import { apiFetch } from '../apiFetch'
 
 type Lang = { readonly ja: string; readonly en: string }
 
@@ -167,7 +168,7 @@ export function useCatalog(): RelationCatalog {
  * 黙って組み込みのまま。サイドカーの起動が遅い場合のため、失敗したら `retryMs` 後に 1 回だけ読み直す。
  * 重ねた結果が今と同じ内容なら、store は変えない（通知しない）。
  */
-export async function loadRelationCatalog(fetchImpl: typeof fetch = fetch, retryMs = 3000): Promise<void> {
+export async function loadRelationCatalog(fetchImpl: typeof fetch = apiFetch, retryMs = 3000): Promise<void> {
   if (started) return
   started = true
   if (await tryLoad(fetchImpl)) return
@@ -176,7 +177,7 @@ export async function loadRelationCatalog(fetchImpl: typeof fetch = fetch, retry
 }
 
 /** 関係を足した・直した・やめた・消したあとに、目録を読み直す（読み込み済みかどうかに関わらず 1 回）。失敗は今のまま残し false を返す。 */
-export async function reloadRelationCatalog(fetchImpl: typeof fetch = fetch): Promise<boolean> {
+export async function reloadRelationCatalog(fetchImpl: typeof fetch = apiFetch): Promise<boolean> {
   started = true
   return tryLoad(fetchImpl)
 }

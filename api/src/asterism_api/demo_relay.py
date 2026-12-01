@@ -27,6 +27,18 @@ _DEMO_FORWARD_HEADERS = frozenset(
 )
 
 
+def _safe_relay_path(path: str, raw_path: bytes | None) -> bool:
+    """``/demo/`` の下に収まるパスか。``..``・``.``・空の区切り・バックスラッシュ・
+    エンコードされた区切り（``%2f``・``%5c``）・解いても ``%`` が残る形は、通さない。"""
+    if raw_path is not None:
+        low = raw_path.lower()
+        if b"%2f" in low or b"%5c" in low:
+            return False
+    if "\\" in path or "%" in path or "\x00" in path:
+        return False
+    return all(seg not in ("", ".", "..") for seg in path.split("/"))
+
+
 def create_demo_relay(demo_base_url: str, client: httpx.AsyncClient | None = None) -> APIRouter:
     """Same-origin ``/demo/*`` relay — the in-process equivalent of prod caddy's
     ``reverse_proxy /demo/* demo-agent:8090`` (no prefix strip).
@@ -46,6 +58,10 @@ def create_demo_relay(demo_base_url: str, client: httpx.AsyncClient | None = Non
 
     @router.api_route("/demo/{path:path}", methods=["GET", "POST"])
     async def relay(path: str, request: Request) -> Response:
+        # 解いたあとのパスが /demo/ の外へ出る形（.. ・空の区切り・エンコードされた区切り）は、
+        # 上流へ送らず 400。
+        if not _safe_relay_path(path, request.scope.get("raw_path")):
+            return JSONResponse({"error": "bad demo path"}, status_code=400)
         headers = {
             name: value
             for name, value in request.headers.items()
