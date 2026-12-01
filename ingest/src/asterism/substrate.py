@@ -1052,6 +1052,28 @@ async def run_substrate_ingest(
 # UPDATE, so the read-only escape stays read-only.
 
 
+async def stream_nt_file_marked(
+    nt_path: Path | str,
+    client: SupportsTurtlePost,
+    graph_iri: str,
+    *,
+    chunk_lines: int = DEFAULT_CHUNK_LINES,
+    on_progress: Callable[[int, int], None] | None = None,
+) -> int:
+    """外側へ写す版（公開中の版）への追記: 印で挟み、内側へ入れた束を続けて外側の同じ版へ足す。
+    外側が未設定の形では、印だけ（写す役が無い）。"""
+    mirror = outer_marks.mirror_of(client)
+    if mirror is not None:
+        async with mirror.appending(client, graph_iri) as tee:
+            return await stream_nt_file_to_oxigraph(
+                nt_path, tee, graph_iri, chunk_lines=chunk_lines, on_progress=on_progress
+            )
+    async with outer_marks.marking(client, graph_iri):
+        return await stream_nt_file_to_oxigraph(
+            nt_path, client, graph_iri, chunk_lines=chunk_lines, on_progress=on_progress
+        )
+
+
 async def run_append_ingest(
     rml_ttl: str,
     csv_dir: Path | str,
@@ -1094,19 +1116,9 @@ async def run_append_ingest(
         work_dir=work,
         run_id=run_id,
     )
-    # 外側へ写す版（公開中の版）への追記: 印で挟み、内側へ入れた束を続けて外側の同じ版へ足す。
-    # 外側が未設定の形では、印だけ（写す役が無い）。
-    mirror = outer_marks.mirror_of(client)
-    if mirror is not None:
-        async with mirror.appending(client, graph_iri) as tee:
-            triples = await stream_nt_file_to_oxigraph(
-                nt, tee, graph_iri, chunk_lines=chunk_lines, on_progress=on_progress
-            )
-    else:
-        async with outer_marks.marking(client, graph_iri):
-            triples = await stream_nt_file_to_oxigraph(
-                nt, client, graph_iri, chunk_lines=chunk_lines, on_progress=on_progress
-            )
+    triples = await stream_nt_file_marked(
+        nt, client, graph_iri, chunk_lines=chunk_lines, on_progress=on_progress
+    )
     return {"graph_iri": graph_iri, "triples_in_batch": triples}
 
 

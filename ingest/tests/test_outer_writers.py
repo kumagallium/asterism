@@ -64,22 +64,42 @@ def test_a_new_outer_writer_user_is_caught() -> None:
 # ---------------------------------------------------------------------------
 # B. 外側へ写すグラフへ書く関数は、印の関数を通る
 
+#: 書き込みの呼び（流し込みの関数も数える）
 _WRITE_CALLS = {
     "sparql_update",
     "post_turtle",
     "post_turtle_bytes",
     "drop_graph",
     "chunked_drop_graph",
+    "stream_nt_file_to_oxigraph",
 }
-_MIRRORED = re.compile(
-    r"SHARED_VOCAB_GRAPH|RELATION_CATALOG_GRAPH|OPERATION_CATALOG_GRAPH|SOURCE_CATALOG_GRAPH"
-    r"|ALIGNMENT_GRAPH|CONTROL_GRAPH_IRI|ontology_graph_iri|meta_graph_iri|moved_graph_iri"
-    r"|crosswalk_graph_iri|versioned_graph_iri|canonical_graph_iri|CATALOG_GRAPH|target_graph"
-)
-_MARK_FUNCS = ("outer_marks", "mark_writing", "mark_settled", "write_update")
+#: 外側へ写すグラフを指す名前（AST の名前・属性で見る。コメントや文字列の中身では見ない）
+_MIRRORED_NAMES = {
+    "SHARED_VOCAB_GRAPH",
+    "RELATION_CATALOG_GRAPH",
+    "OPERATION_CATALOG_GRAPH",
+    "SOURCE_CATALOG_GRAPH",
+    "ALIGNMENT_GRAPH",
+    "CONTROL_GRAPH_IRI",
+    "ontology_graph_iri",
+    "meta_graph_iri",
+    "moved_graph_iri",
+    "crosswalk_graph_iri",
+    "versioned_graph_iri",
+    "canonical_graph_iri",
+    "CATALOG_GRAPH",
+    "target_graph",
+    "live_graph",
+}
+#: 書き込みを挟む印の ``with``（``async with outer_marks.writing(...)`` など）
+_MARK_WITHS = {"marking", "writing", "appending"}
 
 #: 印の関数を通らない書き手（``パス::関数名``）と、通らなくてよい理由。
 UNMARKED_ALLOWED: dict[str, str] = {
+    "ingest/src/asterism/crosswalk_runtime.py::build_hub": "内側のハブの書き込み。ハブは外側へ写さず、外側で作り直す（札が MIRROR_HUB を触り、札を閉じるとき外側のハブを作り直す）。外側の口（OuterIO）が受けるときは印を置かない",
+    "ingest/src/asterism/crosswalk_runtime.py::remove_hub": "内側のハブの取り壊し。外側のハブは apply_removal で先に外し、あとで after_write で合わせる",
+    "ingest/src/asterism/substrate.py::mark_graph_promoted": "旗の行（1 回の更新）。写す役が毎回、内側の旗を読み直して比べる。札が版を触った事を覚える",
+    "ingest/src/asterism/watcher.py::process_csv": "既定のグラフへの書き込み（target が None の枝）は外側へ写さない。名前つきの枝は writing の中",
     "ingest/src/asterism/substrate.py::_set_control_iri": "同上（旗の行）",
     "ingest/src/asterism/substrate.py::_clear_control_predicate": "同上（旗の行）",
     "ingest/src/asterism/substrate.py::mark_pending_drop": "掃除待ちの行。外側へ持ち込まない行",
@@ -99,40 +119,70 @@ _SKIP_FILES = (
 )
 
 
-def _functions(tree: ast.AST) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
-    return [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
+def _call_name(c: ast.Call) -> str | None:
+    f = c.func
+    return f.attr if isinstance(f, ast.Attribute) else (f.id if isinstance(f, ast.Name) else None)
+
+
+def _parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
+    out: dict[ast.AST, ast.AST] = {}
+    for node in ast.walk(tree):
+        for ch in ast.iter_child_nodes(node):
+            out[ch] = node
+    return out
+
+
+def _names_in(node: ast.AST) -> set[str]:
+    out: set[str] = set()
+    for n in ast.walk(node):
+        if isinstance(n, ast.Name):
+            out.add(n.id)
+        elif isinstance(n, ast.Attribute):
+            out.add(n.attr)
+    return out
 
 
 def find_unmarked_writers(path: str, text: str) -> list[str]:
-    """``path::関数名`` のうち、外側へ写すグラフへ書くのに印の関数を通らない物。"""
+    """``path::関数名`` のうち、外側へ写すグラフへ書く呼びが、印の ``with`` の中に無い物。
+
+    書き込みの呼び 1 つずつを見る（関数の単位ではない）。呼びが ``marking``／``writing``／
+    ``appending`` の ``with`` の中に在れば通る（``write_update`` は呼び自体が印つき）。"""
     if any(path.endswith(s) for s in _SKIP_FILES) or "/records" in path or "record_" in path:
         return []
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return []
-    lines = text.splitlines()
+    parents = _parents(tree)
     out: list[str] = []
-    for fn in _functions(tree):
-        own = [
-            c
-            for c in ast.walk(fn)
-            if isinstance(c, ast.Call)
-            and (getattr(c.func, "attr", None) or getattr(c.func, "id", None)) in _WRITE_CALLS
-        ]
-        if not own:
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
-        # 入れ子の関数の中の呼びは、その関数の物
-        nested = [n for n in _functions(fn) if n is not fn]
-        own = [c for c in own if not any(c in list(ast.walk(n)) for n in nested)]
-        if not own:
+        if not (_names_in(fn) & _MIRRORED_NAMES):
             continue
-        body = "\n".join(lines[fn.lineno - 1 : fn.end_lineno])
-        if not _MIRRORED.search(body):
-            continue
-        if any(m in body for m in _MARK_FUNCS):
-            continue
-        out.append(f"{path}::{fn.name}")
+        for c in ast.walk(fn):
+            if not (isinstance(c, ast.Call) and _call_name(c) in _WRITE_CALLS):
+                continue
+            # この呼びの持ち主の関数が fn か（入れ子の関数の呼びはその関数の物）
+            owner: ast.AST | None = parents.get(c)
+            while owner is not None and not isinstance(
+                owner, ast.FunctionDef | ast.AsyncFunctionDef
+            ):
+                owner = parents.get(owner)
+            if owner is not fn:
+                continue
+            marked = False
+            anc: ast.AST | None = parents.get(c)
+            while anc is not None and anc is not fn:
+                if isinstance(anc, ast.With | ast.AsyncWith):
+                    for item in anc.items:
+                        e = item.context_expr
+                        if isinstance(e, ast.Call) and _call_name(e) in _MARK_WITHS:
+                            marked = True
+                anc = parents.get(anc)
+            if not marked:
+                out.append(f"{path}::{fn.name}")
+                break
     return out
 
 
@@ -165,6 +215,33 @@ def test_a_new_unmarked_writer_is_caught() -> None:
     ok = (
         "async def fine(client):\n"
         "    await outer_marks.write_update(client, 'x', [SHARED_VOCAB_GRAPH])\n"
-        "    await client.sparql_update('x')  # SHARED_VOCAB_GRAPH\n"
+        "    async with outer_marks.writing(client, SHARED_VOCAB_GRAPH):\n"
+        "        await client.sparql_update('x')\n"
     )
     assert find_unmarked_writers("ingest/src/asterism/fine.py", ok) == []
+    # (a) 流し込みの関数も書き込み (b) コメントの言葉では印を通った事にならない
+    # (c) 関数の中に印の with が在っても、その外の書き込みは通らない
+    stream = (
+        "async def s(client, nt):\n"
+        "    await substrate.stream_nt_file_to_oxigraph(nt, client, moved_graph_iri('a'))\n"
+    )
+    assert find_unmarked_writers("ingest/src/asterism/s.py", stream) == [
+        "ingest/src/asterism/s.py::s"
+    ]
+    comment = (
+        "async def c(client):\n"
+        "    # outer_marks.writing(client) を通す\n"
+        "    await client.sparql_update('x', SHARED_VOCAB_GRAPH)\n"
+    )
+    assert find_unmarked_writers("ingest/src/asterism/c.py", comment) == [
+        "ingest/src/asterism/c.py::c"
+    ]
+    partial = (
+        "async def p(client):\n"
+        "    async with outer_marks.writing(client, SHARED_VOCAB_GRAPH):\n"
+        "        await client.sparql_update('inside')\n"
+        "    await client.sparql_update('outside')\n"
+    )
+    assert find_unmarked_writers("ingest/src/asterism/p.py", partial) == [
+        "ingest/src/asterism/p.py::p"
+    ]

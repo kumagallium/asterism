@@ -20,6 +20,22 @@ PRODUCT_DIRS = ("ingest/src", "api/src", "mcp/src", "step0/src", "demo-agent", "
 #: 札を持たない書き手の許可リスト。キーは ``(ファイル, 関数名)``、値は理由。
 ALLOWED_WITHOUT_TICKET: dict[tuple[str, str], str] = {
     (
+        "ingest/src/asterism/relation_store.py",
+        "_write",
+    ): "札を持つ関係の書き手（add・update・retire）の内側の部品。外からは呼ばない",
+    (
+        "ingest/src/asterism/relation_store.py",
+        "_delete_relation_locked",
+    ): "札を持つ ``delete_relation`` の内側の部品（錠の中）。外からは呼ばない",
+    (
+        "ingest/src/asterism/operation_store.py",
+        "seed_builtin",
+    ): "``CATALOG_GRAPH`` は操作の目録（関係の目録ではない）。置かれているかの置き場でない",
+    (
+        "ingest/src/asterism/source_store.py",
+        "replace",
+    ): "``CATALOG_GRAPH`` は取り込み元の目録（関係の目録ではない）。置かれているかの置き場でない",
+    (
         "ingest/src/asterism/substrate.py",
         "_set_control_iri",
     ): "札を持つ低い関数の内側の部品。外からは呼ばない",
@@ -66,7 +82,7 @@ def _writers(source: str) -> list[tuple[str, bool]]:
             elif (
                 isinstance(n, ast.Call)
                 and isinstance(n.func, ast.Attribute)
-                and n.func.attr == "sparql_update"
+                and n.func.attr in ("sparql_update", "write_update")  # 印の関数経由も書き込み
             ):
                 updates = True
         if refs_store and updates:

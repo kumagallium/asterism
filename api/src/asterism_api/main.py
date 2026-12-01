@@ -2703,9 +2703,12 @@ async def _write_id_move_ledger(
                 work_dir=work / "idmove",
                 should_cancel=should_cancel,
             )
-            record["forwarded"] = await substrate.stream_nt_file_to_oxigraph(
-                nt, client, substrate.moved_graph_iri(dataset_id)
-            )
+            moved_iri = substrate.moved_graph_iri(dataset_id)
+            # 引っ越しの案内は外側へ写す物: 印で挟み、書き終えたら外側を合わせる
+            async with outer_marks.writing(client, moved_iri):
+                record["forwarded"] = await substrate.stream_nt_file_to_oxigraph(
+                    nt, client, moved_iri
+                )
         except Exception:
             logger.exception("could not write the id-move ledger for %s", dataset_id)
             # No forwarding was recorded, so the old addresses really are about to
@@ -5355,7 +5358,7 @@ async def _append_document_to_dataset(
             work_dir=str(work),
             conversion=conversion,
         )
-        triples = await substrate.stream_nt_file_to_oxigraph(nt, client, live_graph)
+        triples = await substrate.stream_nt_file_marked(nt, client, live_graph)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
