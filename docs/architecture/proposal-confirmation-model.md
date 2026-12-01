@@ -1202,7 +1202,7 @@ Turtle の「外側が空なら 404」の早い返しは、3・4 のあとへ動
 | 2 | 取り下げ・削除の途中・戻す途中に、引けなくなる ID を引く | 404 | **503**（「この ID の状態を確かめている所です…」）。`Cache-Control: no-store`・`Retry-After: 5` | §6.4 |
 | 3 | 引っ越しの台帳に在るが行き先が外側に無い ID を HTML で引く | 200（「公開されていません」） | **404**（本文の文は同じ） | §6.4 |
 | 4 | Turtle で、外側が空のときの返し | ID を見る前に 404 | 控えを見たあとに 404 | §6.4 |
-| 5 | `/health` | — | `retired_ids`（`status`・`stopped`・`loose_permissions`・`pending_runs`・`other_fingerprint_runs`）を追加（欄の語と件数だけ） | §6.5 |
+| 5 | `/health` | — | `retired_ids`（`status`・`stopped`・`loose_permissions`・`pending_runs`・`other_fingerprint_runs`・`unrecorded_operations`）を追加（欄の語と件数だけ） | §6.5 |
 | 6 | `GET /api/outer/check`（鍵つき） | — | `retired_ids`（回ごとの種類・状態・件数・指紋の一致）を追加。`graphs` に `kind: retired` の行 | §6.5 |
 | 7 | 外側のストアのグラフ | — | 回のグラフ（`…/graph/retired-run/<乱数>`）が増える（ID の値は入らない） | §6.2 |
 | 8 | 設定・ファイル | — | `ASTERISM_DATA_ROOT`・`ASTERISM_RETIRED_ID_SECRET`（どちらも任意）・データの根の `retired-id-secret`（自動作成・0600）。**秘密は、ストアと一緒に控える物** | §6.5 |
@@ -1217,3 +1217,11 @@ Turtle の「外側が空なら 404」の早い返しは、3・4 のあとへ動
 - 回と索引: 戻す・削除への書き換えで「同じ回」を引くため、内側だけの索引グラフ `…/graph/retired-index`（データセットの鍵 → 回のグラフ）を足した（外側へは写さない・回のグラフ名は乱数のまま）。
 - 回の状態の語は、内側・外側とも `pending`／`settled`、種類・区分は決まった英語の語（Turtle の 410 は語の IRI）。
 - 「戻す途中に 503」の長さは、消える ID の件数に比例して長い（100 万文で約 23 秒）。契約どおり測って報告する物。
+
+### 17.9 追補（2 回目の作業）
+
+- **②の順（採用）**: 書きかけの回を、旗を外す更新より先に外側へ置く（同じ 1 回の更新にはしない）。理由は、候補の上位集合が大きく 1 回の更新に入らないこと。安全な向きでもある: データが在る間は返事の順で 200 が先で、旗を外した直後に「控えが無く、旗も無い」間を作らない。その間で落ちた姿（内側・外側に書きかけの回が在り、データは在る）は 200（`test_data_that_exists_is_200_even_if_a_pending_run_lists_it`）。
+- **秘密が使えない間に外した操作**: `/health` の `retired_ids.unrecorded_operations`（この起動のあいだの回数）に数える。取り下げは内側に本体が在るので、秘密が戻った次の起動の移行（毎回の起動で、控えの無い取り下げ済みを埋める）で控えが付く（`test_withdrawal_while_the_secret_is_unusable_…`）。削除は二度と作れない（残す穴）。回数は再起動で 0 に戻る（永続はしない）。
+- **検査を足した**: 外側の全部のグラフの名前と文にデータセットの ID が無い・索引のグラフが外側に写らない・同じ ID を持つ 2 つの同時の取り下げ（3 回繰り返して通過）。
+- **ingest の検査**: `uv run --extra dev --extra substrate --with fastapi --with httpx pytest` で 3288 passed・skip 4（rdflib の既定グラフ・morph-kgc があると飛ぶ 2 件・`test_world_demo` の fastapi の取り込み経路）。
+- **この追補でも未実装**: 公開し直し（「置き換えで消えた」）・線を外す・ハブを外す・根拠の外しの単独の回・テーマの線の取り外し・§7.3（差を取る前に合わせる・錠の待ちの上限）・用語を消す／目録から消すが 0 件の検査・書き手の検査への索引グラフの個別追加・「候補を絞る」の縮め方の見直し。

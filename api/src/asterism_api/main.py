@@ -6816,6 +6816,9 @@ def build_app(
             if sec is not None
             else {"status": "unset", "stopped": True, "loose_permissions": False}
         )
+        # 秘密が使えず、控えなしで外した操作の数（この起動のあいだ）。取り下げは秘密が戻った
+        # あとの起動で控えを作り直す。削除は二度と作れない
+        out["unrecorded_operations"] = getattr(app.state, "retired_unrecorded", 0)
         out["pending_runs"] = None
         out["other_fingerprint_runs"] = None
         if inner_ok:
@@ -12022,6 +12025,11 @@ def build_app(
         async with _person_ticket(request, records_mod.ENTRY_TABLE) as ticket:
             return await _retract_dataset_impl(dataset_id, ticket)
 
+    def _note_unrecorded() -> None:
+        """秘密が使えず、控えなしで外した操作を数える（``/health``）。外側が無い形は数えない。"""
+        if outer_marks.mirror_of(app.state.client) is not None:
+            app.state.retired_unrecorded = getattr(app.state, "retired_unrecorded", 0) + 1
+
     def _retire_job(kind: str, at: str) -> retired_ids_mod.RetireJob | None:
         """消えた ID の控えの書き手。外側が無い・秘密が使えない（止めている）ときは ``None``
         （今までどおり、控えなしで外す）。"""
@@ -12056,6 +12064,7 @@ def build_app(
         now = datetime.now(UTC).isoformat()
         job = _retire_job(retired_ids_mod.KIND_WITHDRAWN, now)
         if job is None:
+            _note_unrecorded()
             await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
             await _decide_design(ticket, records_mod.VERB_RETRACT, dataset_id, data["meta"], now)
             await substrate.retract_canonical(
@@ -12237,6 +12246,7 @@ def build_app(
         job = _retire_job(retired_ids_mod.KIND_DELETED, deleted_at) if promoted else None
         if job is None:
             if promoted:
+                _note_unrecorded()
                 await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
             await _delete_inner_truth()
         else:

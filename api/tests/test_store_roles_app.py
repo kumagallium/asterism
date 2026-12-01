@@ -160,6 +160,7 @@ def test_health_keeps_old_keys_and_adds_outer_store_unset(tmp_path: Path) -> Non
         "loose_permissions",
         "pending_runs",
         "other_fingerprint_runs",
+        "unrecorded_operations",
     }
     assert body == {
         "status": "ok",

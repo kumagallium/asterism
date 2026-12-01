@@ -269,3 +269,83 @@ def test_two_datasets_sharing_an_id_make_a_run_only_when_the_last_goes(
         # p/3 を持つ回は 1 つだけ（戻したとき外れた）
         runs = _runs(outer)
         assert len(runs) == 2 and set(runs.values()) == {"settled"}
+
+
+def test_withdrawal_while_the_secret_is_unusable_is_counted_and_made_up_at_next_start(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    """秘密が使えない間に外した操作は数える（/health）。取り下げは、秘密が戻った次の起動で控えが付く。"""
+    from asterism_api import retired_secret as rs
+
+    inner, outer = real_pair
+    did, _key, _vg = _seed(tmp_path, inner, store="promoted")
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        _wait_outer_built(outer)
+        client.app.state.retired_secret = rs.SecretState(rs.INVALID)  # type: ignore[attr-defined]
+        assert client.post(f"/api/datasets/{did}/retract", headers=_AUTH).status_code == 200
+        assert _status(client, P1) == 404  # 控えが無いので、理由の分からない 404（残す穴）
+        h = client.get("/health").json()["retired_ids"]
+        assert h["unrecorded_operations"] == 1 and h["stopped"] is True
+        assert _runs(inner) == {}
+    with TestClient(_app(tmp_path, inner, outer)) as client:  # 秘密のファイルは残っている
+        _wait_outer_built(outer)
+        assert client.get("/health").json()["retired_ids"]["unrecorded_operations"] == 0
+        import time
+
+        deadline = time.monotonic() + 30  # 起動の外側の合わせ（裏の仕事）が控えを写すまで
+        while _status(client, P1) != 410 and time.monotonic() < deadline:
+            time.sleep(0.3)
+        assert _status(client, P1) == 410 and len(_runs(inner)) == 1
+
+
+def test_no_dataset_id_and_no_index_graph_in_the_outer_store(booted) -> None:  # type: ignore[no-untyped-def]
+    """外側の全部のグラフの名前と文に、データセットの ID が残らない。索引のグラフは外側へ写らない。"""
+    client, inner, outer, did, _key = booted
+    assert client.post(f"/api/datasets/{did}/retract", headers=_AUTH).status_code == 200
+    names = {r["g"]["value"] for r in outer.select("SELECT DISTINCT ?g WHERE { GRAPH ?g {} }")}
+    assert retired_ids.INDEX_GRAPH not in names
+    assert inner.select(f"SELECT ?s WHERE {{ GRAPH <{retired_ids.INDEX_GRAPH}> {{ ?s ?p ?o }} }}")
+    dump = str(outer.select("SELECT ?g ?s ?p ?o WHERE { GRAPH ?g { ?s ?p ?o } }"))
+    assert did not in dump and not any(did in n for n in names)
+
+
+def test_a_pending_run_left_with_data_present_is_not_503(booted) -> None:  # type: ignore[no-untyped-def]
+    """②〜③ の間で落ちた姿（内側・外側に書きかけの回が在り、データは在る）は 200。"""
+    client, _inner, outer, did, _key = booted
+    mirror = client.app.state.outer_mirror  # type: ignore[attr-defined]
+    seen: list[dict[str, str]] = []
+
+    def at(name: str) -> None:
+        if name == "retire-2-after-outer-run":
+            seen.append(_runs(outer))
+
+    mirror.checkpoint = at
+    assert client.post(f"/api/datasets/{did}/retract", headers=_AUTH).status_code == 200
+    mirror.checkpoint = None
+    assert seen and list(seen[0].values()) == ["pending"]  # この時点で、外側には書きかけの回が在った
+
+
+def test_simultaneous_withdrawals_of_two_datasets_sharing_an_id_leave_it_with_a_run(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    """達成条件 4（同時）: 同じ ID を持つ 2 つを 2 本の要求で同時に取り下げても、共有の ID は控えなしに消えない。"""
+    import threading
+
+    inner, outer = real_pair
+    did1, _k1, _vg1 = _seed(tmp_path, inner, store="promoted")
+    did2, _k2 = _seed_second(tmp_path, inner)
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        _wait_outer_built(outer)
+        codes: list[int] = []
+
+        def go(d: str) -> None:
+            codes.append(client.post(f"/api/datasets/{d}/retract", headers=_AUTH).status_code)
+
+        ts = [threading.Thread(target=go, args=(d,)) for d in (did1, did2)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        assert codes == [200, 200] or sorted(codes) == [200, 200], codes
+        for iri in (P1, P2, f"{EX}p/3"):
+            assert _status(client, iri) == 410, iri
