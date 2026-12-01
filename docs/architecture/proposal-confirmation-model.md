@@ -752,13 +752,17 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 ### 14.1 戸口
 
-- 通す形: `rdflib` の読み手で SELECT／ASK／CONSTRUCT／DESCRIBE のどれかと読め、`SERVICE`（入れ子・`OPTIONAL`・`EXISTS`・部分問いの中も）と利用者の `FROM`／`FROM NAMED` を含まない問いだけ。読めない・更新・複数の文・空は 400（`outer_door.*` の決まった形）。長さの上限（413）・同時数の上限（429）は設定（`ASTERISM_OUTER_DOOR_MAX_QUERY_CHARS`・`…_MAX_CONCURRENT`）で変えられる。
-- 読み範囲は戸口が `FROM`／`FROM NAMED` を種類ごとの正しい位置に足して決める（E6）。足したあとを `rdflib` で読み直し、範囲がちょうど付いていなければ**送らずに断る**（`scope_failed`・素通しの fallback は無い。送った回数 0 を検査で固定）。範囲が空なら捨て値の名前（E3）。外側の Oxigraph へは POST の本文で送る。
+- **呼び手の文字列は送らない**。戸口が自前の字句分け（`ingest/src/asterism/sparql_canon.py`）で読み、**決まった形（正準形）に書き直した文だけ**を `rdflib` と Oxigraph に渡す（2 つの読み手の字句の切り方が違う所で破れるため。実行で確かめた: `#` コメントを Oxigraph は `\r` でも終える・`\uXXXX` を Oxigraph は文字列の中でだけ展開する）。字句は 4 種: コメント（捨てる）・文字列（エスケープを解いて `"…"` の 1 形へ）・IRI（IRIREF そのまま）・コード（ASCII の印字可能文字と空白・改行・タブ、と名前に使える非 ASCII＝`PN_CHARS_BASE`／`PN_CHARS` の範囲）。バックスラッシュ・文字列の外の `\uXXXX`・範囲外の非 ASCII（空白の類・書式制御・BOM・私用領域）・`\r` だけの改行は 400。**動きが変わる所**: 上の物は 400 になる。文字列の中の `\u`・日本語の名前（`ex:温度`・`?温度`）・`<日本語の IRI>` は通る。
+- 通す形: 正準形が `rdflib` で SELECT／ASK／CONSTRUCT／DESCRIBE のどれかと読め、コードの語 `SERVICE` が無く（変数 `?from`・接頭辞つき名前 `ex:from`・言語タグ `@from` は語ではない）、構文木にも `SERVICE`（入れ子・`OPTIONAL`・`EXISTS`・部分問いの中も）が無い問い。読めない・更新・複数の文・空は 400（`outer_door.*` の決まった形）。長さの上限（413）・同時数の上限（429）は設定（`ASTERISM_OUTER_DOOR_MAX_QUERY_CHARS`・`…_MAX_CONCURRENT`）。
+- **呼び手の最上位の `FROM`／`FROM NAMED` は、戸口の範囲との積**にする（広げられない）。字句の上で取り出して文から外し、戸口が最終の集合を足す。範囲の外の名前を 1 つでも含めば 400（`outside_scope`）。書いていない側は SPARQL の決まりどおり空。`<IRI>` でない `FROM`・最上位でない `FROM` の語は 400。書いてよい名前＝読み範囲＋まだ空で在らない固定のグラフ（共通の語彙・目録・線）・公開中の ID の ontology／meta／moved（付け替えの前の許可リストと同じ広さ）。型つきの道具が組む `FROM`（データセット 1 つに絞る）はこの道で通り、答えは前と同じ。
+- 範囲は、戸口が足す `FROM`／`FROM NAMED` を種類ごとの正しい位置（字句の列の上で決める。`?where` は `WHERE` でない・`<` 演算子・`DESCRIBE … VALUES`）に足して決める（E6）。**足したあとの文を `rdflib` で読み直し、(a) 種類が同じ (b) `SERVICE` が無い (c) データセットの節が足した集合とちょうど同じ、を確かめてから、その同じ文を送る**。外れたら送らずに断る（`scope_failed`・素通しの fallback は無い。上流へ送った回数 0 を検査で固定）。範囲が空なら捨て値の名前（E3）。外側の Oxigraph へは POST の本文で送る。
 - 範囲: 既定グラフ（`FROM`）＝外側の旗が公開と言う版（`liveGraph`）とハブ・線（今までの口の既定の読み方と同じ）。名前つき（`FROM NAMED`）＝既定の全部＋その ID の `ontology/`・`meta/`・`moved/`＋共通の語彙＋3 つの目録。控え・出来た印・つないだ先の印・仮のグラフ・旗（`control`）・旗の外れた版は入れない。旗を外した瞬間から範囲を出る（版の本体が残っていても）。
-- 狭める引数（自分で決めた物）: 型つきの道具は、1 つのデータセットだけを読むために `FROM` を組み立てる。戸口は問いの `FROM` を断るので、`OuterStore`（戸口越し）が道具の `FROM` を問いの本文から外して、`scope-default`／`scope-named`（範囲との積。**広げられない**）として渡す。HTTP の戸口も同じ引数を受ける。
+- 戸口の返事には必ず印 `X-Asterism-Door: 1` を付ける。単体の MCP（`HttpDoorTransport`）は最初の問いでこれを確かめ、無ければ答えを使わずに誤り（`outer_door.not_a_door`。つないだ先の在りかは書かない）。生の Oxigraph・内側のストアにつないでも、下書きを読めない。外側が準備中・停止・未設定のとき、MCP の読む道具は**全部**が同じ「準備中」の誤りを返す（registry・組み込み由来の道具も、空の答えで偽らない）。束の手元のストア（`asterism-agent serve`・戸口なし）は、届けば準備できている物として扱う（出来た印は持たない）。
 - 外側の状態: 出来た印が在り・つないだ先の印が外側のとき `ok`、届くが出来ていないとき `building`、届かない・印が違うとき `down`、URL 無しは `unset`。`ok` 以外は外側の口が 503「準備中」（`outer_store.not_ready`）。`/health` の `outer_store` はこの 4 つ。
 - 時間切れ（200 のまま本文が切れる＝反証の事実）: JSON として読めない・graph の本文が行の途中で切れている・時間の上限まで走った物は 504（`outer_door.timeout`）。外側の Oxigraph の `--timeout-s` と同じ値を `ASTERISM_OUTER_DOOR_UPSTREAM_TIMEOUT_S` に置く。
 - `/api/sparql`: 利用者の `FROM` は断る（前は許可リストの中なら可）。CONSTRUCT／DESCRIBE は Turtle（H29 の直し）。`/describe`: 知らない ID の Turtle は 404（C5）。取り下げた ID の札は Step 5。
+
+- 残す穴（直さない）: 範囲が空のとき `GRAPH ?g {}` に捨て値の名前が 1 件出る（データは出ない）／外側の URL が内側を指すと、起動が失敗する（503 ではなく止まる）／受け口（`/api/inbox/rows`）の鍵なしの判定は、TCP の相手が loopback かだけ。
 
 ### 14.2 型
 
@@ -768,11 +772,16 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 `append_rows`・`resync_rows` はストアのクライアントもアプリの鍵も持たず、`POST /api/inbox/rows`（決まった形だけ・送り手は自己申告）を呼ぶ。取り込み・公開・回の記録は受け口が書く（動きは今と同じ）。鍵なしで開くのは**単一ユーザーの形で loopback から来た要求だけ**。サーバの形は鍵が要る（D7）。
 
+### 14.3b 外側に置かない・消し残り
+
+外側のストアには、読み範囲の外の物を**そもそも置かない**（守りの 1 枚目）。取り下げ・削除では、旗を外した直後に版の本体の削除まで試みる（失敗・時間切れは「消し残り」）。消し残り（旗が無いのに外側に残る版の本体）は `GET /api/outer/check` の `leftover_bodies` と `/health` の `outer_leftover` に数え、起動時の合わせと `sync` が消す。外側のハブの作り直しは、仮のグラフへ作ってから 1 回の `MOVE` で差し替える（読み手に空のハブを見せない）。控え・出来た印・つないだ先の印に、内側の在りか・パス・未公開／取り下げたデータセットの ID が入らない事を検査で固定した。`/health` の `outer_sync_error` は区分の語（`unreachable`／`copy_failed`／`hub_failed`）だけ（詳しい文は鍵つきの check とログ）。
+
 ### 14.4 配布の形
 
 - compose（開発・本番）: 外側の Oxigraph は `oxigraph-outer`（内部の網 `outer`・ホストのポート無し・届くのは api だけ）。今までの名前 `oxigraph` は nginx の中継（`infra/outer-relay/default.conf.template`）で、`/query` だけを返し api の戸口へ流す（問いは読まない）。togomcp・単体の MCP・外に登録した MCP は今までの名前のまま読むだけになる。本番は、外から入る MCP 用の網 `reader` に中継だけが居る。**Docker は走らせていない（構文・引数を検査で固定）**。
 - デスクトップ: アプリ内 `/mcp` は戸口と同じ読み手。外へ登録する stdio の MCP へ渡す URL は `ASTERISM_OUTER_DOOR_URL`（`<アプリ>/outer`）。
 - 外の部品の設定・環境変数・エラー文に、内側の在りか・外側の更新の口を出さない（C6・C7）。外側の Oxigraph は `--union-default-graph` で起こさない（E5。付けると戸口の `FROM` が無視されることを本物で固定）。
+- 受け口（`POST /api/inbox/rows`）の本文には、既存の `/append` と同じ上限を使う。
 - 持ち帰りの束（`POST /api/subjects/export`）は、操作は鍵が要る内側の口・中身は外側の読み手だけで作る（E12 の表示名の穴が閉じる）。束の手元のストア（`asterism-agent serve`）は外側のストアとして直に読む（D5・`ASTERISM_OUTER_LOCAL_URL`）。togomcp の説明ファイルは、例の問いの `FROM` を外す（戸口が範囲を決める）。
 
 ### 14.5 検査と、残す物
