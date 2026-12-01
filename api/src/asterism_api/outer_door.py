@@ -83,9 +83,18 @@ _KIND_OF = {
     "DescribeQuery": "describe",
 }
 
-#: 問いの長さの上限（既定）。rdflib の読みは最悪の入力（同じ式を何重にも入れ子にした物）で 1 KB あたり
-#: 約 0.27 秒（実測・12 KB で 3.3 秒）。8,000 文字なら最悪でも 1 回の読みがおよそ 2 秒に収まる。
-DEFAULT_MAX_QUERY_CHARS: Final[int] = 8_000
+#: 問いの長さの上限（既定）。**呼び手で分ける**（読みの枠も別）。
+#:
+#: * 外から（鍵なしの ``/outer/query``）: 20,000 文字（4b の最初の値）。rdflib の読みは最悪の入力（同じ式を
+#:   何重にも入れ子にした物）で 1 KB あたり約 0.27 秒（実測）なので、最悪の 1 回は数秒。外の呼び手どうしは
+#:   外向きの枠（同時 2・待ち 8）を取り合う（回数の制限は入れていない）。
+#: * 中の呼び手（アプリ内 ``/mcp``・``/describe``・``/api/sparql``・束＝プロセスの中の運び手）: 200,000 文字・
+#:   字句 30,000。テスト全体で戸口を通った問いの最長は 2,639 文字・539 字句だが、コードが上限を持つ問い
+#:   （``describe`` の label 引きは IRI 400 個で 38,818 文字・889 字句、``VALUES`` に IRI を 1,000 並べると
+#:   96,048 文字・2,027 字句）は、その数倍の余裕を取った。
+DEFAULT_MAX_QUERY_CHARS: Final[int] = 20_000
+DEFAULT_MAX_QUERY_CHARS_INTERNAL: Final[int] = 200_000
+DEFAULT_MAX_TOKENS_INTERNAL: Final[int] = 30_000
 #: 読みを走らせる専用のスレッドの数（同時に走る読みの数）と、待ってよい数。超えたら 429 の決まった形
 DEFAULT_PARSE_WORKERS: Final[int] = 2
 DEFAULT_PARSE_QUEUE: Final[int] = 8
@@ -563,11 +572,18 @@ def build_view(rows: list[dict[str, Any]]) -> OuterView:
 @dataclass(frozen=True)
 class DoorSettings:
     outer_url: str | None
+    #: 外から（鍵なしの ``/outer/query``）の上限と読みの枠。アプリの中の呼び手とは別（取り合わない）
     max_query_chars: int = DEFAULT_MAX_QUERY_CHARS
     max_concurrent: int = DEFAULT_MAX_CONCURRENT
     parse_workers: int = DEFAULT_PARSE_WORKERS
     parse_queue: int = DEFAULT_PARSE_QUEUE
     max_tokens: int = DEFAULT_MAX_TOKENS
+    #: アプリの中の呼び手（プロセスの中の運び手＝アプリ内 ``/mcp``・``/describe``・``/api/sparql``・束）の
+    #: 上限と読みの枠。実際に作られる問いの長さを測って決めた
+    max_query_chars_internal: int = DEFAULT_MAX_QUERY_CHARS_INTERNAL
+    max_tokens_internal: int = DEFAULT_MAX_TOKENS_INTERNAL
+    parse_workers_internal: int = DEFAULT_PARSE_WORKERS
+    parse_queue_internal: int = DEFAULT_PARSE_QUEUE
     max_depth: int = DEFAULT_MAX_DEPTH
     #: 外側の Oxigraph の ``--timeout-s`` と同じ値（これ以上走ったら切れた物と見る）
     upstream_timeout_s: float = DEFAULT_UPSTREAM_TIMEOUT_S
@@ -590,6 +606,18 @@ class DoorSettings:
             parse_workers=int(_num("ASTERISM_OUTER_DOOR_PARSE_WORKERS", DEFAULT_PARSE_WORKERS)),
             parse_queue=int(_num("ASTERISM_OUTER_DOOR_PARSE_QUEUE", DEFAULT_PARSE_QUEUE)),
             max_tokens=int(_num("ASTERISM_OUTER_DOOR_MAX_TOKENS", DEFAULT_MAX_TOKENS)),
+            max_query_chars_internal=int(
+                _num("ASTERISM_OUTER_DOOR_MAX_QUERY_CHARS_INTERNAL", DEFAULT_MAX_QUERY_CHARS_INTERNAL)
+            ),
+            max_tokens_internal=int(
+                _num("ASTERISM_OUTER_DOOR_MAX_TOKENS_INTERNAL", DEFAULT_MAX_TOKENS_INTERNAL)
+            ),
+            parse_workers_internal=int(
+                _num("ASTERISM_OUTER_DOOR_PARSE_WORKERS_INTERNAL", DEFAULT_PARSE_WORKERS)
+            ),
+            parse_queue_internal=int(
+                _num("ASTERISM_OUTER_DOOR_PARSE_QUEUE_INTERNAL", DEFAULT_PARSE_QUEUE)
+            ),
             max_depth=int(_num("ASTERISM_OUTER_DOOR_MAX_DEPTH", DEFAULT_MAX_DEPTH)),
             upstream_timeout_s=_num("ASTERISM_OUTER_DOOR_UPSTREAM_TIMEOUT_S", DEFAULT_UPSTREAM_TIMEOUT_S),
         )
@@ -710,10 +738,14 @@ class OuterDoor:
                 )
                 self._owns = True
         self._active = 0
+        # 読みの枠は呼び手で分ける（外の呼び手が枠を埋めても、アプリの中の呼び手は待たされない）
         self._pool = _ParsePool(settings.parse_workers, settings.parse_queue)
+        self._pool_internal = _ParsePool(settings.parse_workers_internal, settings.parse_queue_internal)
+        self._active_internal = 0
 
     async def aclose(self) -> None:
         self._pool.close()
+        self._pool_internal.close()
         if self._owns and self._client is not None:
             await self._client.aclose()
 
@@ -747,23 +779,30 @@ class OuterDoor:
         text: str,
         *,
         accept_ntriples: bool = False,
+        internal: bool = False,
     ) -> tuple[QueryShape, str, str]:
-        """問いを通して外側へ流す。``(形, 本文, 内容の種類)`` を返す。
+        """問いを通して外側へ流す。``internal=True`` はアプリの中の呼び手（別の上限・別の読みの枠）。``(形, 本文, 内容の種類)`` を返す。
 
         呼び手が最上位に書いた ``FROM``／``FROM NAMED`` は、戸口の範囲（名前つきの範囲）との積にする
         （広げられない。範囲の外の名前を 1 つでも含めば 400）。書いていない側は、SPARQL の決まりどおり空。
         """
+        st = self.settings
         shape = inspect_query(
             text,
-            max_chars=self.settings.max_query_chars,
-            max_tokens=self.settings.max_tokens,
-            max_depth=self.settings.max_depth,
+            max_chars=st.max_query_chars_internal if internal else st.max_query_chars,
+            max_tokens=st.max_tokens_internal if internal else st.max_tokens,
+            max_depth=st.max_depth,
         )
-        if self._active >= self.settings.max_concurrent:
+        active = self._active_internal if internal else self._active
+        if active >= st.max_concurrent:
             raise DoorError(
                 429, "outer_door.busy", "同時に走っている問いが上限です。少し待ってからもう一度どうぞ"
             )
-        self._active += 1
+        if internal:
+            self._active_internal += 1
+        else:
+            self._active += 1
+        pool = self._pool_internal if internal else self._pool
         try:
             view = await self.require_ready()
             default = list(view.default)
@@ -779,10 +818,13 @@ class OuterDoor:
                 default = list(dict.fromkeys(shape.user_default or ()))
                 named = list(dict.fromkeys(shape.user_named or ()))
             # 範囲を足して読み直す（rdflib の読みはここだけ・専用のスレッドで走らせる）
-            scoped = await self._pool.run(apply_scope, text, shape, default, named)
+            scoped = await pool.run(apply_scope, text, shape, default, named)
             return await self._send(scoped, shape, accept_ntriples=accept_ntriples)
         finally:
-            self._active -= 1
+            if internal:
+                self._active_internal -= 1
+            else:
+                self._active -= 1
 
     async def _send(
         self, scoped: str, shape: QueryShape, *, accept_ntriples: bool
@@ -846,7 +888,9 @@ class DoorTransport:
         ntriples: bool = False,
     ) -> tuple[str, str]:
         try:
-            _shape, body, ctype = await self._door.execute(text, accept_ntriples=ntriples)
+            _shape, body, ctype = await self._door.execute(
+                text, accept_ntriples=ntriples, internal=True
+            )
         except DoorError as exc:
             raise OuterReadError(exc.status, exc.code, exc.message) from exc
         return body, ctype

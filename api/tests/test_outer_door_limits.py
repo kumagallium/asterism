@@ -20,6 +20,7 @@ import pytest
 from asterism.sparql_canon import CanonError, canonicalize
 from fastapi import FastAPI
 
+from asterism_api import outer_door
 from asterism_api.outer_door import (
     DEFAULT_MAX_QUERY_CHARS,
     DoorError,
@@ -73,8 +74,15 @@ def _heavy(n: int) -> str:
 Q_HDR = {"Content-Type": "application/sparql-query"}
 
 
-def test_the_default_length_limit_keeps_the_worst_read_near_two_seconds() -> None:
-    assert DEFAULT_MAX_QUERY_CHARS == 8000
+def test_the_default_limits_are_split_by_caller() -> None:
+    assert DEFAULT_MAX_QUERY_CHARS == 20_000  # 外から（鍵なしの /outer/query）
+    assert outer_door.DEFAULT_MAX_QUERY_CHARS_INTERNAL == 200_000  # 中の呼び手（測って決めた）
+    assert outer_door.DEFAULT_MAX_TOKENS_INTERNAL == 30_000
+    st = DoorSettings(outer_url=None)
+    assert st.max_query_chars < st.max_query_chars_internal and st.max_tokens < st.max_tokens_internal
+
+
+def test_a_heavy_read_stays_near_two_seconds_at_about_six_kilobytes() -> None:
     n = 9
     q = _heavy(n)
     assert len(q) <= DEFAULT_MAX_QUERY_CHARS
@@ -284,3 +292,96 @@ def test_named_forms_that_look_like_keywords_or_operators() -> None:
             # 射影（変数・式）のあと・本体（最初の WHERE か {）の前
             assert "{" not in out[:clause_at], name
         assert shape.user_default is None
+
+
+# --- 呼び手で枠を分ける -------------------------------------------------------------------------
+
+
+def test_an_external_flood_does_not_make_internal_callers_wait() -> None:
+    """外から最悪の入力を枠いっぱいに投げている間も、アプリの中の呼び手の問いが普通の速さで返る。"""
+    from asterism.store_outer import OuterStore
+
+    from asterism_api.outer_door import DoorTransport
+
+    async def go() -> None:
+        app, _sent, ac = _door_app()
+        door: OuterDoor = app.state.outer_door
+        inner = OuterStore.over(DoorTransport(door))
+        try:
+            heavy = _heavy(9)
+            flood = [asyncio.create_task(ac.post("/outer/query", content=heavy, headers=Q_HDR)) for _ in range(10)]
+            await asyncio.sleep(0.3)  # 外向きの枠（同時 2・待ち 8）がいっぱい
+            r = await ac.post("/outer/query", content=heavy, headers=Q_HDR)
+            assert r.status_code == 429  # 外向きの枠は埋まっている
+            worst = 0.0
+            for _ in range(5):
+                t0 = time.perf_counter()
+                data = await inner.sparql_select("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1")  # アプリの中の呼び手
+                worst = max(worst, time.perf_counter() - t0)
+                assert "results" in data
+            assert worst < 0.5, worst  # 枠が共有なら、ここが数秒待たされる
+            assert not all(t.done() for t in flood)  # 外の読みはまだ走っている間に返った
+            rs = await asyncio.gather(*flood)
+            assert any(x.status_code == 429 for x in rs)
+        finally:
+            await inner.aclose()
+            await ac.aclose()
+            await door.aclose()
+
+    asyncio.run(go())
+
+
+def test_internal_callers_may_send_a_thousand_iris_but_external_ones_are_limited() -> None:
+    vals = " ".join(f"<https://kumagallium.github.io/asterism/graph/canonical/dataset-abcdef12/resource/sample/{i:05d}>" for i in range(1000))
+    q = f"SELECT ?s ?p ?o WHERE {{ VALUES ?s {{ {vals} }} ?s ?p ?o }}"
+    assert len(q) > DEFAULT_MAX_QUERY_CHARS
+
+    async def go() -> None:
+        app, sent, ac = _door_app()
+        try:
+            # 中（/api/sparql・アプリ内の運び手）は通る
+            r = await ac.post("/api/sparql", json={"query": q})
+            assert r.status_code == 200, r.text[:200]
+            assert len(sent) == 1
+            # 外（/outer/query）は長さの上限で断る・上流へ送らない
+            r = await ac.post("/outer/query", content=q, headers=Q_HDR)
+            assert r.status_code == 413 and r.json()["detail"]["code"] == "outer_door.query_too_long"
+            assert len(sent) == 1
+        finally:
+            await ac.aclose()
+            await app.state.outer_door.aclose()
+
+    asyncio.run(go())
+
+
+def test_the_label_query_for_four_hundred_terms_passes_inside() -> None:
+    """``/describe`` の label 引き（IRI 400 個・約 39,000 文字）は、中の呼び手として通る。"""
+    from asterism_api import describe
+
+    terms = [f"https://kumagallium.github.io/asterism/graph/canonical/dataset-abcdef12/resource/sample/{i:05d}" for i in range(400)]
+    q = describe.label_query(terms, None)
+    assert len(q) > DEFAULT_MAX_QUERY_CHARS * 1.5
+    inspect_query(q, max_chars=outer_door.DEFAULT_MAX_QUERY_CHARS_INTERNAL, max_tokens=outer_door.DEFAULT_MAX_TOKENS_INTERNAL)
+    with pytest.raises(DoorError):
+        inspect_query(q, max_chars=DEFAULT_MAX_QUERY_CHARS)
+
+
+def test_internal_callers_have_their_own_token_limit() -> None:
+    """字句が 6,000 を超えても（IRI 4,000 個で約 8,000 字句）、中の呼び手は通り、外は 400 `too_complex`。"""
+    vals = " ".join(f"<a:{i}>" for i in range(4000))
+    q = f"SELECT ?s WHERE {{ VALUES ?s {{ {vals} }} }}"
+
+    async def go() -> None:
+        app, sent, ac = _door_app(max_query_chars=200_000)  # 長さでなく字句の上限を見る
+        try:
+            r = await ac.post("/outer/query", content=q, headers=Q_HDR)
+            assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.too_complex"
+            assert sent == []
+            r = await ac.post("/api/sparql", json={"query": q})
+            assert r.status_code == 200, r.text[:200]
+            assert len(sent) == 1
+        finally:
+            await ac.aclose()
+            await app.state.outer_door.aclose()
+
+    asyncio.run(go())

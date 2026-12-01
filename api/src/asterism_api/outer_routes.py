@@ -254,7 +254,7 @@ def register_outer_routes(app: FastAPI, cfg: Settings, *, write_auth: list[Any])
         if not q:
             raise HTTPException(400, "query is required")
         try:
-            shape, text, ctype = await _door().execute(q)
+            shape, text, ctype = await _door().execute(q, internal=True)
         except DoorError as exc:
             raise _coded(exc.status, exc.code, exc.message) from exc
         except Exception as exc:
