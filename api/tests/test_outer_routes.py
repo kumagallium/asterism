@@ -91,3 +91,25 @@ def test_cli_check_sync_rebuild(
 
     with pytest.raises(StoreRoleError):
         outer_cli._main(["rebuild", "--inner-url", inner.url, "--outer-url", inner.url])
+
+
+def test_routes_return_a_fixed_503_when_the_outer_store_is_down(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    inner, outer = real_pair
+    _seed(tmp_path, inner, store="promoted")
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        _wait_outer_built(outer)
+        outer.stop()
+        for method, path in (
+            ("get", "/api/outer/check"),
+            ("post", "/api/outer/sync"),
+            ("post", "/api/outer/rebuild"),
+        ):
+            r = getattr(client, method)(path, headers=_AUTH)
+            assert r.status_code == 503, (path, r.text)
+            d = r.json()["detail"]
+            assert d["code"] == "outer_store.unreachable"
+            # 例外の文字列・絶対パスを出さない
+            assert "Traceback" not in r.text and "/" not in d["message"].replace("。", "")
+            assert "127.0.0.1" not in r.text and str(tmp_path) not in r.text

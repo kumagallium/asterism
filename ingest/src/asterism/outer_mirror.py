@@ -68,6 +68,8 @@ BUILT_AT: Final[str] = _AST + "builtAt"
 BUILT_BY: Final[str] = _AST + "builtBy"
 _BUILT_SUBJECT: Final[str] = "https://kumagallium.github.io/asterism/store/outer"
 HUB_SIGNATURE_KEY: Final[str] = _LC + "outer-hub-signature"
+#: 検査の表示に使う、既定のグラフの名前（グラフの IRI ではない）
+DEFAULT_GRAPH_NAME: Final[str] = "(default graph)"
 
 #: 版を小分けに読む件数（1 回の読みの上限）。
 DEFAULT_CHUNK: Final[int] = 50_000
@@ -413,6 +415,7 @@ class OuterMirror:
         self._hub_task: asyncio.Task[None] | None = None
         self._hub_again = False
         self._bg_tasks: set[asyncio.Task[None]] = set()
+        self._known_built = False
         self.last_error: str | None = None
         self.last_sync: dict[str, Any] | None = None
 
@@ -674,6 +677,10 @@ class OuterMirror:
             add(g, "unexpected", "mismatch", present=True)
         for hk in sorted(hub_keys - set(plan.hubs)):
             add(hk, "unexpected-hub", "mismatch", present=True)
+        # 外側の既定のグラフの文（在るべき姿には無い）も食い違いに数える
+        if await _ask(self.outer, "ASK { ?s ?p ?o }"):
+            leaks.append(DEFAULT_GRAPH_NAME)
+            add(DEFAULT_GRAPH_NAME, "unexpected-default", "mismatch", present=True)
         probes = await self._probe_forbidden(plan)
         w2 = await self.count_unconfirmed(plan)
         built = await self.built_info()
@@ -771,6 +778,13 @@ class OuterMirror:
             # 全部を作っている最中など。あとで 1 回追いつく（呼び手を長く待たせない）
             self._pending = True
             return None
+        # 出来た印が無い外側（起動のとき届かなかった等）は、書き込みの合わせをきっかけに、
+        # 裏で全部を作って印を立てる
+        if not self._known_built:
+            if await self.built_info() is None:
+                self._schedule_build()
+                return None
+            self._known_built = True
         # ハブは「遅れてよい物」: 作るのが重ければ（直近の実測）裏で作り直す。取り下げ・削除の
         # 寄与を抜く向きは、``withdraw_dataset`` が先に済ませる（ここでは握らない）
         defer = self.last_hub_seconds > self.hub_inline_limit_s
@@ -792,6 +806,24 @@ class OuterMirror:
         except Exception as exc:
             self.last_error = f"{type(exc).__name__}: {exc}"
             raise
+
+    def _schedule_build(self) -> None:
+        if any(t.get_name() == "asterism-outer-build" and not t.done() for t in self._bg_tasks):
+            return
+
+        async def _build() -> None:
+            try:
+                await self.rebuild()
+                self.last_error = None
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                logger.warning("outer build (late) failed", exc_info=True)
+
+        task = asyncio.create_task(_build(), name="asterism-outer-build")
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
 
     async def _release_pending(self) -> None:
         """錠を放した道のあと、飛ばした合わせ（``_pending``）が在れば、裏の仕事で消化する。"""
@@ -850,6 +882,7 @@ class OuterMirror:
                 f'<{BUILT_AT}> "{time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}" ; '
                 f'<{BUILT_BY}> "{by}" }} }}'
             )
+        self._known_built = True
         await self._release_pending()
 
     async def _record_synced(
@@ -924,6 +957,9 @@ class OuterMirror:
             await substrate.chunked_drop_graph(self.outer, g)
             res.dropped.append(g)
         await self._drop_unwanted_hubs(plan, res)
+        if await _ask(self.outer, "ASK { ?s ?p ?o }"):  # 既定のグラフには何も置かない
+            await self.outer.sparql_update("CLEAR DEFAULT")
+            res.dropped.append(DEFAULT_GRAPH_NAME)
         await self._prune_synced(plan)
         if res.failed:
             self.last_error = "; ".join(res.failed)[:300]

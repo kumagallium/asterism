@@ -6589,6 +6589,17 @@ def build_app(
             raise HTTPException(404, "外側のストアが設定されていません")
         return mirror
 
+    def _outer_unreachable(exc: Exception) -> HTTPException:
+        """外側に届かない／失敗した。決まった形の 503（例外の文字列・パスは返さない）。"""
+        logger.warning("outer store operation failed", exc_info=exc)
+        return HTTPException(
+            503,
+            {
+                "code": "outer_store.unreachable",
+                "message": "外側のストアに届きません。外側が戻ってから、もう一度お試しください",
+            },
+        )
+
     @app.get("/api/outer/check", dependencies=_write_auth)
     async def outer_check(deep: bool = True) -> JSONResponse:
         """グラフごとに、在るべきか・在るか・文の数（内側と外側）・印の差を返す。
@@ -6597,20 +6608,29 @@ def build_app(
         漏れていないか（``leaks``・``probe_hits``）と、知っている違反 W2（外側に在る版の中の、
         未確認の印つきの主語）の件数 ``w2_unconfirmed_subjects`` も返す。"""
         mirror = _outer_mirror_or_404()
-        return JSONResponse(await mirror.check(deep=deep))
+        try:
+            return JSONResponse(await mirror.check(deep=deep))
+        except Exception as exc:
+            raise _outer_unreachable(exc) from exc
 
     @app.post("/api/outer/sync", dependencies=_write_auth)
     async def outer_sync() -> JSONResponse:
         """遅れている分だけ外側へ合わせる。"""
         mirror = _outer_mirror_or_404()
-        res = await mirror.sync(deep=True)
+        try:
+            res = await mirror.sync(deep=True)
+        except Exception as exc:
+            raise _outer_unreachable(exc) from exc
         return JSONResponse(res.as_dict())
 
     @app.post("/api/outer/rebuild", dependencies=_write_auth)
     async def outer_rebuild() -> JSONResponse:
         """外側を、在るべき姿へ全部合わせ直す（外側を空にしてからではなく、違う所を直す）。"""
         mirror = _outer_mirror_or_404()
-        res = await mirror.rebuild()
+        try:
+            res = await mirror.rebuild()
+        except Exception as exc:
+            raise _outer_unreachable(exc) from exc
         return JSONResponse(res.as_dict())
 
     @app.get("/health")

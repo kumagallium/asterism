@@ -341,7 +341,9 @@ async def test_outer_first_removal_drops_the_synced_record_so_an_inner_failure_i
     assert (await st.mirror.check(deep=False))[
         "lag"
     ] >= 1  # 控えが消えたので、遅れとして必ず見つかる
-    await outer_marks.settle_stale_writing(st.inner_client)  # 失敗した書き込みの w- は起動で落ち着かせる
+    await outer_marks.settle_stale_writing(
+        st.inner_client
+    )  # 失敗した書き込みの w- は起動で落ち着かせる
     await st.mirror.sync()
     assert await triples_of(st.outer, align) == 1
     await _clean(st)
@@ -386,3 +388,33 @@ async def test_a_skipped_sync_is_caught_up_in_the_background_after_every_lock_re
     await st.mirror.drain()
     assert not st.mirror._pending
     await _clean(st)
+
+
+async def test_default_graph_statements_are_a_mismatch_and_sync_clears_them(st: Stores) -> None:
+    await st.outer.sparql_update(f'INSERT DATA {{ <{EX}leak> <{EX}p> "x" }}')
+    rep = await st.mirror.check()
+    assert rep["mismatch"] >= 1 and "(default graph)" in rep["leaks"]
+    await st.mirror.sync()
+    assert (await st.mirror.check())["mismatch"] == 0
+    assert not (await st.outer.sparql_ask("ASK { ?s ?p ?o }"))
+
+
+async def test_an_outer_store_without_the_built_mark_is_built_in_the_background_later(
+    oxi_pair: tuple[_Proc, _Proc],
+) -> None:
+    s = await make_stores(oxi_pair[0].url, oxi_pair[1].url, hub_builder=toy_hub_builder)
+    try:
+        outer_marks.attach_mirror(s.inner_client, s.mirror)
+        vg = await publish(
+            s.inner_client, "ds-late", 1, triples=f"<{EX}l/1> <{EX}p/name> {lit('x')} ."
+        )
+        assert await s.mirror.built_info() is None  # 起動のとき作れなかった形
+        res = await s.mirror.sync_after()
+        assert res is None  # 今回は裏へ回す
+        await s.mirror.drain()
+        assert await s.mirror.built_info() is not None
+        assert vg in await substrate.canonical_graphs(s.outer)
+        rep = await s.mirror.check()
+        assert rep["mismatch"] == 0 and rep["lag"] == 0
+    finally:
+        await s.aclose()
