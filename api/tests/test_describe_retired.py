@@ -1,3 +1,4 @@
+# ruff: noqa: E501, RUF001
 """``/describe`` の返事の順と、410・503・404、文の一覧の固定（P0 Step 5・契約 §6.4・§6.6・§7.5）。
 
 本物の Oxigraph 2 つ（内側・外側）＋アプリ。控えは内側へ書き、外側へ写して引く。"""
@@ -216,7 +217,7 @@ def test_health_counts_pending_and_other_fingerprint(booted) -> None:  # type: i
     _plant(inner, b"o" * 40, kind="deleted", at=AT, held=[POINTED], pointed=[],
            state=retired_ids.STATE_SETTLED)
     h = client.get("/health").json()["retired_ids"]
-    assert h["status"] == "created" and h["pending_runs"] == 1 and h["other_fingerprint_runs"] == 1
+    assert h["status"] == "ok" and h["pending_runs"] == 1 and h["other_fingerprint_runs"] == 1
     text = str(h)
     assert retired_ids.fingerprint_of(secret) not in text and secret.decode() not in text
     detail = client.get("/api/outer/check", headers=_AUTH).json()["retired_ids"]

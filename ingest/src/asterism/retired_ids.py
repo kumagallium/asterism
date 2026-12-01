@@ -328,3 +328,114 @@ async def counts(reader: Any, fingerprint: str | None) -> dict[str, int]:
             1 for r in runs if fingerprint is not None and r.fingerprint != fingerprint
         ),
     }
+
+
+# ---------------------------------------------------------------------------
+# 操作ごとの書き手（api が作って、写す役へ渡す）。写す役そのものは、内側へ書く口を持たないまま
+
+#: データセット → その操作の回のグラフ（取り下げ → 戻す・取り下げ → 削除で、同じ回を引くための索引）。
+#: 外側へは写さない（内側だけ）。回のグラフの名前は乱数のままで、ID を入れない。
+INDEX_GRAPH: Final[str] = substrate.LIFECYCLE_GRAPH_BASE + "retired-index"
+P_RUN: Final[str] = _V + "retiredRunGraph"
+
+
+@dataclass
+class RetireJob:
+    """1 回の操作（取り下げ・削除・戻す…）の、内側への書き手。秘密は ``key_of`` の中だけ。"""
+
+    client: Any
+    key_of: Any  # Callable[[str], str]
+    fingerprint: str
+    kind: str
+    at: str
+
+    def keys(self, iris: Iterable[str]) -> list[str]:
+        return [self.key_of(i) for i in iris]
+
+    async def write_run(
+        self, held_iris: Iterable[str], pointed_iris: Iterable[str], state: str = STATE_PENDING
+    ) -> str:
+        return await write_run(
+            self.client,
+            kind=self.kind,
+            at=self.at,
+            held=self.keys(held_iris),
+            pointed=self.keys(pointed_iris),
+            fingerprint=self.fingerprint,
+            state=state,
+        )
+
+    async def set_state(self, graph: str, state: str) -> None:
+        await set_state(self.client, graph, state)
+
+    async def drop_run(self, graph: str) -> None:
+        await drop_run(self.client, graph)
+
+    async def rewrite_kind(self, graph: str, kind: str, at: str) -> None:
+        await rewrite_kind(self.client, graph, kind, at)
+
+    async def index_set(self, dataset_key: str, graph: str) -> None:
+        await self.client.sparql_update(
+            f"DELETE WHERE {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> <{P_RUN}> ?o }} }} ; "
+            f"INSERT DATA {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> <{P_RUN}> <{graph}> }} }}"
+        )
+
+    async def index_get(self, dataset_key: str) -> str | None:
+        return await index_get(self.client, dataset_key)
+
+    async def index_drop(self, dataset_key: str) -> None:
+        await self.client.sparql_update(
+            f"DELETE WHERE {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> <{P_RUN}> ?o }} }}"
+        )
+
+
+async def index_get(reader: Any, dataset_key: str) -> str | None:
+    data = await reader.sparql_select(
+        f"SELECT ?g WHERE {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> <{P_RUN}> ?g }} }} LIMIT 1"
+    )
+    rows = _rows(data)
+    return rows[0]["g"]["value"] if rows else None
+
+
+async def migrate_withdrawn(client: Any, make_job: Any) -> list[str]:
+    """上げた直後（契約 §6.7）: 取り下げ済みで、まだ控えの無いデータセットに、成り立った控えを作る。
+    本体が内側に在るので作れる（「いつ」は旗の取り下げの時刻）。削除済みの物・型の前に外した線と用語は作れない
+    （残す穴）。順は、秘密 → 内側の控え →（そのあとで）孤児の片付け・掃除・外側の合わせ。冪等（索引で見分ける）。
+
+    ``make_job(at) -> RetireJob``。作った物のデータセットの鍵を返す。"""
+    data = await client.sparql_select(
+        f"SELECT ?k ?t ?lg WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ "
+        f'?k <{substrate.STATUS_PREDICATE}> "{substrate.STATUS_RETRACTED}" ; '
+        f"<{substrate.INVALIDATED_PREDICATE}> ?t . "
+        f"OPTIONAL {{ ?k <{substrate.LIVE_GRAPH_PREDICATE}> ?lg }} }} }} ORDER BY ?k"
+    )
+    made: list[str] = []
+    for b in _rows(data):
+        key, at = b["k"]["value"], b["t"]["value"]
+        did = substrate.dataset_id_of_key(key)
+        if did is None or not _ISO.match(at):
+            continue
+        job = make_job(at)
+        if await index_get(client, key) is not None:
+            continue
+        graphs = [
+            b["lg"]["value"] if "lg" in b else key,
+            substrate.ontology_graph_iri(did),
+            substrate.meta_graph_iri(did),
+            substrate.moved_graph_iri(did),
+        ]
+        held: set[str] = set()
+        pointed: set[str] = set()
+        for g in graphs:
+            for var, bucket in (("s", held), ("o", pointed)):
+                d = await client.sparql_select(
+                    f"SELECT DISTINCT ?{var} WHERE {{ GRAPH <{g}> {{ ?s ?p ?o }} FILTER(isIRI(?{var})) }}"
+                )
+                bucket.update(x[var]["value"] for x in _rows(d))
+        pointed -= held
+        if not held and not pointed:
+            continue
+        run = await job.write_run(held, pointed, STATE_SETTLED)
+        await job.index_set(key, run)
+        made.append(key)
+    return made

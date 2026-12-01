@@ -58,7 +58,13 @@ class SecretState:
 
     def public(self) -> dict[str, object]:
         """鍵なしの ``/health`` に出してよい形（秘密・指紋・パスは出さない）。"""
-        return {"status": self.status, "stopped": self.status in STOPPED, "loose_permissions": self.loose_permissions}
+        # 「いま作った」は起動の事実で、呼び順で変わるため、状態の語は ok にそろえる
+        status = OK if self.status == CREATED else self.status
+        return {
+            "status": status,
+            "stopped": self.status in STOPPED,
+            "loose_permissions": self.loose_permissions,
+        }
 
 
 def secret_path(root: Path) -> Path:

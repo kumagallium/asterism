@@ -28,7 +28,7 @@ Scope and exposure (the security judgement, mirrored in the ADR):
 # parentheses and slashes on purpose (ADR kantan-mode-two-tier-ux.md §5 spells
 # the terms that way). RUF001 flags those as "ambiguous" ASCII look-alikes,
 # which they are not here.
-# ruff: noqa: RUF001
+# ruff: noqa: E501, RUF001
 from __future__ import annotations
 
 import html
@@ -47,14 +47,14 @@ __all__ = [
     "moved_turtle",
     "pick_language",
     "render_bad_request",
+    "render_checking",
     "render_html",
     "render_moved",
-    "render_checking",
     "render_not_found",
     "render_retired",
+    "render_upstream_error",
     "retired_sentence",
     "retired_turtle",
-    "render_upstream_error",
     "shared_terms_label",
     "turtle_queries",
 ]

@@ -88,6 +88,13 @@ Asterism を「本番と同じように運用」するための構成。`compose
 | `asterism-data` | `/data/sources`：registry・取り込み元・jobs.jsonl・append inbox |
 | `caddy-data` / `caddy-config` | ACME 証明書 / ローカル CA（再起動で証明書を再取得しないため） |
 
+### 消えた ID の控えの秘密（Step 5）
+
+- 取り下げた・削除した ID を引いたときの案内（410）は、ID を**鍵つきのハッシュ**にして控える。鍵になる秘密は、データの根のフォルダのファイル `retired-id-secret`（サーバでは `/data/sources/retired-id-secret`＝`asterism-data` ボリュームの直下。`ASTERISM_DATA_ROOT` で場所を替えられる。`ASTERISM_RETIRED_ID_SECRET` で値だけ上書きもできる。32 バイト以上）。
+- **この秘密は、ストア（`oxigraph-data`）と一緒に控える物**。ストアだけを戻して秘密を無くすと、削除した ID の案内は二度と引けない（ハッシュしか残していないため）。秘密を替える操作は P0 では用意していない（替えると、指紋の違う控えが `/health` の `retired_ids.other_fingerprint_runs` に数えられる）。
+- ファイルが無いのに控えが在る場合は、新しい秘密を黙って作らず、この仕組みだけ止める（アプリは起きる。`/health` の `retired_ids.status` が `missing_with_runs`）。初回の起動（控えが 1 つも無い）は自動で作る（0600）。
+- 外側のストア・単体の MCP・持ち帰りの束には、この秘密を渡さない（api のプロセスの中だけ）。
+
 ## 2 つのストアへ上げる手順（既存の本番機・初回だけ）
 
 今のコンテナ `asterism_prod_oxigraph` が今のボリューム `oxigraph-data` を開いたまま、新しい `oxigraph-inner` が同じボリュームを開くと、同じ RocksDB を取り合う。**先に止める**。

@@ -145,13 +145,15 @@ def test_no_outer_door_returns_what_only_the_inner_store_holds(
                 door_hits += 1
         assert door_hits >= 2 * len(_wide_queries())
 
-        # 2. /describe（HTML・Turtle）: 知らない ID は 404 で、目印を返さない
+        # 2. /describe（HTML・Turtle）: 下書き・未公開の ID は 404。取り下げた ID は、上げた直後に作られた
+        # 控えで 410（Step 5。理由の分かる答え）。どちらも目印を返さない
         for iri in SECRETS:
             for hdr in ({}, {"Accept": "text/turtle"}):
                 r = c.get("/describe", params={"iri": iri}, headers=hdr)
                 # SECRET_ONTO は公開中の PUB の「種類」として参照されている（公開データが言及する語）ので
                 # 引ける（参照している行だけ）。目印つきの名前（取り下げた ontology の物）は出ない。
-                assert (r.status_code == 404 or iri == SECRET_ONTO) and MARK not in r.text, (iri, r.status_code)
+                want = 410 if iri == SECRET_RETRACTED else 404
+                assert (r.status_code == want or iri == SECRET_ONTO) and MARK not in r.text, (iri, r.status_code)
         r = c.get("/describe", params={"iri": PUB}, headers={"Accept": "text/turtle"})
         assert r.status_code == 200
 

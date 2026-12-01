@@ -67,8 +67,8 @@ from asterism import (
 from asterism import flag_reconcile as flag_reconcile_mod
 from asterism import record_store as record_store_mod
 from asterism import record_ticket as record_ticket_mod
-from asterism import retired_ids as retired_ids_mod
 from asterism import records as records_mod
+from asterism import retired_ids as retired_ids_mod
 from asterism.datasets import datasets_root, load_dataset
 from asterism.exposure import raw_sparql_enabled
 from asterism.kind_counts import kind_counts
@@ -3277,14 +3277,15 @@ class Settings:
         appdata_raw = (e.get("ASTERISM_APPDATA_ROOT") or "").strip()
         self.appdata_root = Path(appdata_raw) if appdata_raw else None
         # データの根のフォルダ（消えた ID の控えの秘密のファイルを置く所。ストアの中ではない）。
-        # 明示（ASTERISM_DATA_ROOT）→ 単一ユーザーはデータの置き場の 1 つ上 → サーバは登録簿の 2 つ上（/data）。
+        # 明示（ASTERISM_DATA_ROOT）→ 単一ユーザーはデータの置き場の 1 つ上
+        # → サーバは登録簿の 1 つ上（/data/sources＝compose のボリューム `asterism-data` の直下）。
         data_root_raw = (e.get("ASTERISM_DATA_ROOT") or "").strip()
         if data_root_raw:
             self.data_root: Path | None = Path(data_root_raw)
         elif self.single_user and self.appdata_root is not None:
             self.data_root = self.appdata_root.parent
         else:
-            self.data_root = self.registry_root.parent.parent
+            self.data_root = self.registry_root.parent
         # 秘密の環境変数での上書き（空の指定も「指定あり」として拒否側に倒すため、None と区別する）
         self.retired_secret_env: str | None = e.get(retired_secret_mod.ENV_NAME)
         # The MCP endpoint this process actually serves, as the literal URL a
@@ -6436,7 +6437,8 @@ def build_app(
         except Exception:
             logger.warning("startup: settling write marks failed (continuing)", exc_info=True)
         # 消えた ID の控えの秘密（順は、秘密 → 内側の控え → 孤児の片付け・掃除・外側の合わせ）。
-        # 控えが在るのにファイルが無ければ、新しい秘密を黙って作らず、この仕組みだけ止める（アプリは起きる）。
+        # 控えが在るのにファイルが無ければ、新しい秘密を黙って作らず、
+        # この仕組みだけ止める（アプリは起きる）。
         try:
             app.state.retired_secret = await retired_secret_mod.resolve(
                 cfg.data_root,
@@ -6448,6 +6450,25 @@ def build_app(
         except Exception:
             logger.warning("retired ids: secret resolution failed (feature stopped)", exc_info=True)
             app.state.retired_secret = retired_secret_mod.SecretState(retired_secret_mod.INVALID)
+        # 取り下げ済みの物に、控えを作る（内側に本体が在る。掃除・外側の合わせより前）
+        _sec = app.state.retired_secret
+        if _sec.usable and _sec.secret is not None:
+            try:
+                _secret = _sec.secret
+                _made = await retired_ids_mod.migrate_withdrawn(
+                    client,
+                    lambda at: retired_ids_mod.RetireJob(
+                        client=client,
+                        key_of=lambda iri: retired_ids_mod.key_of(_secret, iri),
+                        fingerprint=retired_ids_mod.fingerprint_of(_secret),
+                        kind=retired_ids_mod.KIND_WITHDRAWN,
+                        at=at,
+                    ),
+                )
+                if _made:
+                    logger.info("retired ids: made runs for %d withdrawn datasets", len(_made))
+            except Exception:
+                logger.warning("retired ids: startup migration failed (continuing)", exc_info=True)
         if outer_mirror is not None:
             outer_marks.attach_mirror(client, outer_mirror)
             outer_task = asyncio.create_task(
@@ -6720,7 +6741,7 @@ def build_app(
         )
 
     async def _retired_ids_detail() -> dict[str, Any]:
-        """鍵つきの check 用の内訳（回ごとの種類・状態・件数・指紋が今の秘密と合うか）。ID・ハッシュは出さない。"""
+        """鍵つきの check 用の内訳（回ごとの種類・状態・件数）。ID・ハッシュは出さない。"""
         sec: retired_secret_mod.SecretState | None = getattr(app.state, "retired_secret", None)
         fp = sec.fingerprint if sec is not None and sec.usable else None
         runs = await retired_ids_mod.list_runs(app.state.client)
@@ -6791,7 +6812,9 @@ def build_app(
         """消えた ID の控えの状態（欄の語と件数だけ。秘密・指紋・パス・ID は出さない）。"""
         sec: retired_secret_mod.SecretState | None = getattr(app.state, "retired_secret", None)
         out: dict[str, Any] = (
-            sec.public() if sec is not None else {"status": "unset", "stopped": True, "loose_permissions": False}
+            sec.public()
+            if sec is not None
+            else {"status": "unset", "stopped": True, "loose_permissions": False}
         )
         out["pending_runs"] = None
         out["other_fingerprint_runs"] = None
@@ -6801,7 +6824,8 @@ def build_app(
                     app.state.client, sec.fingerprint if sec is not None else None
                 )
                 out["pending_runs"] = c["pending"]
-                out["other_fingerprint_runs"] = c["other_fingerprint"] if sec is not None and sec.usable else None
+                usable = sec is not None and sec.usable
+                out["other_fingerprint_runs"] = c["other_fingerprint"] if usable else None
             except Exception:
                 logger.debug("health: retired ids counts failed", exc_info=True)
         return out
@@ -11998,6 +12022,22 @@ def build_app(
         async with _person_ticket(request, records_mod.ENTRY_TABLE) as ticket:
             return await _retract_dataset_impl(dataset_id, ticket)
 
+    def _retire_job(kind: str, at: str) -> retired_ids_mod.RetireJob | None:
+        """消えた ID の控えの書き手。外側が無い・秘密が使えない（止めている）ときは ``None``
+        （今までどおり、控えなしで外す）。"""
+        sec: retired_secret_mod.SecretState | None = getattr(app.state, "retired_secret", None)
+        mirror = outer_marks.mirror_of(app.state.client)
+        if mirror is None or sec is None or not sec.usable or sec.secret is None:
+            return None
+        secret = sec.secret
+        return retired_ids_mod.RetireJob(
+            client=app.state.client,
+            key_of=lambda iri: retired_ids_mod.key_of(secret, iri),
+            fingerprint=retired_ids_mod.fingerprint_of(secret),
+            kind=kind,
+            at=at,
+        )
+
     async def _retract_dataset_impl(
         dataset_id: str, ticket: record_ticket_mod.RecordTicket
     ) -> JSONResponse:
@@ -12014,9 +12054,27 @@ def build_app(
         canonical_iri = substrate.canonical_graph_iri(dataset_id)
         client: OxigraphClient = app.state.client
         now = datetime.now(UTC).isoformat()
-        await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
-        await _decide_design(ticket, records_mod.VERB_RETRACT, dataset_id, data["meta"], now)
-        await substrate.retract_canonical(client, canonical_iri, invalidated_at=now, ticket=ticket)
+        job = _retire_job(retired_ids_mod.KIND_WITHDRAWN, now)
+        if job is None:
+            await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
+            await _decide_design(ticket, records_mod.VERB_RETRACT, dataset_id, data["meta"], now)
+            await substrate.retract_canonical(
+                client, canonical_iri, invalidated_at=now, ticket=ticket
+            )
+        else:
+            mirror = outer_marks.mirror_of(client)
+            try:
+                # 外側を外し、消える ID の控え（書きかけ）を置く → 内側の正を書く
+                # → 控えを成り立たせる
+                async with mirror.retiring(dataset_id, job):
+                    await _decide_design(
+                        ticket, records_mod.VERB_RETRACT, dataset_id, data["meta"], now
+                    )
+                    await substrate.retract_canonical(
+                        client, canonical_iri, invalidated_at=now, ticket=ticket
+                    )
+            except OuterWithdrawError as exc:
+                raise _coded_error(503, "outer_store.withdraw_failed", str(exc)) from exc
         _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
         meta = registry.mark_retracted(cfg.registry_root, dataset_id, retracted_at=now)
         # 引用対象から外れた分、共有の言葉の「答えるデータセット数」も減る。
@@ -12043,10 +12101,19 @@ def build_app(
         canonical_iri = substrate.canonical_graph_iri(dataset_id)
         client: OxigraphClient = app.state.client
         reinstated_at = datetime.now(UTC).isoformat()
-        await _decide_design(
-            ticket, records_mod.VERB_REINSTATE, dataset_id, data["meta"], reinstated_at
-        )
-        await substrate.reinstate_canonical(client, canonical_iri, ticket=ticket)
+        job = _retire_job(retired_ids_mod.KIND_WITHDRAWN, reinstated_at)
+        if job is None:
+            await _decide_design(
+                ticket, records_mod.VERB_REINSTATE, dataset_id, data["meta"], reinstated_at
+            )
+            await substrate.reinstate_canonical(client, canonical_iri, ticket=ticket)
+        else:
+            # 最初に控えを書きかけへ戻し、外側の旗が切り替わったあとで控えを外す
+            async with outer_marks.mirror_of(client).restoring(dataset_id, job):
+                await _decide_design(
+                    ticket, records_mod.VERB_REINSTATE, dataset_id, data["meta"], reinstated_at
+                )
+                await substrate.reinstate_canonical(client, canonical_iri, ticket=ticket)
         _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
         meta = registry.mark_reinstated(cfg.registry_root, dataset_id, reinstated_at=reinstated_at)
         await _refresh_wired(client)  # 引用対象に戻った分、数え直す
@@ -12132,32 +12199,62 @@ def build_app(
         # graph-name index (cheap), so delete stays complete without waiting for a
         # restart's reconciliation pass.
         deleted_at = datetime.now(UTC).isoformat()
-        if promoted:
-            await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
-        if promoted:  # 版の事実があるのは公開済みだけ
-            await _decide_design(
-                ticket, records_mod.VERB_RETRACT, dataset_id, meta, deleted_at, outcome="deleted"
-            )
-        to_drop.update(await substrate.all_version_graphs(client, dataset_id=dataset_id))
-        # 13a: 論文の文を指す根拠（prov:wasDerivedFrom）を関係から外す（関係は残す）。
-        # 版 graph が消える前に引く。外せなくても削除は止めない。
-        try:
-            await crosswalk_runtime.drop_evidence_in_graphs(client, sorted(to_drop), ticket=ticket)
-        except OuterWithdrawError:
-            raise  # 外側から外せなかった: 握らず、削除も失敗にする（内側はまだ変えていない）
-        except Exception:
-            logger.warning("delete dataset: could not drop paper evidence", exc_info=True)
-        for g in sorted(to_drop):
-            await substrate.mark_pending_drop(client, g)
-        if promoted:
-            # Replaces the live pointer with a deleted tombstone (one control write).
-            await substrate.tombstone_deleted(
-                client, dataset_key, deleted_at=deleted_at, ticket=ticket
-            )
+
+        async def _delete_inner_truth() -> None:
+            """外側が外れたあとの、内側の正（版の事実・根拠の外し・旗＝墓標）。"""
+            if promoted:  # 版の事実があるのは公開済みだけ
+                await _decide_design(
+                    ticket,
+                    records_mod.VERB_RETRACT,
+                    dataset_id,
+                    meta,
+                    deleted_at,
+                    outcome="deleted",
+                )
+            to_drop.update(await substrate.all_version_graphs(client, dataset_id=dataset_id))
+            # 13a: 論文の文を指す根拠（prov:wasDerivedFrom）を関係から外す（関係は残す）。
+            # 版 graph が消える前に引く。外せなくても削除は止めない。
+            try:
+                await crosswalk_runtime.drop_evidence_in_graphs(
+                    client, sorted(to_drop), ticket=ticket
+                )
+            except OuterWithdrawError:
+                raise  # 外側から外せなかった: 握らず、削除も失敗にする（内側はまだ変えていない）
+            except Exception:
+                logger.warning("delete dataset: could not drop paper evidence", exc_info=True)
+            for g in sorted(to_drop):
+                await substrate.mark_pending_drop(client, g)
+            if promoted:
+                # Replaces the live pointer with a deleted tombstone (one control write).
+                await substrate.tombstone_deleted(
+                    client, dataset_key, deleted_at=deleted_at, ticket=ticket
+                )
+            else:
+                # Never citable — just drop its staged pointer (no tombstone needed).
+                await substrate.clear_staged_graph(client, dataset_key)
+            _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
+
+        job = _retire_job(retired_ids_mod.KIND_DELETED, deleted_at) if promoted else None
+        if job is None:
+            if promoted:
+                await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
+            await _delete_inner_truth()
         else:
-            # Never citable — just drop its staged pointer (no tombstone needed).
-            await substrate.clear_staged_graph(client, dataset_key)
-        _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
+            mirror = outer_marks.mirror_of(client)
+            earlier = await job.index_get(dataset_key)
+            try:
+                if earlier is None:
+                    # 外側を外し、消える ID の控え（書きかけ）→ 内側の正（墓標）
+                    # → 控えを成り立たせる
+                    async with mirror.retiring(dataset_id, job):
+                        await _delete_inner_truth()
+                else:
+                    # 取り下げ → 戻さずに削除: 種類を「削除した」、「いつ」を削除の時刻に書き換える
+                    await _withdraw_from_outer(client, dataset_id)
+                    await _delete_inner_truth()
+                    await mirror.rekind(earlier, job, retired_ids_mod.KIND_DELETED, deleted_at)
+            except OuterWithdrawError as exc:
+                raise _coded_error(503, "outer_store.withdraw_failed", str(exc)) from exc
         # ADR dataset-description-in-the-store.md §4: these two are small
         # control/enrichment graphs (a description, a projected TBox) — unlike
         # the (possibly huge) data graphs above, they are dropped directly

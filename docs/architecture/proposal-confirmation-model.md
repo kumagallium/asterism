@@ -1109,3 +1109,69 @@ W1（守りが戸口 1 枚）は**開発の形だけ**になった。製品の�
 - **デスクトップの demo-agent の子の環境**は「除く一覧」から「渡す一覧」に（`asterism_api.demo_env`。compose の demo-agent と同じ一覧）。親の環境の `ASTERISM_GATE_SECRET`・`ASTERISM_API_TOKEN_FILE`・`*_PASSWORD`・知らない名前は子に出ない。**防げない事実**: `<データの家>/write_token`（0600）は、同じ利用者の権限で動く子が読める（同じ利用者のプロセスは、その利用者のファイルを読める）。
 - **Ask の使用量**は、api が demo-agent を呼ぶ全部の道（`/demo/*` の中継・チャットの「答えて」）で、同じ 1 つの関数（`demo_relay.record_usage`）が `X-Asterism-Usage` を読んで 1 回の Ask につき 1 行記録する。
 - 問いから変数を拾う助言（`untyped_numeric_warnings`）は、前の実装と 2 か所で違う: 文字列の中の `order by` で余計な警告を出さない・文字列の中の `#` をコメントと取り違えない（どちらも今の方が正しい）。閉じていない文字列・括弧が極端に深い問いでは、警告を出さない。
+
+## 17. 消えた ID を引く（Step 5）
+
+契約 `prP0-step5-contract.md`（§7・§7.8 が勝つ）。操作の前は `/describe` で引けて、あとは引けなくなる ID の全部に、控え（コードの名前は `retired_ids`。Step 2 の `RecordTicket` とは別の物）を残し、引かれたら「いつ・どの種類で消えたか」を答える（410）。**この段は、下の「できた所」までを実装した。残りは 17.6**。
+
+### 17.1 置き場と形
+
+| 物 | 中身 |
+|---|---|
+| 正（内側） | 回ごとのグラフ `…/graph/retired-run/<乱数>`。鍵は ID の `HMAC-SHA256(秘密, ID)`（ID は正規化しない）。内側にもハッシュしか残さない |
+| 写し（外側） | 同じグラフを、写す役が在るべき姿に載せる（小さいグラフ・`check` に数える・食い違いにしない）。戸口の読み範囲には入れない。`/describe` の部品だけが外側を直に読む（内側は読まない） |
+| 回のノード | 2 つ（区分: データが在った `held`／指していただけ `pointed`）。各ノードが 種類（`withdrawn`・`deleted`・`replaced`・`detached`）・区分・いつ・状態（`pending`／`settled`）・秘密の指紋 を持つ。1 ID 1 文 |
+| 索引（内側だけ） | データセットの鍵 → その操作の回のグラフ（`…/graph/retired-index`。戻す・削除への書き換えで同じ回を引く。外側へは写さない） |
+| 秘密 | `<データの根>/retired-id-secret`（0600・無ければ排他で自動作成・`ASTERISM_RETIRED_ID_SECRET` で上書き・32 バイト以上）。データの根は `ASTERISM_DATA_ROOT`、無ければ単一ユーザーは `appdata_root` の 1 つ上・サーバは `registry_root` の 1 つ上（`/data/sources`＝ボリューム `asterism-data` の直下）。api のプロセスの中だけ（外側のストア・単体の MCP・束には渡さない） |
+
+### 17.2 返事の順（`/describe`）
+
+| 順 | 条件 | 返事 |
+|---|---|---|
+| 0 | 外側が準備中・閉じたまま | 503（4b・4d のまま。控えは読まない） |
+| 1 | 外側にデータが在る | 200 |
+| 2 | 引っ越しの行き先が 1 つ以上、外側に在る | 今の引っ越しの返事 |
+| 3 | 控えが在り、成り立っている | **410**（`Cache-Control: no-store`） |
+| 4 | 控えが在り、書きかけ | **503**（`Cache-Control: no-store`・「準備中」とは別の文） |
+| 5 | どれでもない（引っ越しの台帳に在るが行き先が無い物を含む） | **404**（HTML も。本文の文は今のまま） |
+
+Turtle の「外側が空なら 404」の早い返しは、3・4 のあとへ動かした。Turtle の 410 は `<ID> ast:retiredKind <…/retired/withdrawn>`・`ast:retiredRole <…/retired/held>`・`ast:retiredAt "…Z"^^xsd:dateTime` の 3 文（値・データセットの ID は出さない）。
+
+### 17.3 画面・返事の文（これで全部。比喩・内部の名前を出さない）
+
+題・見出しは同じ文で、本文の段落は出さない。〈日付〉は UTC の `YYYY-MM-DD` に「（UTC）」を添える。表は `api/src/asterism_api/describe.py` の `RETIRED_SENTENCES`／`CHECKING_SENTENCES`（検査 `test_describe_retired.py` が固定。禁止の語＝口・札・控え・door・ticket など）。
+
+| 種類 | 区分 | 日本語 | 英語 |
+|---|---|---|---|
+| 取り下げた | データが在った | この ID のデータは、〈日付〉（UTC）に取り下げられました | The data for this ID was withdrawn on 〈date〉 (UTC) |
+| 取り下げた | 指していただけ | この ID を指していたデータは、〈日付〉（UTC）に取り下げられました | The data that referred to this ID was withdrawn on 〈date〉 (UTC) |
+| 削除した | データが在った | この ID のデータは、〈日付〉（UTC）に削除されました | The data for this ID was deleted on 〈date〉 (UTC) |
+| 削除した | 指していただけ | この ID を指していたデータは、〈日付〉（UTC）に削除されました | The data that referred to this ID was deleted on 〈date〉 (UTC) |
+| 置き換えで消えた | データが在った | この ID のデータは、〈日付〉（UTC）の更新で無くなりました | The data for this ID was removed by an update on 〈date〉 (UTC) |
+| 置き換えで消えた | 指していただけ | この ID を指していたデータは、〈日付〉（UTC）の更新で無くなりました | The data that referred to this ID was removed by an update on 〈date〉 (UTC) |
+| 取り外した | データが在った | この ID の内容は、〈日付〉（UTC）に取り外されました | The content of this ID was detached on 〈date〉 (UTC) |
+| 取り外した | 指していただけ | この ID を指していた内容は、〈日付〉（UTC）に取り外されました | The content that referred to this ID was detached on 〈date〉 (UTC) |
+| 確かめ中（503） | — | この ID の状態を確かめている所です。少し待ってから、もう一度開いてください | We are checking the status of this ID. Please wait a moment and open it again |
+
+### 17.4 回の一生（取り下げ・戻す）
+
+`OuterMirror.retiring(dataset_id, job)`（取り下げ）と `restoring(dataset_id, job)`（戻す）。内側へ書く口は、api が注入する `RetireJob`（秘密・内側のクライアントを持つ。写す役そのものは内側へ書かない）。
+
+1. ① 外側の「前の姿」から、外す版・ontology・meta・moved・ハブ・線のグラフの ID を、主語（`held`）と目的語だけ（`pointed`）に分けて上位集合を取り、内側へ**書きかけ**で書く。
+2. ② 外側へも同じ回（書きかけ）を、**旗を外す更新より先に**置く（※契約は「同じ 1 回の更新」。データが在る ID は 200 が先なので、先に置いても偽の 410 にならず、旗を外した直後に「控えの無い 404」の間も作らない。上位集合が大きいと 1 回の更新に入らないため、この順にした）。
+3. ③ 外側の旗・ontology・meta・moved を外し、線・ほかの引っ越しの案内・ハブを作り直す。
+4. ④ 外側で「いま引ける」候補（旗の立った版・ハブ・線・語彙・目録・ontology・meta・moved）を読み、引ける物を除いた回を書き直す（新しい回→外側→古い回を消す）。
+5. ⑤ 呼び手が内側の正（旗・登録簿）を書く → 回を成り立ったにする（内側 → 外側）→ 版の本体の削除。
+- 途中で失敗: 外側を元へ戻す合わせ → 回を消す。戻せなければ書きかけのまま（503）。⑤ の後で落ちたら、内側が取り下げ済みなので回は成り立ったまま（外側の回が書きかけの間は 503）。
+- 戻す: 最初に回を書きかけに戻す（外側へも）→ 内側の旗を戻す → 外側の旗が切り替わったのを確かめてから回を外す。
+- 検査用の止める地点: `retire-1-after-inner-run`・`retire-2-after-outer-run`・`retire-2-after-flag`・`retire-3-after-rebuild`・`retire-4-after-narrow`・`retire-5-after-inner-settled`・`restore-1-after-pending`・`restore-1-after-outer-pending`・`restore-2-after-flag`。
+
+### 17.5 上げた直後・`/health`
+
+- 起動の順: 秘密 → 内側の控え（`retired_ids.migrate_withdrawn`: 取り下げ済みで索引の無い物に、成り立った控えを作る。「いつ」は旗の取り下げの時刻・冪等）→ 孤児の片付け・掃除・外側の合わせ。削除済みの物・型の前に外した線と用語は作れない（残す穴）。
+- 秘密が使えない（無い・短い・書けない・控えが在るのにファイルが無い）ときは、この仕組みだけ止めて（今までどおり控えなしで外す）、`/health` の `retired_ids.status` に語を出す。
+- `/health` の `retired_ids`: `status`（`ok`・`created`・`env`・`missing_with_runs`・`invalid`・`unwritable`・`no_root`）・`stopped`・`loose_permissions`・`pending_runs`・`other_fingerprint_runs`（指紋が今の秘密と違う回の件数）。鍵つきの `/api/outer/check` の `retired_ids` に回ごとの種類・状態・件数・指紋の一致（ID・ハッシュは出さない）。
+
+### 17.6 実装していない物（この段の残り）
+
+契約の (iv) 削除（外側の更新 2 回をまたぐ・取り下げ → 削除で種類を書き換える。`retired_ids.rewrite_kind` は用意した）・線を外す・ハブを外す・根拠の外し・テーマの線の取り外し／(v) 公開し直し（注入する書き手・`resync_rows`・定義の置き直し・「置き換えで消えた」）／達成条件の同時の取り下げ・2 つのデータセットの同じ ID の検査／(viii) 測定。いずれも未実装。
