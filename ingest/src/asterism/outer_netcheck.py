@@ -41,6 +41,26 @@ POLICY_WARN: Final[str] = "warn"
 
 
 
+class NetPolicyRefused(RuntimeError):
+    """サーバの形で、開発の印なしに ``warn`` が渡された。文は決まっていて、秘密を含まない。"""
+
+
+NET_POLICY_REFUSED_MESSAGE: Final[str] = (
+    "サーバの形では、ASTERISM_OUTER_NET_POLICY=warn は開発の印（ASTERISM_ALLOW_DEV_KEY=1）が"
+    "あるときだけ使えます。外側のストアが外へつなげない事を確かめる守りは、本番では外せません。"
+    "起動しません。"
+)
+
+
+def ensure_policy_allowed(*, warn_requested: bool, single_user: bool, allow_dev: bool) -> None:
+    """サーバの形（単一ユーザーでない形）で、開発の印なしの ``warn`` なら、起動を失敗にする。
+
+    デスクトップ（単一ユーザー）は対象外: 殻が ``require`` を明示して渡し、手で起こす開発の
+    ``asterism-local`` は ``warn`` に倒れてよい。"""
+    if warn_requested and not single_user and not allow_dev:
+        raise NetPolicyRefused(NET_POLICY_REFUSED_MESSAGE)
+
+
 def require_by_default() -> str:
     """方針が指定されていないときの既定: 求める（閉じる側）。"""
     return POLICY_REQUIRE

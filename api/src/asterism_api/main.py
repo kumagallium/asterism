@@ -3158,6 +3158,7 @@ class Settings:
         # （デスクトップの殻・サーバの compose）は ``require`` を明示して渡し、``warn`` を渡すのは
         # 開発の入口（開発のスクリプト・手元の ``asterism-local``）だけ。
         _np = (e.get("ASTERISM_OUTER_NET_POLICY") or "").strip().lower()
+        self.outer_net_policy_warn_requested = _np == outer_netcheck.POLICY_WARN
         self.outer_net_policy: str = (
             _np
             if _np in (outer_netcheck.POLICY_REQUIRE, outer_netcheck.POLICY_WARN)
@@ -6221,6 +6222,11 @@ def build_app(
         if oxigraph_client is None:
             read_keys_mod.ensure_server_key(
                 cfg.api_token, single_user=cfg.single_user, allow_dev_key=cfg.allow_dev_key
+            )
+            outer_netcheck.ensure_policy_allowed(
+                warn_requested=cfg.outer_net_policy_warn_requested,
+                single_user=cfg.single_user,
+                allow_dev=cfg.allow_dev_key,
             )
         watcher_cfg.ensure_dirs()
         # つないだ先の印（内側／外側）は、URL からクライアントを作ったときだけ確かめる。
@@ -12978,6 +12984,15 @@ def _main(argv: list[str] | None = None) -> int:
             _boot.api_token, single_user=_boot.single_user, allow_dev_key=_boot.allow_dev_key
         )
     except read_keys_mod.ServerKeyMissing as exc:
+        print(f"asterism-api: {exc}", file=sys.stderr)
+        return 2
+    try:
+        outer_netcheck.ensure_policy_allowed(
+            warn_requested=_boot.outer_net_policy_warn_requested,
+            single_user=_boot.single_user,
+            allow_dev=_boot.allow_dev_key,
+        )
+    except outer_netcheck.NetPolicyRefused as exc:
         print(f"asterism-api: {exc}", file=sys.stderr)
         return 2
     # Private-by-default at-rest: every durable artifact this process (and its

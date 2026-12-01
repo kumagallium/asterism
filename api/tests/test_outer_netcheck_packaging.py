@@ -54,9 +54,9 @@ def test_bundle_script_builds_the_outer_binary_and_keeps_the_inner_official() ->
 
 def test_tauri_shell_demands_the_policy_and_passes_the_binary() -> None:
     lib = _read("desktop/src-tauri/src/lib.rs")
-    assert '"ASTERISM_OXIGRAPH_OUTER_BIN".into()' in lib and 'backend.join("oxigraph-outer")' in lib
+    assert '"ASTERISM_OXIGRAPH_OUTER_BIN".into()' in lib and 'p("oxigraph-outer")' in lib
     assert re.search(r'"ASTERISM_OUTER_NET_POLICY"\.into\(\),\s*"require"\.into\(\)', lib)
-    assert '"warn"' not in lib  # 製品の殻は warn を渡さない
+    assert not re.search(r'"ASTERISM_OUTER_NET_POLICY"\.into\(\),\s*"warn"', lib)  # 製品の殻は warn を渡さない
     # Tauri の resources は backend/ ごと（新しい物も入る）
     conf = _read("desktop/src-tauri/tauri.conf.json")
     assert '"resources": ["backend"]' in conf
@@ -110,6 +110,10 @@ def test_only_dev_entries_hand_out_warn() -> None:
             continue
         for ln in path.read_text().splitlines():
             code = ln.split("#", 1)[0]
+            if rel.endswith(".rs"):
+                if re.search(r'OUTER_NET_POLICY"\.into\(\),\s*"warn"', code):
+                    hits.append(f"{rel}: {ln.strip()}")
+                continue
             if "OUTER_NET_POLICY" in code and "warn" in code.lower():
                 hits.append(f"{rel}: {ln.strip()}")
     assert hits == []

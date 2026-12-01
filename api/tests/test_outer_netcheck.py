@@ -322,6 +322,8 @@ def _settings(tmp: Path, inner: Proc, outer: Proc, policy: str | None) -> Settin
     }
     if policy is not None:
         env["ASTERISM_OUTER_NET_POLICY"] = policy
+    if policy == "warn":
+        env["ASTERISM_ALLOW_DEV_KEY"] = "1"  # サーバの形で warn を通せるのは開発の印があるときだけ
     return Settings(env)
 
 
@@ -663,3 +665,74 @@ def test_door_asks_the_gate_only_when_the_outer_store_is_otherwise_ready(
     # 出来た印（と、つないだ先の印）が無ければ ``building``/``down`` のまま・確かめには聞かない
     state, asked = asyncio.run(go("net_open"))
     assert state in ("building", "down") and asked == 0
+
+
+# ---------------------------------------------------------------------------
+# 5. サーバの形で `warn` を外せるのは、開発の印（ASTERISM_ALLOW_DEV_KEY=1）があるときだけ
+
+
+@pytest.mark.parametrize(
+    ("warn", "single", "dev", "refused"),
+    [
+        (True, False, False, True),  # サーバの形・印なしの warn → 失敗
+        (True, False, True, False),  # 開発の印あり → 通る
+        (False, False, False, False),  # require／未指定 → 通る
+        (True, True, False, False),  # デスクトップ（単一ユーザー）は対象外（殻が require を渡す）
+    ],
+)
+def test_server_form_refuses_warn_without_the_dev_mark(warn: bool, single: bool, dev: bool, refused: bool) -> None:
+    kw = {"warn_requested": warn, "single_user": single, "allow_dev": dev}
+    if refused:
+        with pytest.raises(nc.NetPolicyRefused, match="開発の印"):
+            nc.ensure_policy_allowed(**kw)
+    else:
+        nc.ensure_policy_allowed(**kw)
+
+
+def _server_env(tmp: Path, url: str, **extra: str) -> dict[str, str]:
+    return {
+        "CSV2RDF_DROP_ROOT": str(tmp / "csv"),
+        "CSV2RDF_RDF_ROOT": str(tmp / "rdf"),
+        "CSV2RDF_ERROR_ROOT": str(tmp / "errors"),
+        "CSV2RDF_JOBS_LOG": str(tmp / "jobs.jsonl"),
+        "CSV2RDF_REGISTRY_ROOT": str(tmp / "registry"),
+        "CSV2RDF_OXIGRAPH_URL": url,
+        "ASTERISM_OUTER_STORE_URL": url,
+        "ASTERISM_API_TOKEN": "a-long-random-token",
+        **extra,
+    }
+
+
+def test_uvicorn_factory_start_fails_with_warn_and_no_dev_mark(tmp_path: Path) -> None:
+    url = f"http://127.0.0.1:{nc.closed_loopback_port()}"
+    app = build_app(Settings(_server_env(tmp_path, url, ASTERISM_OUTER_NET_POLICY="warn")), start_watcher=False)
+    with pytest.raises(nc.NetPolicyRefused), TestClient(app):
+        pass
+
+
+def test_asterism_api_entry_fails_with_a_fixed_message(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    from asterism_api import main as main_mod
+
+    for k, v in _server_env(Path("/nonexistent"), "http://127.0.0.1:9", ASTERISM_OUTER_NET_POLICY="warn").items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("ASTERISM_ALLOW_DEV_KEY", raising=False)
+    monkeypatch.delenv("ASTERISM_SINGLE_USER", raising=False)
+    assert main_mod._main([]) == 2
+    err = capsys.readouterr().err
+    assert nc.NET_POLICY_REFUSED_MESSAGE in err and "a-long-random-token" not in err
+
+
+def test_dev_mark_lets_warn_through_with_a_warning_and_opens(
+    tmp_path: Path, real_pair: tuple[Proc, Proc], caplog: pytest.LogCaptureFixture
+) -> None:
+    inner, outer = real_pair
+    env = _server_env(tmp_path, inner.url, ASTERISM_OUTER_NET_POLICY="warn", ASTERISM_ALLOW_DEV_KEY="1")
+    env["ASTERISM_OUTER_STORE_URL"] = outer.url
+    app = build_app(Settings(env), start_watcher=False)
+    with caplog.at_level("WARNING"), TestClient(app) as c:
+        _wait_built(outer)
+        deadline = time.monotonic() + 30
+        while app.state.outer_guard.verdict is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert _door_status(c) == 200
+    assert any("net check open" in r.getMessage() for r in caplog.records)

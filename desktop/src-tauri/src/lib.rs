@@ -31,6 +31,7 @@
 
 mod settings;
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -458,7 +459,7 @@ fn asterism_at(port: u16) -> bool {
 struct BackendCmd {
     program: PathBuf,
     prefix_args: Vec<String>,
-    envs: Vec<(String, PathBuf)>,
+    envs: Vec<(String, OsString)>,
 }
 
 /// Self-contained layout: the .app ships `Resources/backend/` (standalone
@@ -487,26 +488,28 @@ fn bundled_backend(app: &tauri::AppHandle) -> Option<BackendCmd> {
     Some(BackendCmd {
         program: python,
         prefix_args: vec!["-m".into(), "asterism_api.local".into()],
-        envs: vec![
-            ("ASTERISM_UI_DIST".into(), backend.join("ui-dist")),
-            ("ASTERISM_OXIGRAPH_BIN".into(), backend.join("oxigraph")),
-            // 外側のストア用: HTTP クライアントなしで組んだ Oxigraph（SERVICE／LOAD で他のサーバへ
-            // 届かない）。api はこれで外側の子を起こし、起動のたびに本当に届かないかを確かめる。
-            (
-                "ASTERISM_OXIGRAPH_OUTER_BIN".into(),
-                backend.join("oxigraph-outer"),
-            ),
-            // 製品の形: 外へつなげないと確かめられたときだけ外側の口を開ける（明示して求める）。
-            ("ASTERISM_OUTER_NET_POLICY".into(), "require".into()),
-            ("ASTERISM_PANDOC_BIN".into(), backend.join("pandoc")),
-            ("ASTERISM_DEMO_AGENT_DIR".into(), backend.join("demo-agent")),
-            (
-                "ASTERISM_DOCLING_SIDECAR_DIR".into(),
-                backend.join("docling-sidecar"),
-            ),
-            ("ASTERISM_DATASETS_ROOT".into(), backend.join("datasets")),
-        ],
+        envs: bundle_envs(&backend),
     })
+}
+
+/// The env the bundled layout hands the backend. Set with `Command::env`, so each value
+/// overrides whatever the parent (the user's shell) has. `ASTERISM_OUTER_NET_POLICY=require`
+/// in particular cannot be loosened from outside (P0 Step 4d).
+fn bundle_envs(backend: &Path) -> Vec<(String, OsString)> {
+    let p = |name: &str| -> OsString { backend.join(name).into_os_string() };
+    vec![
+        ("ASTERISM_UI_DIST".into(), p("ui-dist")),
+        ("ASTERISM_OXIGRAPH_BIN".into(), p("oxigraph")),
+        // 外側のストア用: HTTP クライアントなしで組んだ Oxigraph（SERVICE／LOAD で他のサーバへ
+        // 届かない）。api はこれで外側の子を起こし、起動のたびに本当に届かないかを確かめる。
+        ("ASTERISM_OXIGRAPH_OUTER_BIN".into(), p("oxigraph-outer")),
+        // 製品の形: 外へつなげないと確かめられたときだけ外側の口を開ける（明示して求める）。
+        ("ASTERISM_OUTER_NET_POLICY".into(), "require".into()),
+        ("ASTERISM_PANDOC_BIN".into(), p("pandoc")),
+        ("ASTERISM_DEMO_AGENT_DIR".into(), p("demo-agent")),
+        ("ASTERISM_DOCLING_SIDECAR_DIR".into(), p("docling-sidecar")),
+        ("ASTERISM_DATASETS_ROOT".into(), p("datasets")),
+    ]
 }
 
 /// Does this build carry its own backend? Decides which failure the user is
@@ -2249,6 +2252,35 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_env_overrides_the_parents_outer_net_policy() {
+        // 利用者の環境が warn を持っていても、殻が渡す require が勝つ。
+        std::env::set_var("ASTERISM_OUTER_NET_POLICY", "warn");
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "printf %s \"$ASTERISM_OUTER_NET_POLICY\""]);
+        for (k, v) in &bundle_envs(Path::new("/b")) {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("sh runs");
+        std::env::remove_var("ASTERISM_OUTER_NET_POLICY");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "require");
+    }
+
+    #[test]
+    fn bundle_envs_pass_the_outer_binary_and_never_warn() {
+        let envs = bundle_envs(Path::new("/b"));
+        let get = |k: &str| envs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert_eq!(
+            get("ASTERISM_OUTER_NET_POLICY"),
+            Some(OsString::from("require"))
+        );
+        assert_eq!(
+            get("ASTERISM_OXIGRAPH_OUTER_BIN"),
+            Some(OsString::from("/b/oxigraph-outer"))
+        );
+    }
 
     #[test]
     fn plain_hint_only_names_causes_the_log_states() {
