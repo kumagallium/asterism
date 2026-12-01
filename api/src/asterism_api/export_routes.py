@@ -39,8 +39,8 @@ import hmac
 import logging
 from typing import TYPE_CHECKING, Any
 
+from asterism import outer_errors, subject_tools
 from asterism import query_tools as query_tools_mod
-from asterism import subject_tools
 from asterism import subjects as subjects_mod
 from asterism.agent_bundle import ExportError, NotShareableError, build_export_bundle
 from asterism.store_outer import OuterReadError
@@ -273,7 +273,13 @@ def register_export(app: FastAPI, cfg: Settings) -> None:
         except OuterReadError as exc:
             if exc.not_ready:
                 raise HTTPException(
-                    503, {"code": "outer_store.not_ready", "message": exc.message}
+                    503,
+                    {"code": exc.code, "message": exc.message},
+                    headers=(
+                        {"Retry-After": outer_errors.RETRY_AFTER_S}
+                        if exc.code == outer_errors.CODE_NOT_READY
+                        else None
+                    ),
                 ) from exc
             logger.warning("export: outer door refused: %s %s", exc.status, exc.code)
             raise HTTPException(502, "upstream SPARQL error") from exc

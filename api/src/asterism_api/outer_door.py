@@ -44,6 +44,7 @@ from urllib.parse import parse_qs
 
 import httpx
 from asterism import substrate
+from asterism.outer_errors import RETRY_AFTER_S, refusal_for
 from asterism.sparql_canon import (
     DEFAULT_MAX_DEPTH,
     DEFAULT_MAX_TOKENS,
@@ -138,15 +139,21 @@ class DoorError(Exception):
 
 
 class OuterNotReady(DoorError):
-    """外側が出来ていない（出来た印が無い・届かない・つないだ先の印が合わない）。"""
+    """外側の口が開かない（出来ていない・届かない・確かめられていない）。待てば開く状態は
+    ``outer_store.not_ready``（``Retry-After`` つき）、閉じたまま（``net_open``・``net_unknown``・
+    ``unset``）は ``outer_store.closed``（``Retry-After`` なし）。状態はどちらも 503。"""
 
     def __init__(self, state: str) -> None:
-        super().__init__(
-            503,
-            "outer_store.not_ready",
-            "外側のストアは準備中です。出来てから、もう一度お試しください",
-        )
+        code, message, waits = refusal_for(state)
+        super().__init__(503, code, message)
         self.state = state
+        self.waits = waits
+
+    def response(self) -> JSONResponse:
+        r = super().response()
+        if self.waits:
+            r.headers["Retry-After"] = RETRY_AFTER_S
+        return r
 
 
 def _bad(code: str, message: str, status: int = 400) -> DoorError:

@@ -140,6 +140,8 @@ class OuterStore:
             raise ValueError("client か transport のどちらか 1 つだけ")
         self.__client = client
         self.__transport = transport
+        #: 直前の ``ping`` が準備中／閉じたままで断られたときの、戸口の返事（文・コード）
+        self.last_refusal: OuterReadError | None = None
 
     # -- 作り方 --------------------------------------------------------------------------------
 
@@ -204,6 +206,7 @@ class OuterStore:
             await self.__transport.query("ASK { ?s ?p ?o }")
         except OuterReadError as exc:
             if exc.not_ready:
+                self.last_refusal = exc  # 準備中か閉じたままかを、呼び手が文に使えるように
                 return False  # 準備中・届かない
             raise  # 戸口でない先・断られた形などは、準備中と偽らない
         return True

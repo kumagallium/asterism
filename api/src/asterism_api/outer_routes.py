@@ -17,7 +17,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
-from asterism import substrate
+from asterism import outer_errors, substrate
 from asterism.store_outer import OuterReadError, OuterStore
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -41,7 +41,9 @@ class SparqlRequest(BaseModel):
 
 
 def _coded(status: int, code: str, message: str) -> HTTPException:
-    return HTTPException(status, detail={"code": code, "message": message})
+    # 待てば開く 503（not_ready）だけ ``Retry-After``。閉じたまま（closed）は付けない
+    headers = {"Retry-After": outer_errors.RETRY_AFTER_S} if code == outer_errors.CODE_NOT_READY else None
+    return HTTPException(status, detail={"code": code, "message": message}, headers=headers)
 
 
 #: 返事の中身を、宣言した種類のまま読ませる（ブラウザに中身を当てさせない）

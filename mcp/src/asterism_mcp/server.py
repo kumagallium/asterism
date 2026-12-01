@@ -33,6 +33,7 @@ from asterism.catalog import (
     tool_sources,
 )
 from asterism.exposure import raw_sparql_enabled
+from asterism.outer_errors import CODE_CLOSED, NOT_READY_MESSAGE
 from asterism.query_tools import (
     QueryTool,
     QueryToolError,
@@ -68,7 +69,6 @@ logger = logging.getLogger(__name__)
 # ----------------------------------------------------------------------------
 
 
-NOT_READY_MESSAGE = "外側のストアは準備中です。出来てから、もう一度お試しください"
 #: 取り下げ直後に古い一覧の名前で呼んだとき（戸口の ``outside_scope``）。名前の種類（取り下げた・無い）は言わない。
 #: 戸口の文（``api`` の ``OUTSIDE_SCOPE_MESSAGE``）と同じ文（検査で固定）
 OUTSIDE_SCOPE_MESSAGE = (
@@ -117,6 +117,9 @@ class _ReadyGate(Middleware):
                     ok = False
                 if not ok:
                     self._ready_until = 0.0
+                    refusal = getattr(store, "last_refusal", None)
+                    if refusal is not None and refusal.code == CODE_CLOSED:
+                        raise ToolError(refusal.message)  # 閉じたまま: 待っても変わらない文
                     raise ToolError(NOT_READY_MESSAGE)
                 self._ready_until = time.monotonic() + READY_MEMORY_S
         try:
@@ -128,6 +131,8 @@ class _ReadyGate(Middleware):
                 raise ToolError(OUTSIDE_SCOPE_MESSAGE) from exc
             if exc.not_ready:
                 self._ready_until = 0.0
+                if exc.code == CODE_CLOSED:
+                    raise ToolError(exc.message) from exc
                 raise ToolError(NOT_READY_MESSAGE) from exc
             raise
 

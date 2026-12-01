@@ -71,3 +71,28 @@ async def test_the_readiness_answer_is_remembered_for_a_short_time(monkeypatch: 
     # 準備中 → 出来た: 覚えは「準備中」を覚えないので、すぐ答え始める
     pings["ok"] = True
     await mcp.call_tool("list_sources", {})
+
+
+@pytest.mark.parametrize(
+    ("state", "closed"),
+    [("building", False), ("net_pending", False), ("down", False), ("net_open", True), ("net_unknown", True), ("unset", True)],
+)
+async def test_closed_state_gets_a_different_sentence_than_a_waiting_one(state: str, closed: bool) -> None:
+    """戸口が返した 503（待てば開く／閉じたまま）で、道具の誤りの文を分ける。閉じたままは待っても変わらない文＋状態の語。"""
+    from asterism.outer_errors import CLOSED_BODY_JA, NOT_READY_MESSAGE, refusal_for
+
+    code, message, _waits = refusal_for(state)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503, json={"detail": {"code": code, "message": message}}, headers={"X-Asterism-Door": "1"})
+
+    client = httpx.AsyncClient(base_url="http://door.example/outer", transport=httpx.MockTransport(handler))
+    store = OuterStore.via_door("http://door.example/outer", client=client)
+    mcp = build_server(Settings({}), store=store)
+    with pytest.raises(ToolError) as ei:
+        await mcp.call_tool("list_sources", {})
+    msg = str(ei.value)
+    if closed:
+        assert CLOSED_BODY_JA in msg and msg.endswith(state) and "準備中" not in msg
+    else:
+        assert msg == NOT_READY_MESSAGE

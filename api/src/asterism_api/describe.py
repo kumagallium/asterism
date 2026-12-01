@@ -36,7 +36,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from asterism import substrate
+from asterism import outer_errors, substrate
 
 __all__ = [
     "ID_MOVED_PREDICATE",
@@ -168,7 +168,7 @@ _TEXT: dict[str, dict[str, str]] = {
         ),
         "nc_title": "公開データを読み出せません",
         "nc_heading": "公開データを読み出せません",
-        "nc_body": "待っても変わりません。管理する人に、この語を伝えてください:",
+        "nc_body": outer_errors.CLOSED_BODY_JA,
     },
     "en": {
         "brand": "Asterism",
@@ -236,7 +236,7 @@ _TEXT: dict[str, dict[str, str]] = {
         ),
         "nc_title": "Published data unavailable",
         "nc_heading": "The published data cannot be read",
-        "nc_body": "Waiting will not change this. Tell the administrator this word:",
+        "nc_body": outer_errors.CLOSED_BODY_EN,
     },
 }
 
@@ -1034,7 +1034,7 @@ def render_bad_request(iri: str | None, *, lang: str = "ja") -> str:
 
 
 #: 待っても開かない状態の語（``/health`` の ``outer_store``）。この語のときは「準備中」とは言わない
-CLOSED_STATES = frozenset({"net_open", "net_unknown", "unset"})
+CLOSED_STATES = outer_errors.CLOSED_STATES
 
 
 def render_not_ready(*, lang: str = "ja", state: str | None = None) -> str:
