@@ -43,16 +43,16 @@ from asterism import query_tools as query_tools_mod
 from asterism import subject_tools
 from asterism import subjects as subjects_mod
 from asterism.agent_bundle import ExportError, NotShareableError, build_export_bundle
+from asterism.store_outer import OuterReadError
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from asterism_api import appdata
 from asterism_api.appdata_cards_routes import CARDS_NAMESPACE
+from asterism_api.outer_routes import reader_of
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only, avoids a runtime cycle
-    from asterism.oxigraph_client import OxigraphClient
-
     from asterism_api.main import Settings
 
 logger = logging.getLogger(__name__)
@@ -244,7 +244,9 @@ def register_export(app: FastAPI, cfg: Settings) -> None:
     @app.post("/api/subjects/export", dependencies=write_auth)
     async def subjects_export(body: SubjectsExportBody, request: Request) -> StreamingResponse:
         _reject_if_content_length_exceeds(request, _MAX_EXPORT_BODY_BYTES)
-        client: OxigraphClient = app.state.client
+        # 操作（この route）は鍵が要る内側の口。束の中身は、外側のストアを戸口と同じ読み手で読んで
+        # 作る（内側の下書き・取り下げた物・未公開の ontology は束に入らない）。
+        client = reader_of(app.state.outer_door)
         try:
             subject = subjects_mod.validate_subject_key(body.subject)
         except (subjects_mod.SubjectKeyError, subjects_mod.SetSpecError) as exc:
@@ -268,6 +270,12 @@ def register_export(app: FastAPI, cfg: Settings) -> None:
                 share=body.share,
                 lang=body.lang,
             )
+        except OuterReadError as exc:
+            if exc.not_ready:
+                raise HTTPException(
+                    503, {"code": "outer_store.not_ready", "message": exc.message}
+                ) from exc
+            raise HTTPException(502, "upstream SPARQL error") from exc
         except NotShareableError as exc:
             raise HTTPException(409, {"reasons": exc.reasons}) from exc
         except subject_tools.UnknownSubjectToolError as exc:

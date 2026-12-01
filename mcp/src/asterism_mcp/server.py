@@ -21,6 +21,7 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+from collections.abc import Callable
 from typing import Annotated, Final, Literal
 
 from asterism.catalog import (
@@ -31,13 +32,13 @@ from asterism.catalog import (
     tool_sources,
 )
 from asterism.exposure import raw_sparql_enabled
-from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from asterism.query_tools import (
     QueryTool,
     QueryToolError,
     ToolParam,
     run_query_tool,
 )
+from asterism.store_outer import OuterStore
 from fastmcp import FastMCP
 from fastmcp.server.middleware import Middleware
 from fastmcp.tools import Tool
@@ -70,7 +71,17 @@ class Settings:
 
     def __init__(self, env: dict[str, str] | None = None) -> None:
         e = env if env is not None else os.environ
-        self.oxigraph_url = e.get("CSV2RDF_OXIGRAPH_URL", "http://oxigraph:7878")
+        # 外側の戸口（読むだけ・``GET``/``POST <url>/query``）。compose では、今までの名前
+        # ``oxigraph`` の小さな中継（``/query`` だけ）が戸口へ流す。デスクトップは
+        # ``http://127.0.0.1:<port>/outer``。内側のストアの在りか・外側のストアの更新の口は、
+        # ここにも環境変数にも出ない。
+        self.outer_door_url = (
+            e.get("ASTERISM_OUTER_DOOR_URL")
+            or e.get("CSV2RDF_OXIGRAPH_URL")
+            or "http://oxigraph:7878"
+        )
+        # 束の手元のストア（``asterism-agent serve``）。戸口を持たない外側のストアとして直に読む。
+        self.outer_local_url = (e.get("ASTERISM_OUTER_LOCAL_URL") or "").strip() or None
         # Exposure profile (ADR store-mcp-split): when False, the arbitrary
         # read-only SPARQL escape (`sparql_query`) is NOT registered, so this
         # deployment exposes only the vetted typed tools. Default CLOSED — a
@@ -87,13 +98,15 @@ class Settings:
 def build_server(
     settings: Settings | None = None,
     *,
-    oxigraph_client: OxigraphClient | None = None,
+    store: OuterStore | None = None,
+    get_store: Callable[[], OuterStore] | None = None,
 ) -> FastMCP:
     """Construct the FastMCP server with all tools registered.
 
-    ``oxigraph_client`` can be injected for tests (using
-    ``httpx.MockTransport``). In production we lazily build one from
-    ``settings`` on first use.
+    ``store`` / ``get_store`` で外側のストアの読み手
+    （:class:`~asterism.store_outer.OuterStore`）を差し込む（テスト・アプリ内の ``/mcp``）。
+    無ければ、設定から最初の使用時に作る: 束の手元のストアが在れば直に、無ければ外側の戸口越しに
+    読む。**この型以外（内側のクライアントなど）は受けない。**
     """
     cfg = settings or Settings()
     mcp: FastMCP = FastMCP(name="asterism-mcp-tools")
@@ -101,13 +114,19 @@ def build_server(
     # FastMCP runs each tool call through asyncio anyway; keeping the
     # client at module scope on the server lets us share the HTTPX pool
     # across tool invocations.
-    state: dict[str, OxigraphClient | None] = {"client": oxigraph_client}
+    state: dict[str, OuterStore | None] = {"client": store}
 
-    def get_client() -> OxigraphClient:
+    def get_client() -> OuterStore:
         existing = state["client"]
         if existing is not None:
             return existing
-        new = OxigraphClient(OxigraphConfig(base_url=cfg.oxigraph_url))
+        if get_store is not None:
+            return get_store()
+        new = (
+            OuterStore.raw(cfg.outer_local_url)
+            if cfg.outer_local_url
+            else OuterStore.via_door(cfg.outer_door_url)
+        )
         state["client"] = new
         return new
 

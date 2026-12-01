@@ -96,7 +96,20 @@ def attach_mcp(app: FastAPI, settings: Settings | None = None) -> bool:
     from asterism_api.mcp_write_tools import register_write_tools
 
     cfg = settings or SettingsCls()
-    server = build_server()
+    from asterism_api.outer_routes import reader_of
+
+    # アプリ内の /mcp の読む道具は、外側のストアを戸口と同じ読み手・同じ範囲で読む（HTTP は挟まない）。
+    # 外側が出来るまでは、道具の呼び出しが 503「準備中」で失敗する（内側へは読みに行かない）。
+    reader_cache: dict[str, Any] = {}
+
+    def _get_store() -> Any:
+        door = app.state.outer_door
+        if reader_cache.get("door") is not door:
+            reader_cache["door"] = door
+            reader_cache["store"] = reader_of(door)
+        return reader_cache["store"]
+
+    server = build_server(get_store=_get_store)
     # 書き込みツールはアプリ内の /mcp だけ（単独の MCP サーバは読み取り専用のまま）。
     register_write_tools(
         server,

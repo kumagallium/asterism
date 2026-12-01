@@ -36,7 +36,7 @@ def _sparql_select_response(bindings: list[dict]) -> httpx.Response:
 
 async def test_build_server_registers_template_curve_fetch() -> None:
     client = _mock_client(lambda r: _sparql_select_response([]))
-    mcp = build_server(Settings({}), oxigraph_client=client)
+    mcp = build_server(Settings({}), store=client)
     tools = await mcp.list_tools()
     names = [t.name for t in tools]
     assert "template_curve_fetch" in names
@@ -45,7 +45,7 @@ async def test_build_server_registers_template_curve_fetch() -> None:
 async def test_server_tool_returns_not_found_when_missing() -> None:
     mcp = build_server(
         Settings({}),
-        oxigraph_client=_mock_client(lambda r: _sparql_select_response([])),
+        store=_mock_client(lambda r: _sparql_select_response([])),
     )
     result = await mcp.call_tool(
         "template_curve_fetch", {"curve_iri": f"{SDR}curve/missing"}
@@ -73,7 +73,7 @@ async def test_server_tool_returns_payload_when_curve_exists() -> None:
     ]
     mcp = build_server(
         Settings({}),
-        oxigraph_client=_mock_client(lambda r: _sparql_select_response(bindings)),
+        store=_mock_client(lambda r: _sparql_select_response(bindings)),
     )
     result = await mcp.call_tool(
         "template_curve_fetch", {"curve_iri": f"{SDR}curve/1-1-1"}
@@ -100,7 +100,7 @@ def _rows_response(bindings: list[dict], variables: list[str]) -> httpx.Response
 async def test_declared_query_tools_registered_with_typed_schema(monkeypatch) -> None:
     monkeypatch.setenv("ASTERISM_BUNDLED_TOOLS", "1")  # exercises the bundled examples
     mcp = build_server(
-        Settings({}), oxigraph_client=_mock_client(lambda r: _rows_response([], ["g"]))
+        Settings({}), store=_mock_client(lambda r: _rows_response([], ["g"]))
     )
     tools = {t.name: t for t in await mcp.list_tools()}
     # starrydata's content tools are exposed (no longer hardcoded in server.py).
@@ -117,7 +117,7 @@ async def test_declared_query_tool_description_carries_output_kind(monkeypatch) 
     # bundle declares property_ranking's output_kind as "ranked" explicitly.
     monkeypatch.setenv("ASTERISM_BUNDLED_TOOLS", "1")
     mcp = build_server(
-        Settings({}), oxigraph_client=_mock_client(lambda r: _rows_response([], ["g"]))
+        Settings({}), store=_mock_client(lambda r: _rows_response([], ["g"]))
     )
     tools = {t.name: t for t in await mcp.list_tools()}
     assert tools["property_ranking"].description is not None
@@ -140,7 +140,7 @@ async def test_declared_property_ranking_call_round_trip(monkeypatch) -> None:
         }
         return _rows_response([row], ["curve", "ymax", "s", "comp", "p", "title"])
 
-    mcp = build_server(Settings({}), oxigraph_client=_mock_client(handler))
+    mcp = build_server(Settings({}), store=_mock_client(handler))
     result = await mcp.call_tool("property_ranking", {"property_y": "ZT", "max_plausible": 3.5})
     body = result.structured_content
     assert body["tool"] == "property_ranking"
@@ -155,7 +155,7 @@ async def test_declared_property_ranking_call_round_trip(monkeypatch) -> None:
 async def test_exposure_on_registers_sparql_query() -> None:
     mcp = build_server(
         Settings({"ASTERISM_EXPOSE_RAW_SPARQL": "1"}),  # explicit opt-in
-        oxigraph_client=_mock_client(lambda r: _rows_response([], ["g"])),
+        store=_mock_client(lambda r: _rows_response([], ["g"])),
     )
     names = {t.name for t in await mcp.list_tools()}
     assert "sparql_query" in names
@@ -165,7 +165,7 @@ async def test_exposure_default_withholds_sparql_query() -> None:
     # Safe-by-default: with no env var set, the raw escape is NOT registered.
     mcp = build_server(
         Settings({}),
-        oxigraph_client=_mock_client(lambda r: _rows_response([], ["g"])),
+        store=_mock_client(lambda r: _rows_response([], ["g"])),
     )
     names = {t.name for t in await mcp.list_tools()}
     assert "sparql_query" not in names
@@ -176,7 +176,7 @@ async def test_exposure_off_withholds_only_sparql_query(monkeypatch) -> None:
     monkeypatch.setenv("ASTERISM_BUNDLED_TOOLS", "1")  # exercises the bundled examples
     mcp = build_server(
         Settings({"ASTERISM_EXPOSE_RAW_SPARQL": "0"}),
-        oxigraph_client=_mock_client(lambda r: _rows_response([], ["g"])),
+        store=_mock_client(lambda r: _rows_response([], ["g"])),
     )
     names = {t.name for t in await mcp.list_tools()}
     # The arbitrary-SPARQL escape is gone...
@@ -205,10 +205,10 @@ async def test_typed_tool_returns_same_result_regardless_of_exposure(monkeypatch
         return _rows_response([row], ["curve", "ymax", "s", "comp", "p", "title"])
 
     args = {"property_y": "ZT", "max_plausible": 3.5}
-    on = build_server(Settings({}), oxigraph_client=_mock_client(handler))
+    on = build_server(Settings({}), store=_mock_client(handler))
     off = build_server(
         Settings({"ASTERISM_EXPOSE_RAW_SPARQL": "0"}),
-        oxigraph_client=_mock_client(handler),
+        store=_mock_client(handler),
     )
     body_on = (await on.call_tool("property_ranking", args)).structured_content
     body_off = (await off.call_tool("property_ranking", args)).structured_content
@@ -226,7 +226,7 @@ async def test_declared_tool_name_collision_is_prefixed(tmp_path, monkeypatch) -
     monkeypatch.setenv("ASTERISM_DATASETS_ROOT", str(tmp_path))
 
     mcp = build_server(
-        Settings({}), oxigraph_client=_mock_client(lambda r: _rows_response([], ["g"]))
+        Settings({}), store=_mock_client(lambda r: _rows_response([], ["g"]))
     )
     names = {t.name for t in await mcp.list_tools()}
     assert "dup" in names  # first dataset keeps the bare name
@@ -248,7 +248,7 @@ async def test_declared_bundled_tools_hidden_by_default(monkeypatch, tmp_path) -
     )
     monkeypatch.setenv("CSV2RDF_REGISTRY_ROOT", str(reg))
     mcp = build_server(
-        Settings({}), oxigraph_client=_mock_client(lambda r: _rows_response([], ["g"]))
+        Settings({}), store=_mock_client(lambda r: _rows_response([], ["g"]))
     )
     names = {t.name for t in await mcp.list_tools()}
     assert "t1" in names  # the user's registry tool serves
@@ -262,7 +262,7 @@ async def test_find_datasets_is_always_registered() -> None:
     # that cannot see which datasets exist has nothing to fall back on.
     mcp = build_server(
         Settings({"ASTERISM_EXPOSE_RAW_SPARQL": "0"}),
-        oxigraph_client=_mock_client(lambda r: _sparql_select_response([])),
+        store=_mock_client(lambda r: _sparql_select_response([])),
     )
     names = {t.name for t in await mcp.list_tools()}
     assert "find_datasets" in names
@@ -287,7 +287,7 @@ async def test_find_datasets_names_the_tool_the_caller_must_send(
     monkeypatch.setenv("CSV2RDF_REGISTRY_ROOT", str(reg))
 
     mcp = build_server(
-        Settings({}), oxigraph_client=_mock_client(lambda r: _sparql_select_response([]))
+        Settings({}), store=_mock_client(lambda r: _sparql_select_response([]))
     )
     registered = {t.name for t in await mcp.list_tools()}
     body_out = (await mcp.call_tool("find_datasets", {})).structured_content
@@ -322,7 +322,7 @@ async def test_find_datasets_store_failure_degrades_to_empty_descriptions(
     inner = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
     client = OxigraphClient(OxigraphConfig(base_url="http://test", retries=1), client=inner)
 
-    mcp = build_server(Settings({}), oxigraph_client=client)
+    mcp = build_server(Settings({}), store=client)
     result = await mcp.call_tool("find_datasets", {})
     body = result.structured_content
     assert body is not None
@@ -334,7 +334,7 @@ async def test_answer_knowledge_question_is_registered_in_both_exposure_profiles
     for raw in ("0", "1"):
         mcp = build_server(
             Settings({"ASTERISM_EXPOSE_RAW_SPARQL": raw}),
-            oxigraph_client=_mock_client(lambda r: _sparql_select_response([])),
+            store=_mock_client(lambda r: _sparql_select_response([])),
         )
         tools = {t.name: t for t in await mcp.list_tools()}
         assert "answer_knowledge_question" in tools
@@ -344,7 +344,7 @@ async def test_answer_knowledge_question_is_registered_in_both_exposure_profiles
 async def test_answer_knowledge_question_unknown_name_is_not_found(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("CSV2RDF_REGISTRY_ROOT", str(tmp_path))
     mcp = build_server(
-        Settings({}), oxigraph_client=_mock_client(lambda r: _sparql_select_response([]))
+        Settings({}), store=_mock_client(lambda r: _sparql_select_response([]))
     )
     result = await mcp.call_tool("answer_knowledge_question", {"tool_name": "kq_nothing"})
     assert result.structured_content["found"] is False
@@ -369,7 +369,7 @@ async def test_find_datasets_reports_source_paper(monkeypatch, tmp_path) -> None
         )
     monkeypatch.setenv("CSV2RDF_REGISTRY_ROOT", str(reg))
     mcp = build_server(
-        Settings({}), oxigraph_client=_mock_client(lambda r: _sparql_select_response([]))
+        Settings({}), store=_mock_client(lambda r: _sparql_select_response([]))
     )
     body = (await mcp.call_tool("find_datasets", {})).structured_content
     assert body is not None

@@ -193,6 +193,12 @@ class OuterStore:
         return cls(client)
 
     @classmethod
+    def raw(cls, url: str) -> OuterStore:
+        """URL の外側のストアへ直に問う（印は確かめない）。束の手元のストア（``asterism-agent serve``
+        が起こす・戸口を持たない）専用。アプリの外側のストアには使わない（戸口越しで読む）。"""
+        return cls(OxigraphClient(OxigraphConfig(base_url=url)))
+
+    @classmethod
     def via_door(cls, url: str, *, client: httpx.AsyncClient | None = None) -> OuterStore:
         """外側の戸口（HTTP）越しに読む。外の部品はこれだけを使う。"""
         return cls(transport=HttpDoorTransport(url, client=client))

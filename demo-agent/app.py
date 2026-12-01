@@ -948,7 +948,7 @@ async def _llm_answer_via(
     access is read-only, so the LLM cannot mutate the store.
     """
     from asterism.query_tools import run_query_tool
-    from asterism_mcp.tools import schema_summary, sparql_query
+    from asterism.answer_tools import schema_summary, sparql_query
 
     client = _client()
     schema = await schema_summary(
@@ -1028,7 +1028,7 @@ async def _llm_answer_via(
                         data_warnings.append(warning)
                 return result
             if name == "answer_knowledge_question" and reg_root:
-                from asterism_mcp.tools import answer_knowledge_question
+                from asterism.answer_tools import answer_knowledge_question
 
                 out = await answer_knowledge_question(
                     str(inp.get("tool_name") or ""), client, registry_root=reg_root
@@ -1649,7 +1649,7 @@ async def provenance(iri: str) -> dict:
     if not _REAL:
         chain = _PROV_FIXTURE.get(iri) or _PROV_FIXTURE[f"{_RES}curve/1-2-3"]
         return {"iri": iri, "chain": chain}
-    from asterism_mcp.tools import provenance_of
+    from asterism.answer_tools import provenance_of
 
     return await provenance_of(iri, _client())
 
@@ -1659,7 +1659,7 @@ async def provenance(iri: str) -> dict:
 # ---------------------------------------------------------------------------
 # /demo/ask above routes deterministically into the starrydata-shaped tools, so
 # it cannot answer over a user-designed schema. The two endpoints below expose
-# the schema-AGNOSTIC core tools (asterism_mcp.tools.schema_summary /
+# the schema-AGNOSTIC core tools (asterism.answer_tools.schema_summary /
 # sparql_query) straight through — no LLM, no starrydata assumptions. They are
 # the foundation the NL->SPARQL escape will sit on next: a future /demo/ask can
 # call schema_summary to learn the vocabulary, have an LLM draft a SELECT, then
@@ -1693,7 +1693,7 @@ async def schema(graph: str | None = None) -> dict:
             "この配備では特定グラフのスキーマ参照は無効です（型付きツールのみ公開）。"
             "ASTERISM_EXPOSE_RAW_SPARQL=1 で有効化できます。",
         )
-    from asterism_mcp.tools import schema_summary
+    from asterism.answer_tools import schema_summary
 
     return await schema_summary(_client(), graph=graph)
 
@@ -1709,7 +1709,7 @@ async def sparql(req: SparqlRequest) -> dict:
         )
     if not _REAL:
         return {"columns": [], "rows": [], "count": 0, "truncated": False, "mode": "mock"}
-    from asterism_mcp.tools import SparqlNotReadOnlyError, sparql_query
+    from asterism.answer_tools import SparqlNotReadOnlyError, sparql_query
 
     try:
         return await sparql_query(req.query, _client(), max_rows=req.max_rows)

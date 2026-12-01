@@ -19,7 +19,10 @@ def test_mcp_never_mentions_the_ledger_runner() -> None:
 
 
 def test_answer_knowledge_question_does_not_read_the_ledger() -> None:
-    text = (_SRC / "asterism_mcp" / "tools.py").read_text(encoding="utf-8")
+    # 答える処理の本体は ingest の answer_tools に在る（mcp/tools.py は薄い結び目）
+    text = (_SRC.parents[1] / "ingest" / "src" / "asterism" / "answer_tools.py").read_text(
+        encoding="utf-8"
+    )
     start = text.index("async def answer_knowledge_question")
     body = text[start : start + 6000]
     assert "load_ledger" not in body and "pair_relations" not in body

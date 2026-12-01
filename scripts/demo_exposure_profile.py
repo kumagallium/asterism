@@ -78,8 +78,8 @@ async def main() -> int:
     client, where = _make_client()
     print(f"# Exposure-profile demo  ({where})\n")
 
-    on = build_server(Settings({"ASTERISM_EXPOSE_RAW_SPARQL": "1"}), oxigraph_client=client)
-    off = build_server(Settings({"ASTERISM_EXPOSE_RAW_SPARQL": "0"}), oxigraph_client=client)
+    on = build_server(Settings({"ASTERISM_EXPOSE_RAW_SPARQL": "1"}), store=client)
+    off = build_server(Settings({"ASTERISM_EXPOSE_RAW_SPARQL": "0"}), store=client)
 
     names_on, names_off = await _tool_names(on), await _tool_names(off)
 

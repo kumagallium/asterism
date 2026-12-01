@@ -41,7 +41,7 @@ async def test_tool_is_registered_in_both_exposure_profiles(monkeypatch) -> None
     monkeypatch.delenv("CSV2RDF_REGISTRY_ROOT", raising=False)
     client = OxigraphClient(OxigraphConfig(base_url="http://127.0.0.1:1"))
     for env in ({}, {"ASTERISM_EXPOSE_RAW_SPARQL": "0"}):
-        mcp = build_server(Settings(env), oxigraph_client=client)
+        mcp = build_server(Settings(env), store=client)
         assert "list_operations" in {t.name for t in await mcp.list_tools()}
 
 
@@ -49,7 +49,7 @@ async def test_the_four_rows_come_from_the_store(monkeypatch) -> None:
     monkeypatch.delenv("CSV2RDF_REGISTRY_ROOT", raising=False)
     client = _Store()
     await operation_store.seed_builtin(client, at=AT)
-    mcp = build_server(Settings({}), oxigraph_client=client)  # type: ignore[arg-type]
+    mcp = build_server(Settings({}), store=client)  # type: ignore[arg-type]
     async with Client(mcp) as c:
         body = (await c.call_tool("list_operations", {})).structured_content
     assert body is not None and body["source"] == "store"
@@ -60,7 +60,7 @@ async def test_the_four_rows_come_from_the_store(monkeypatch) -> None:
 
 async def test_an_empty_store_answers_from_code(monkeypatch) -> None:
     monkeypatch.delenv("CSV2RDF_REGISTRY_ROOT", raising=False)
-    mcp = build_server(Settings({}), oxigraph_client=_Store())  # type: ignore[arg-type]
+    mcp = build_server(Settings({}), store=_Store())  # type: ignore[arg-type]
     async with Client(mcp) as c:
         body = (await c.call_tool("list_operations", {})).structured_content
     assert body["source"] == "code" and len(body["operations"]) == 4
@@ -69,7 +69,7 @@ async def test_an_empty_store_answers_from_code(monkeypatch) -> None:
 async def test_the_server_offers_no_way_to_run_an_operation(monkeypatch) -> None:
     # 目録は説明だけ。行の名前の道具も、外の道具を呼ぶ道具も、このサーバには無い。
     monkeypatch.delenv("CSV2RDF_REGISTRY_ROOT", raising=False)
-    mcp = build_server(Settings({}), oxigraph_client=_Store())  # type: ignore[arg-type]
+    mcp = build_server(Settings({}), store=_Store())  # type: ignore[arg-type]
     names = {t.name for t in await mcp.list_tools()}
     rows = {o["name"] for o in operation_catalog.OPERATIONS}
     assert not names & rows

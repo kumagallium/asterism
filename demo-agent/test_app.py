@@ -1214,7 +1214,7 @@ def test_copilot_loop_routes_tools_to_execute_tool_and_blocks_builtins(monkeypat
 
 def test_the_knowledge_tool_is_wired_through_the_loop(monkeypatch, tmp_path) -> None:
     """知識の道具: 道具として渡る・verified_tools と出典（文 IRI）に足る・LLM への結果は 50 件で打ち切る。"""
-    import asterism_mcp.tools as mcp_tools
+    import asterism.answer_tools as mcp_tools
     from asterism import shared_vocab as sv
 
     path = sv._dir(tmp_path) / "themes.json"

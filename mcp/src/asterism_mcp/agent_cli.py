@@ -316,7 +316,8 @@ def build_env(directory: Path, oxigraph_url: str) -> dict[str, str]:
     this store holds exactly one bundle's facts.
     """
     return {
-        "CSV2RDF_OXIGRAPH_URL": oxigraph_url,
+        # 束の手元のストアは、戸口を持たない外側のストアとして直に読む（契約 §8.6 D5）
+        "ASTERISM_OUTER_LOCAL_URL": oxigraph_url,
         "CSV2RDF_REGISTRY_ROOT": str(directory / "tools"),
         "ASTERISM_EXPOSE_RAW_SPARQL": "false",
         "ASTERISM_BUNDLED_TOOLS": "0",

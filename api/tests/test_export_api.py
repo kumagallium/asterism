@@ -32,6 +32,7 @@ from fastapi.testclient import TestClient
 
 from asterism_api.export_routes import register_export
 from asterism_api.main import build_app
+from tests.outer_stub import pyoxi_door
 from tests.test_main import _AUTH, _settings
 
 pyoxigraph = pytest.importorskip("pyoxigraph")
@@ -63,6 +64,8 @@ def _pyoxi_client(graphs: dict[str, str], *, promote: dict[str, str]):
         )
 
     class _C:
+        store_ = store
+
         async def sparql_select(self, query: str) -> dict:
             result = store.query(query)
             if isinstance(result, bool):
@@ -141,7 +144,12 @@ def _client_app(tmp_path: Path, *, with_registry: bool = True) -> TestClient:
     if with_registry:
         _write_registry(settings.registry_root)
     store_client = _pyoxi_client({LIB_GRAPH: _LIB_TTL}, promote={LIB_DATASET: LIB_GRAPH})
-    app = build_app(settings, oxigraph_client=store_client, start_watcher=False)
+    app = build_app(
+        settings,
+        oxigraph_client=store_client,
+        start_watcher=False,
+        outer_door=pyoxi_door(store_client.store_),
+    )
     register_export(app, settings)
     return TestClient(app, headers=_AUTH)
 
@@ -169,7 +177,12 @@ def test_export_requires_write_auth(tmp_path: Path) -> None:
     settings = _settings(tmp_path)
     _write_registry(settings.registry_root)
     store_client = _pyoxi_client({LIB_GRAPH: _LIB_TTL}, promote={LIB_DATASET: LIB_GRAPH})
-    app = build_app(settings, oxigraph_client=store_client, start_watcher=False)
+    app = build_app(
+        settings,
+        oxigraph_client=store_client,
+        start_watcher=False,
+        outer_door=pyoxi_door(store_client.store_),
+    )
     register_export(app, settings)
     with TestClient(app) as client:  # no _AUTH header
         r = client.post("/api/subjects/export", json=_export_body())
@@ -277,7 +290,12 @@ def _client_app_single_user(tmp_path: Path) -> tuple[TestClient, Path]:
     settings.appdata_root = tmp_path / "appdata"
     _write_registry(settings.registry_root)
     store_client = _pyoxi_client({LIB_GRAPH: _LIB_TTL}, promote={LIB_DATASET: LIB_GRAPH})
-    app = build_app(settings, oxigraph_client=store_client, start_watcher=False)
+    app = build_app(
+        settings,
+        oxigraph_client=store_client,
+        start_watcher=False,
+        outer_door=pyoxi_door(store_client.store_),
+    )
     register_export(app, settings)
     return TestClient(app, headers=_AUTH), settings.appdata_root
 
