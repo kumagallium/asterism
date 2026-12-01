@@ -63,6 +63,7 @@ _SMALL_PREFIXES: Final[tuple[str, ...]] = (
     _LC + "ontology/",
     _LC + "meta/",
     _LC + "moved/",
+    _LC + "retired-run/",  # 消えた ID の控え（回ごとのグラフ）
 )
 _SMALL_EXACT: Final[frozenset[str]] = frozenset(
     {

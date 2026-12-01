@@ -93,12 +93,15 @@ _MIRRORED_NAMES = {
     "ONTOLOGY_GRAPH_BASE",
     "META_GRAPH_BASE",
     "MOVED_GRAPH_BASE",
+    "RETIRED_RUN_BASE",
+    "new_run_graph",
 }
 #: 文字列リテラルのグラフ名（これを含む文字列を書き込みの関数が持てば、外側へ写すグラフとみなす）
 _MIRRORED_LITERALS = (
     "/graph/ontology/",
     "/graph/meta/",
     "/graph/moved/",
+    "/graph/retired-run/",
     "/graph/vocab/",
     "crosswalk/alignment",
 )

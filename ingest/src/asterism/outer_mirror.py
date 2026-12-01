@@ -41,7 +41,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
 
-from asterism import outer_marks, records, substrate
+from asterism import outer_marks, records, retired_ids, substrate
 from asterism import record_ticket as _rt
 from asterism.store_copy import OuterStoreWriter
 from asterism.store_outer import OuterStore
@@ -552,6 +552,10 @@ class OuterMirror:
                 p.smalls[mv] = SmallSpec(
                     mv, "moved", self._moved_fetch(mv, set(p.versions)), moved_scope
                 )
+        # 消えた ID の控え（内側が正・外側はその写し。回ごとのグラフを、そのまま在るべき姿に載せる）
+        for rg in await _graph_names_with_prefix(inner, retired_ids.RETIRED_RUN_BASE):
+            if await _has_triples(inner, rg):
+                p.smalls[rg] = self._whole(rg, "retired")
         return p
 
     def _whole(self, graph: str, kind: str) -> SmallSpec:

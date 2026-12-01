@@ -34,9 +34,10 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
-from asterism import outer_errors, substrate
+from asterism import outer_errors, retired_ids, substrate
 
 __all__ = [
     "ID_MOVED_PREDICATE",
@@ -48,7 +49,11 @@ __all__ = [
     "render_bad_request",
     "render_html",
     "render_moved",
+    "render_checking",
     "render_not_found",
+    "render_retired",
+    "retired_sentence",
+    "retired_turtle",
     "render_upstream_error",
     "shared_terms_label",
     "turtle_queries",
@@ -914,7 +919,8 @@ def _message_page(
     parts = [f"<h1>{html.escape(heading)}</h1>"]
     if iri:
         parts.append(_iri_box(iri, lang))
-    parts.append(f"<p>{html.escape(body_text)}</p>")
+    if body_text:
+        parts.append(f"<p>{html.escape(body_text)}</p>")
     if hint:
         parts.append(f'<p class="muted">{html.escape(hint)}</p>')
     body = (
@@ -1067,4 +1073,90 @@ def render_upstream_error(*, lang: str = "ja") -> str:
         heading=t["err_heading"],
         body_text=t["err_body"],
         iri=None,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 消えた ID（410）と、確かめ中（503）の文（P0 Step 5・契約 §6.6）。
+#
+# **この表の文が全部**（題・見出しも同じ文。本文の段落は出さない）。比喩と内部の名前
+# （口・札・控え・door・ticket など）を、利用者に見える文に入れない。文の検査
+# （``tests/test_describe_retired.py``）が、表の外の文が出ない事と、禁止の語が無い事を固定する。
+# 〈日付〉は UTC で出し、「（UTC）」を添える。
+
+#: ``{date}`` に、``YYYY-MM-DD`` を入れる
+RETIRED_SENTENCES: dict[str, dict[tuple[str, str], str]] = {
+    "ja": {
+        (retired_ids.KIND_WITHDRAWN, retired_ids.ROLE_HELD): "この ID のデータは、{date}（UTC）に取り下げられました",
+        (retired_ids.KIND_WITHDRAWN, retired_ids.ROLE_POINTED): "この ID を指していたデータは、{date}（UTC）に取り下げられました",
+        (retired_ids.KIND_DELETED, retired_ids.ROLE_HELD): "この ID のデータは、{date}（UTC）に削除されました",
+        (retired_ids.KIND_DELETED, retired_ids.ROLE_POINTED): "この ID を指していたデータは、{date}（UTC）に削除されました",
+        (retired_ids.KIND_REPLACED, retired_ids.ROLE_HELD): "この ID のデータは、{date}（UTC）の更新で無くなりました",
+        (retired_ids.KIND_REPLACED, retired_ids.ROLE_POINTED): "この ID を指していたデータは、{date}（UTC）の更新で無くなりました",
+        (retired_ids.KIND_DETACHED, retired_ids.ROLE_HELD): "この ID の内容は、{date}（UTC）に取り外されました",
+        (retired_ids.KIND_DETACHED, retired_ids.ROLE_POINTED): "この ID を指していた内容は、{date}（UTC）に取り外されました",
+    },
+    "en": {
+        (retired_ids.KIND_WITHDRAWN, retired_ids.ROLE_HELD): "The data for this ID was withdrawn on {date} (UTC)",
+        (retired_ids.KIND_WITHDRAWN, retired_ids.ROLE_POINTED): "The data that referred to this ID was withdrawn on {date} (UTC)",
+        (retired_ids.KIND_DELETED, retired_ids.ROLE_HELD): "The data for this ID was deleted on {date} (UTC)",
+        (retired_ids.KIND_DELETED, retired_ids.ROLE_POINTED): "The data that referred to this ID was deleted on {date} (UTC)",
+        (retired_ids.KIND_REPLACED, retired_ids.ROLE_HELD): "The data for this ID was removed by an update on {date} (UTC)",
+        (retired_ids.KIND_REPLACED, retired_ids.ROLE_POINTED): "The data that referred to this ID was removed by an update on {date} (UTC)",
+        (retired_ids.KIND_DETACHED, retired_ids.ROLE_HELD): "The content of this ID was detached on {date} (UTC)",
+        (retired_ids.KIND_DETACHED, retired_ids.ROLE_POINTED): "The content that referred to this ID was detached on {date} (UTC)",
+    },
+}
+
+#: 確かめ中（503）の文。「準備中」（外側が閉じている）とは別の文
+CHECKING_SENTENCES: dict[str, str] = {
+    "ja": "この ID の状態を確かめている所です。少し待ってから、もう一度開いてください",
+    "en": "We are checking the status of this ID. Please wait a moment and open it again",
+}
+
+
+def retired_date(at: str) -> str:
+    """「いつ」（ISO 8601）を UTC の日付 ``YYYY-MM-DD`` にする。読めなければ ``ValueError``。"""
+    dt = datetime.fromisoformat(at.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).strftime("%Y-%m-%d")
+
+
+def retired_sentence(kind: str, role: str, at: str, lang: str = "ja") -> str:
+    return RETIRED_SENTENCES[canon_lang(lang)][(kind, role)].format(date=retired_date(at))
+
+
+def render_retired(iri: str, kind: str, role: str, at: str, *, lang: str = "ja") -> str:
+    """410 の HTML。題・見出しは同じ文で、本文の段落は出さない。値・データセットの ID・名前は出さない。"""
+    sentence = retired_sentence(kind, role, at, lang)
+    return _message_page(
+        lang=lang, page_title=sentence, heading=sentence, body_text="", iri=iri
+    )
+
+
+def render_checking(iri: str, *, lang: str = "ja") -> str:
+    """503（この ID の状態を確かめている所）の HTML。"""
+    sentence = CHECKING_SENTENCES[canon_lang(lang)]
+    return _message_page(
+        lang=lang, page_title=sentence, heading=sentence, body_text="", iri=iri
+    )
+
+
+def retired_turtle(iri: str, kind: str, role: str, at: str) -> str:
+    """410 の Turtle（機械向け・契約 §7.5）: その ID を主語に、種類・区分・いつ の 3 文。
+    値は決まった語の IRI と ``xsd:dateTime``。値・データセットの ID は出さない。"""
+    if not turtle_iri_ok(iri):
+        raise ValueError("iri cannot be written as a Turtle IRI")
+    if kind not in retired_ids.KINDS or role not in retired_ids.ROLES:
+        raise ValueError("unknown kind or role")
+    dt = datetime.fromisoformat(at.replace("Z", "+00:00"))
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    stamp = dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    base = retired_ids.VOCAB_VALUE_BASE
+    return (
+        f"<{iri}> <{retired_ids.P_KIND}> <{base}{kind}> .\n"
+        f"<{iri}> <{retired_ids.P_ROLE}> <{base}{role}> .\n"
+        f'<{iri}> <{retired_ids.P_AT}> "{stamp}"^^<http://www.w3.org/2001/XMLSchema#dateTime> .\n'
     )

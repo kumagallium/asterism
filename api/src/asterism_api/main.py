@@ -67,6 +67,7 @@ from asterism import (
 from asterism import flag_reconcile as flag_reconcile_mod
 from asterism import record_store as record_store_mod
 from asterism import record_ticket as record_ticket_mod
+from asterism import retired_ids as retired_ids_mod
 from asterism import records as records_mod
 from asterism.datasets import datasets_root, load_dataset
 from asterism.exposure import raw_sparql_enabled
@@ -179,6 +180,7 @@ from asterism_api import (
     togomcp_sync,
 )
 from asterism_api import read_keys as read_keys_mod
+from asterism_api import retired_secret as retired_secret_mod
 from asterism_api import usage as usage_ledger
 from asterism_api.appdata_cards_routes import register_appdata_cards
 from asterism_api.cards_routes import register_cards
@@ -3274,6 +3276,17 @@ class Settings:
         )
         appdata_raw = (e.get("ASTERISM_APPDATA_ROOT") or "").strip()
         self.appdata_root = Path(appdata_raw) if appdata_raw else None
+        # データの根のフォルダ（消えた ID の控えの秘密のファイルを置く所。ストアの中ではない）。
+        # 明示（ASTERISM_DATA_ROOT）→ 単一ユーザーはデータの置き場の 1 つ上 → サーバは登録簿の 2 つ上（/data）。
+        data_root_raw = (e.get("ASTERISM_DATA_ROOT") or "").strip()
+        if data_root_raw:
+            self.data_root: Path | None = Path(data_root_raw)
+        elif self.single_user and self.appdata_root is not None:
+            self.data_root = self.appdata_root.parent
+        else:
+            self.data_root = self.registry_root.parent.parent
+        # 秘密の環境変数での上書き（空の指定も「指定あり」として拒否側に倒すため、None と区別する）
+        self.retired_secret_env: str | None = e.get(retired_secret_mod.ENV_NAME)
         # The MCP endpoint this process actually serves, as the literal URL a
         # person registers in their AI client (ADR mcp-endpoint-on-the-app.md).
         # Only ``asterism-local`` sets it, because only it knows the port that
@@ -6422,6 +6435,19 @@ def build_app(
                 logger.warning("startup: settled %d stale write marks", len(stale_marks))
         except Exception:
             logger.warning("startup: settling write marks failed (continuing)", exc_info=True)
+        # 消えた ID の控えの秘密（順は、秘密 → 内側の控え → 孤児の片付け・掃除・外側の合わせ）。
+        # 控えが在るのにファイルが無ければ、新しい秘密を黙って作らず、この仕組みだけ止める（アプリは起きる）。
+        try:
+            app.state.retired_secret = await retired_secret_mod.resolve(
+                cfg.data_root,
+                {retired_secret_mod.ENV_NAME: cfg.retired_secret_env}
+                if cfg.retired_secret_env is not None
+                else {},
+                lambda: retired_ids_mod.runs_exist(client),
+            )
+        except Exception:
+            logger.warning("retired ids: secret resolution failed (feature stopped)", exc_info=True)
+            app.state.retired_secret = retired_secret_mod.SecretState(retired_secret_mod.INVALID)
         if outer_mirror is not None:
             outer_marks.attach_mirror(client, outer_mirror)
             outer_task = asyncio.create_task(
@@ -6461,6 +6487,10 @@ def build_app(
         app.state.inner = InnerStore.wrap(client)
         app.state.outer_writer = outer_writer
         app.state.outer_mirror = outer_mirror
+        # 消えた ID の控えを引く、外側の直の読み手（``/describe`` だけが使う。内側は読まない）
+        app.state.outer_direct_reader = (
+            OuterStore.wrap(outer_reader_client) if outer_reader_client is not None else None
+        )
         app.state.outer_guard = outer_guard
         app.state.outer_task = outer_task
         app.state.startup_fixes = startup_fixes
@@ -6689,6 +6719,28 @@ def build_app(
             },
         )
 
+    async def _retired_ids_detail() -> dict[str, Any]:
+        """鍵つきの check 用の内訳（回ごとの種類・状態・件数・指紋が今の秘密と合うか）。ID・ハッシュは出さない。"""
+        sec: retired_secret_mod.SecretState | None = getattr(app.state, "retired_secret", None)
+        fp = sec.fingerprint if sec is not None and sec.usable else None
+        runs = await retired_ids_mod.list_runs(app.state.client)
+        return {
+            "secret": sec.public() if sec is not None else None,
+            "runs": [
+                {
+                    "kind": r.kind,
+                    "state": r.state,
+                    "at": r.at,
+                    "held": r.held,
+                    "pointed": r.pointed,
+                    "fingerprint_matches": (r.fingerprint == fp) if fp is not None else None,
+                }
+                for r in runs
+            ],
+            "pending": sum(1 for r in runs if r.state == retired_ids_mod.STATE_PENDING),
+            "other_fingerprint": sum(1 for r in runs if fp is not None and r.fingerprint != fp),
+        }
+
     @app.get("/api/outer/check", dependencies=_write_auth)
     async def outer_check(deep: bool = True) -> JSONResponse:
         """グラフごとに、在るべきか・在るか・文の数（内側と外側）・印の差を返す。
@@ -6700,6 +6752,7 @@ def build_app(
         try:
             rep = await mirror.check(deep=deep)
             rep["sync_error_detail"] = mirror.last_error  # 鍵つきの口だけに出す詳しい文
+            rep["retired_ids"] = await _retired_ids_detail()
             guard: outer_netcheck.OuterNetGuard | None = getattr(app.state, "outer_guard", None)
             if guard is not None:
                 # 外側が外へつなげない物かの確かめ（鍵つきの口だけに詳しい文を出す）
@@ -6734,6 +6787,25 @@ def build_app(
                 guard.reset()
         return JSONResponse(res.as_dict())
 
+    async def _retired_ids_health(inner_ok: bool) -> dict[str, Any]:
+        """消えた ID の控えの状態（欄の語と件数だけ。秘密・指紋・パス・ID は出さない）。"""
+        sec: retired_secret_mod.SecretState | None = getattr(app.state, "retired_secret", None)
+        out: dict[str, Any] = (
+            sec.public() if sec is not None else {"status": "unset", "stopped": True, "loose_permissions": False}
+        )
+        out["pending_runs"] = None
+        out["other_fingerprint_runs"] = None
+        if inner_ok:
+            try:
+                c = await retired_ids_mod.counts(
+                    app.state.client, sec.fingerprint if sec is not None else None
+                )
+                out["pending_runs"] = c["pending"]
+                out["other_fingerprint_runs"] = c["other_fingerprint"] if sec is not None and sec.usable else None
+            except Exception:
+                logger.debug("health: retired ids counts failed", exc_info=True)
+        return out
+
     @app.get("/health")
     async def health() -> JSONResponse:
         client: OxigraphClient = app.state.client
@@ -6758,6 +6830,7 @@ def build_app(
         if mirror is not None:
             # 鍵なしの口: 区分の語だけ（URL・例外の文字列は出さない）。詳しくは鍵つきの check
             body["outer_sync_error"] = mirror.last_error_kind
+        body["retired_ids"] = await _retired_ids_health(ok)
         return JSONResponse(body, status_code=200 if ok else 503)
 
     # 外側の口（/describe・/api/sparql）は outer_routes.py（外側のストアを戸口と同じ読み手で読む）
