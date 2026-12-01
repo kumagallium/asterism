@@ -9,6 +9,10 @@ on:
   push:
     branches: [main]
 
+# GITHUB_TOKEN is read-only for every job (checkout only).
+permissions:
+  contents: read
+
 # 各ジョブの timeout-minutes は、固まったジョブを既定の 360 分まで走らせないための上限。
 # 2026-10-09 に ingest の pytest が 1 件のテストで 70 分固まった（Morph-KGC が Linux でだけ
 # fork で作る mp.Pool の子が固まった。substrate.py の number_of_processes: 1 で直した）。
