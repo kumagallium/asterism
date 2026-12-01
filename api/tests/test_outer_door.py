@@ -520,7 +520,9 @@ def test_down_then_built_answers(outer: Proc, tmp_path: Path) -> None:
 def test_unset_outer_is_503(tmp_path: Path) -> None:
     with TestClient(make_app(None)) as c:
         r = q(c, "ASK { ?s ?p ?o }")
-        assert r.status_code == 503 and r.json()["detail"]["code"] == "outer_store.not_ready"
+        # 外側が設定されていない＝待っても開かない（閉じたまま）。Retry-After は付けない
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "outer_store.closed"
+        assert "retry-after" not in r.headers
 
 
 def test_empty_scope_still_gets_a_void_name(outer: Proc) -> None:

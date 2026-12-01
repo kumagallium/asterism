@@ -164,4 +164,4 @@ def test_bare_compose_commands_in_the_prod_guide_are_gone() -> None:
     doc = (ROOT / "docs/architecture/production-deployment.md").read_text()
     for line in doc.splitlines():
         if line.strip().startswith("docker compose") or "`docker compose " in line:
-            assert "--env-file asterism.env" in line or "docker compose up" in line and "Crucible" in line or "crucible" in line.lower(), line
+            assert "--env-file asterism.env" in line, line

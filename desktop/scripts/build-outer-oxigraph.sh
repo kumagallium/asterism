@@ -29,8 +29,14 @@ OUT="${1:?usage: build-outer-oxigraph.sh <output file>}"
 verify_no_http() {
   local bin="$1" work port dead out_load out_service pid status=0
   work="$(mktemp -d)"
-  port=$((49152 + RANDOM % 8000))
-  dead=$((port + 1))    # 宛先は、いま閉じている loopback のポート（外へは出ない）
+  # いま誰も使っていないポートを選ぶ（ほかの物と取り合わない）
+  for _ in $(seq 1 30); do
+    port=$((49152 + RANDOM % 8000))
+    dead=$((port + 1))    # 宛先は、いま閉じている loopback のポート（外へは出ない）
+    (exec 3<>"/dev/tcp/127.0.0.1/${port}") 2>/dev/null && continue
+    (exec 3<>"/dev/tcp/127.0.0.1/${dead}") 2>/dev/null && continue
+    break
+  done
   "$bin" serve --location "$work/store" --bind "127.0.0.1:${port}" >"$work/log" 2>&1 &
   pid=$!
   for _ in $(seq 1 50); do
