@@ -385,10 +385,10 @@ async def test_withdraw_dataset_flag_and_hub_first(world: tuple[Stores, dict[str
     before = await triples_of(st.outer, hub)
     assert before == 3  # 外側の公開中の版 3 つ（A・B・E）が寄与
     await st.mirror.withdraw_dataset("ds-b")
-    # 旗が外れ、ハブから寄与が抜けた（版の本体はまだ在るが、旗が無いので読み範囲に入らない）
+    # 旗が外れ、ハブから寄与が抜け、版の本体も（同じ操作の中で）消えた
     assert n["b_v1"] not in await substrate.canonical_graphs(st.outer)
     assert await triples_of(st.outer, hub) == 2
-    assert n["b_v1"] in await graph_names(st.outer)
+    assert n["b_v1"] not in await graph_names(st.outer)
 
 
 async def test_withdraw_fails_when_outer_is_down(world: tuple[Stores, dict[str, str]]) -> None:
