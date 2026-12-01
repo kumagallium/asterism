@@ -45,7 +45,9 @@ name: asterism-prod
 services:
   oxigraph-inner:
     # 内側のストア＝今までのストア。今のボリューム oxigraph-data をそのまま載せる（データを動かさない）。
-    image: ghcr.io/oxigraph/oxigraph:latest
+    # 版を固定する（`latest` にしない）。外側と同じ版（0.5.9）。上げるときは
+    # docs/architecture/oxigraph-upgrade.md の手順に従う。
+    image: ghcr.io/oxigraph/oxigraph:0.5.9
     container_name: asterism_prod_oxigraph_inner
     command: ["serve", "--location", "/data", "--bind", "0.0.0.0:7878"]
     volumes:
@@ -57,7 +59,11 @@ services:
 
   oxigraph-outer:
     # 外側のストア＝公開済みの写しだけを置く新しいストア（api の写す役が作る）。新しいボリューム。
-    image: ghcr.io/oxigraph/oxigraph:latest
+    # HTTP クライアントの機能なしで組んだ Oxigraph 0.5.9（SPARQL の SERVICE／LOAD で他のサーバ＝
+    # 内側のストア・api へ届かない・infra/oxigraph-outer/Dockerfile）。公式の image にしない。
+    build:
+      context: infra/oxigraph-outer
+    image: asterism-oxigraph-outer:0.5.9
     container_name: asterism_prod_oxigraph_outer
     # 重い問いは呼び手が諦めても走り続けるので時間の上限を付ける。`--union-default-graph` は付けない。
     command: ["serve", "--location", "/data", "--bind", "0.0.0.0:7878", "--timeout-s", "60"]
@@ -106,6 +112,9 @@ services:
       # CSV2RDF_OXIGRAPH_URL は今までの名前（ASTERISM_INNER_STORE_URL が先に読まれる）。
       ASTERISM_INNER_STORE_URL: http://oxigraph-inner:7878
       ASTERISM_OUTER_STORE_URL: http://oxigraph-outer:7878
+      # 外側の Oxigraph が外へつなげない物（HTTP クライアントなし）と起動のたびに確かめられた
+      # ときだけ、外側の口を開ける（P0 Step 4d）。製品の形は明示して求める。
+      ASTERISM_OUTER_NET_POLICY: require
       CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       ASTERISM_DOCLING_URL: http://docling:8090
       # Private 本体 UI は raw SPARQL を開ける (ADR store-mcp-split §7)。ホームの統計と

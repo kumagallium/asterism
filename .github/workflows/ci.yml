@@ -192,6 +192,52 @@ jobs:
         working-directory: api
         run: uv run pytest tests/ -v
 
+  # 外側の Oxigraph を HTTP クライアントなしで組み、本物の 2 種類（公式の物・組んだ物）で
+  # 起動時の確かめ（外へつなげないか）を走らせる（P0 Step 4d）。api ジョブの pytest では、組んだ物が
+  # 要る検査は理由つきで飛ばされる（ASTERISM_OXIGRAPH_OUTER_BIN が無い）ので、ここで実際に走らせる。
+  # 新しい action は足さない（GitHub のランナーに入っている cargo・clang を使う）。キャッシュ無し
+  # （毎回組む。実測は初回の実行のあとにここへ書く）。
+  outer-nohttp:
+    name: outer store without HTTP client (build + net check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30 # 組むのに約 3〜8 分の見込み（未実測）。固まったときの上限
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Create venv and install api package
+        working-directory: api
+        run: |
+          uv venv .venv --python 3.11
+          uv pip install -e '../ingest[substrate]'
+          uv pip install -e '../mcp'
+          uv pip install -e '.[dev]'
+
+      - name: Install the official Oxigraph binary
+        run: |
+          OXI_VERSION="v0.5.9"
+          mkdir -p "$RUNNER_TEMP/oxigraph-bin"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/oxigraph-bin/oxigraph" \
+            "https://github.com/oxigraph/oxigraph/releases/download/${OXI_VERSION}/oxigraph_${OXI_VERSION}_x86_64_linux_gnu"
+          chmod +x "$RUNNER_TEMP/oxigraph-bin/oxigraph"
+          echo "ASTERISM_OXIGRAPH_BIN=$RUNNER_TEMP/oxigraph-bin/oxigraph" >> "$GITHUB_ENV"
+
+      # 組んだ後、スクリプトが実際に起こして LOAD／SERVICE が届かない事を確かめてから置く。
+      - name: Build Oxigraph without the HTTP client
+        run: |
+          bash desktop/scripts/build-outer-oxigraph.sh "$RUNNER_TEMP/oxigraph-outer-bin/oxigraph"
+          echo "ASTERISM_OXIGRAPH_OUTER_BIN=$RUNNER_TEMP/oxigraph-outer-bin/oxigraph" >> "$GITHUB_ENV"
+
+      - name: Net check tests (both Oxigraph builds)
+        working-directory: api
+        # -rs: 飛ばされた検査を出す。組んだ物があるので、飛ばされる物は 0 のはず
+        run: uv run pytest tests/test_outer_netcheck.py tests/test_outer_netcheck_packaging.py tests/test_outer_launch.py -v -rs
+
   mcp:
     name: asterism tools (ruff + pytest)
     runs-on: ubuntu-latest

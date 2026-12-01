@@ -28,7 +28,9 @@ services:
   #                    upload-api の戸口（/outer/query）へ流す。外の部品（togomcp・MCP）は今までの
   #                    名前のまま、読むだけになる。
   oxigraph-inner:
-    image: ghcr.io/oxigraph/oxigraph:latest
+    # 版を固定する（`latest` にしない）。外側と同じ版（0.5.9）。上げるときは
+    # docs/architecture/oxigraph-upgrade.md の手順に従う。
+    image: ghcr.io/oxigraph/oxigraph:0.5.9
     container_name: asterism_oxigraph_inner
     command: >
       serve
@@ -49,7 +51,11 @@ services:
     restart: unless-stopped
 
   oxigraph-outer:
-    image: ghcr.io/oxigraph/oxigraph:latest
+    # 外側: HTTP クライアントの機能なしで組んだ Oxigraph 0.5.9（SPARQL の SERVICE／LOAD で他の
+    # サーバへ届かない・infra/oxigraph-outer/Dockerfile）。公式の image にしない。
+    build:
+      context: infra/oxigraph-outer
+    image: asterism-oxigraph-outer:0.5.9
     container_name: asterism_oxigraph_outer
     # 外側: 重い問いは呼び手が諦めても走り続けるので、時間の上限を付ける。
     # `--union-default-graph` は**付けない**（問いの FROM が無視され、全部のグラフが見える）。
@@ -131,6 +137,9 @@ services:
       # CSV2RDF_OXIGRAPH_URL は今までの名前（ASTERISM_INNER_STORE_URL が先に読まれる）。
       ASTERISM_INNER_STORE_URL: http://oxigraph-inner:7878
       ASTERISM_OUTER_STORE_URL: http://oxigraph-outer:7878
+      # 外側の Oxigraph が外へつなげない物（HTTP クライアントなし）と起動のたびに確かめられた
+      # ときだけ、外側の口を開ける（P0 Step 4d）。製品の形は明示して求める。
+      ASTERISM_OUTER_NET_POLICY: require
       CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       CSV2RDF_DROP_ROOT: /data/sources/csv
       CSV2RDF_RDF_ROOT: /data/sources/rdf/starrydata
