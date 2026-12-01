@@ -1,15 +1,16 @@
+# ruff: noqa: E501
 """api のテストの共通の fixture。"""
 
 import os
 
 import pytest
 
-from tests.outer_real import real_pair
+from tests.outer_real import real_pair, real_pair_nohttp
 
 # 実行時の見張り（外側へ写す小さいグラフへ、印の関数を通らずに書く製品の書き手を見つける）
 os.environ.setdefault("ASTERISM_ASSERT_OUTER_MARKS", "1")
 
-__all__ = ["real_pair"]
+__all__ = ["real_pair", "real_pair_nohttp"]
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -40,3 +41,19 @@ def closed_when_key_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     from asterism_api import read_keys
 
     monkeypatch.setattr(read_keys, "UNSET_KEY_POLICY", read_keys.refuse_when_key_unset)
+
+
+@pytest.fixture(autouse=True)
+def _warn_only_for_the_net_check_when_unspecified(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """外側の Oxigraph が外へつなげない物かの確かめ（P0 Step 4d）。既存の検査の大半は外側に
+    **公式の Oxigraph**（HTTP クライアントあり）を使うので、方針が指定されていないときの既定を「警告だけ」に
+    差し替える。製品の既定は ``require``（閉じる）。環境変数では変えられない。製品のコードがこの差し替え
+    口に触らない事は ``test_outer_netcheck.py`` が固定する。製品の既定のまま走らせる検査は
+    ``product_default`` の印を付ける。"""
+    from asterism import outer_netcheck
+
+    if request.node.get_closest_marker("product_default") is not None:
+        return
+    monkeypatch.setattr(outer_netcheck, "UNSET_POLICY", lambda: outer_netcheck.POLICY_WARN)

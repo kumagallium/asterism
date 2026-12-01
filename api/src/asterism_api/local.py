@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
-from asterism import record_store, records, substrate
+from asterism import outer_netcheck, record_store, records, substrate
 from asterism import subjects as subjects_mod
 from asterism.dataset_summary import DEMO_DATASET_ID
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
@@ -172,6 +172,7 @@ def local_env(
     *,
     mcp_url: str | None = None,
     outer_url: str | None = None,
+    outer_net_policy: str | None = None,
 ) -> dict[str, str]:
     """Env defaults for a local run, applied with ``setdefault`` (user wins).
 
@@ -193,6 +194,9 @@ def local_env(
         "ASTERISM_INNER_STORE_URL": oxigraph_url,
         # 外側のストア（公開済みの写し）。起きていないときは入れない（外側なし）。
         **({"ASTERISM_OUTER_STORE_URL": outer_url} if outer_url else {}),
+        # 外側が外へつなげない物かの確かめの方針（require＝確かめられたときだけ口を開ける・
+        # warn＝開発の形だけ）。指定が無ければ入れない（api の既定＝require）。
+        **({"ASTERISM_OUTER_NET_POLICY": outer_net_policy} if outer_net_policy else {}),
         "ASTERISM_API_TOKEN": token,
         "ASTERISM_EXPOSE_RAW_SPARQL": "1",
         "ASTERISM_ALLOW_PRIVATE_LLM_BASE": "1",
@@ -431,6 +435,63 @@ def find_oxigraph_binary() -> str | None:
     return shutil.which("oxigraph")
 
 
+OUTER_BIN_ENV = "ASTERISM_OXIGRAPH_OUTER_BIN"
+NET_POLICY_ENV = "ASTERISM_OUTER_NET_POLICY"
+
+
+def resolve_outer_net_policy(environ: Any = None) -> str:
+    """外側の確かめの方針（``require``／``warn``）。
+
+    * 製品の入口（デスクトップの殻）は ``ASTERISM_OUTER_NET_POLICY=require`` を明示して渡し、
+      HTTP クライアントなしの外側用バイナリ（``ASTERISM_OXIGRAPH_OUTER_BIN``）の在りかも渡す。
+    * 明示が無いとき: 外側用バイナリが渡されていれば ``require``（束ねた形）。無ければ ``warn``
+      （手元で ``asterism-local`` を公式の Oxigraph で起こす開発の形）。
+    * 読めない値は ``require``（閉じる側）。
+    """
+    env = os.environ if environ is None else environ
+    raw = (env.get(NET_POLICY_ENV) or "").strip().lower()
+    if raw in (outer_netcheck.POLICY_REQUIRE, outer_netcheck.POLICY_WARN):
+        return raw
+    if raw:
+        return outer_netcheck.POLICY_REQUIRE
+    if (env.get(OUTER_BIN_ENV) or "").strip():
+        return outer_netcheck.POLICY_REQUIRE
+    return outer_netcheck.POLICY_WARN
+
+
+def find_outer_oxigraph_binary(
+    inner_binary: str, policy: str, environ: Any = None
+) -> str | None:
+    """外側の子を起こす Oxigraph。HTTP クライアントなしの物（``ASTERISM_OXIGRAPH_OUTER_BIN``）。
+
+    * 渡されて在る → それ。
+    * 渡されたが無い・渡されていない → ``require`` なら **None**
+      （外側を起こさない＝外側の口は開かない）。``warn``（開発の形）なら、内側と同じ公式の物で
+      起こして警告する。
+    """
+    env = os.environ if environ is None else environ
+    override = (env.get(OUTER_BIN_ENV) or "").strip()
+    if override:
+        path = Path(override).expanduser()
+        if path.is_file():
+            return str(path)
+        logger.error("outer store: %s is set but not a file (%s)", OUTER_BIN_ENV, path.name)
+    if policy == outer_netcheck.POLICY_REQUIRE:
+        logger.error(
+            "outer store: the HTTP-client-less Oxigraph (%s) is required but not available — "
+            "the outer store is not started, so the outer door stays closed",
+            OUTER_BIN_ENV,
+        )
+        return None
+    logger.warning(
+        "outer store: using the same Oxigraph build as the inner store (dev form). It can reach "
+        "other servers with SPARQL SERVICE/LOAD; the bundled app uses a build without an HTTP "
+        "client (set %s to try it)",
+        OUTER_BIN_ENV,
+    )
+    return inner_binary
+
+
 def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -569,6 +630,8 @@ class OuterSupervisor:
                 continue  # 次の周期でもう一度
             self.child = child
             self.restarts += 1
+            # 差し替わった物の「外へつなげない」を、覚えたまま信じない（次の確認で取り直す）
+            outer_netcheck.note_store_replaced()
             logger.info("outer store restarted at %s", url)
 
     def stop(self) -> None:
@@ -1493,6 +1556,7 @@ def main(argv: list[str] | None = None) -> int:
     outer_url: str | None = (
         args.outer_store_url or (os.environ.get("ASTERISM_OUTER_STORE_URL") or "").strip() or None
     )
+    outer_net_policy = resolve_outer_net_policy()
     child: subprocess.Popen[bytes] | None = None
     outer_child: subprocess.Popen[bytes] | None = None
     outer_supervisor: OuterSupervisor | None = None
@@ -1517,14 +1581,24 @@ def main(argv: list[str] | None = None) -> int:
         )
         # 2 つ目の子（外側）。URL が明示されていなければ起こす。起きなければ外側なしで続ける。
         if not outer_url:
-            outer_url, outer_child = spawn_outer_store(binary, home)
-            if outer_child is not None and outer_url:
-                outer_supervisor = OuterSupervisor(binary, home, outer_url, outer_child)
-                outer_supervisor.start()
+            outer_binary = find_outer_oxigraph_binary(binary, outer_net_policy)
+            if outer_binary is not None:
+                outer_url, outer_child = spawn_outer_store(outer_binary, home)
+                if outer_child is not None and outer_url:
+                    outer_supervisor = OuterSupervisor(outer_binary, home, outer_url, outer_child)
+                    outer_supervisor.start()
 
     mcp_url = None if args.no_mcp else f"http://127.0.0.1:{args.port}{MCP_PATH}"
     apply_env_defaults(
-        local_env(home, oxigraph_url, token, mcp_url=mcp_url, outer_url=outer_url), os.environ
+        local_env(
+            home,
+            oxigraph_url,
+            token,
+            mcp_url=mcp_url,
+            outer_url=outer_url,
+            outer_net_policy=outer_net_policy,
+        ),
+        os.environ,
     )
 
     ui_dist = find_ui_dist(args.ui_dist)

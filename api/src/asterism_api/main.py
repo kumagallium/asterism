@@ -55,6 +55,7 @@ from asterism import (
     documents,
     grounding,
     outer_marks,
+    outer_netcheck,
     relation_catalog,
     reshape,
     shapes,
@@ -1875,9 +1876,18 @@ def make_outer_hub_builder(registry_root: Path) -> HubBuilder:
     return build
 
 
-async def _outer_startup_sync(mirror: OuterMirror) -> None:
-    """起動時に外側を合わせる（出来た印が無ければ全部を作る）。失敗は警告して続ける。"""
+async def _outer_startup_sync(
+    mirror: OuterMirror, guard: outer_netcheck.OuterNetGuard | None = None
+) -> None:
+    """起動時に外側を合わせる（出来た印が無ければ全部を作る）。失敗は警告して続ける。
+
+    先に、外側の Oxigraph が外へつなげない物かを確かめる（写す役の側・契約 §11.2）。"""
     t0 = time.monotonic()
+    if guard is not None:
+        try:
+            await guard.check(force=True)
+        except Exception:
+            logger.warning("outer store: net check failed to run (continuing)", exc_info=True)
     try:
         res = await mirror.ensure_built()
         logger.info(
@@ -3142,6 +3152,17 @@ class Settings:
         self.oxigraph_url = self.inner_store_url
         # 外側のストア（公開済みの写し）。無ければ None＝外側なし。
         self.outer_store_url = (e.get("ASTERISM_OUTER_STORE_URL") or "").strip() or None
+        # 外側の Oxigraph が外へつなげない物か、の確かめの方針（P0 Step 4d・契約 §11.2）。
+        # ``require``＝つなげないと確かめられたときだけ外側の口を開ける。``warn``＝警告だけで開ける
+        # （開発の形だけ）。**指定が無い・読めない値は ``require``**（既定は閉じる）。製品の入口
+        # （デスクトップの殻・サーバの compose）は ``require`` を明示して渡し、``warn`` を渡すのは
+        # 開発の入口（開発のスクリプト・手元の ``asterism-local``）だけ。
+        _np = (e.get("ASTERISM_OUTER_NET_POLICY") or "").strip().lower()
+        self.outer_net_policy: str = (
+            _np
+            if _np in (outer_netcheck.POLICY_REQUIRE, outer_netcheck.POLICY_WARN)
+            else outer_netcheck.UNSET_POLICY()
+        )
         # 起動時の印の検査で、ストアがまだ起きていないときに待つ秒数（compose ではアプリ本体が
         # ストアより先に立ち上がりうる）。印が合わないことは待たずに失敗する。
         self.store_wait_s = float(e.get("ASTERISM_STORE_WAIT_S", "20"))
@@ -6213,7 +6234,11 @@ def build_app(
         outer_writer: OuterStoreWriter | None = None
         outer_mirror: OuterMirror | None = None
         outer_reader_client: OxigraphClient | None = None
+        outer_guard: outer_netcheck.OuterNetGuard | None = None
         if cfg.outer_store_url:
+            # 外側が外へつなげない物かの確かめ（写す役の側）。戸口には答えだけを渡す。
+            outer_guard = outer_netcheck.OuterNetGuard(cfg.outer_store_url, cfg.outer_net_policy)
+            app.state.outer_door.set_gate(outer_guard)
             outer_writer = OuterStoreWriter.wrap(
                 OxigraphClient(OxigraphConfig(base_url=cfg.outer_store_url))
             )
@@ -6388,7 +6413,7 @@ def build_app(
         if outer_mirror is not None:
             outer_marks.attach_mirror(client, outer_mirror)
             outer_task = asyncio.create_task(
-                _outer_startup_sync(outer_mirror), name="asterism-outer-startup"
+                _outer_startup_sync(outer_mirror, outer_guard), name="asterism-outer-startup"
             )
         stop = asyncio.Event()
         task: asyncio.Task[None] | None = None
@@ -6424,6 +6449,7 @@ def build_app(
         app.state.inner = InnerStore.wrap(client)
         app.state.outer_writer = outer_writer
         app.state.outer_mirror = outer_mirror
+        app.state.outer_guard = outer_guard
         app.state.outer_task = outer_task
         app.state.startup_fixes = startup_fixes
         app.state.watcher_cfg = watcher_cfg
@@ -6646,6 +6672,11 @@ def build_app(
         try:
             rep = await mirror.check(deep=deep)
             rep["sync_error_detail"] = mirror.last_error  # 鍵つきの口だけに出す詳しい文
+            guard: outer_netcheck.OuterNetGuard | None = getattr(app.state, "outer_guard", None)
+            if guard is not None:
+                # 外側が外へつなげない物かの確かめ（鍵つきの口だけに詳しい文を出す）
+                await guard.check()
+                rep["net_check"] = guard.describe()
             return JSONResponse(rep)
         except Exception as exc:
             raise _outer_unreachable(exc) from exc
@@ -6668,6 +6699,11 @@ def build_app(
             res = await mirror.rebuild()
         except Exception as exc:
             raise _outer_unreachable(exc) from exc
+        finally:
+            # 作り直しのあとも確かめを効かせる（覚えた結果を捨てて、次の口の確認で取り直す）
+            guard: outer_netcheck.OuterNetGuard | None = getattr(app.state, "outer_guard", None)
+            if guard is not None:
+                guard.reset()
         return JSONResponse(res.as_dict())
 
     @app.get("/health")

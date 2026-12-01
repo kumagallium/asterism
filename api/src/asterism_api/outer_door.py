@@ -39,7 +39,7 @@ import sys
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Any, Final
+from typing import Any, Final, Protocol
 from urllib.parse import parse_qs
 
 import httpx
@@ -451,6 +451,18 @@ def apply_scope(query: str, shape: QueryShape, default: list[str], named: list[s
 # 外側の旗から範囲を作る
 
 
+class OuterGate(Protocol):
+    """外側の口を開けてよいかを答える物（外側のストアが外へつなげないかの確かめ・写す役の側）。"""
+
+    async def state(self) -> str | None:
+        """開けてよければ None、閉じるなら印の語。"""
+        ...
+
+    def reset(self) -> None:
+        """覚えた結果を捨てる（外側が届かなかったとき）。"""
+        ...
+
+
 @dataclass(frozen=True)
 class OuterView:
     """外側の今の姿。``state`` が ``ok`` のときだけ範囲が意味を持つ。"""
@@ -738,6 +750,9 @@ class OuterDoor:
                 )
                 self._owns = True
         self._active = 0
+        # 外側が「外へつなげない」物と確かめられているか（P0 Step 4d）。確かめる役（写す役の側）が
+        # 起動で ``set_gate`` する。戸口は答え（印の語）を受け取るだけで、確かめには関わらない。
+        self._gate: OuterGate | None = None
         # 読みの枠は呼び手で分ける（外の呼び手が枠を埋めても、アプリの中の呼び手は待たされない）
         self._pool = _ParsePool(settings.parse_workers, settings.parse_queue)
         self._pool_internal = _ParsePool(settings.parse_workers_internal, settings.parse_queue_internal)
@@ -751,9 +766,33 @@ class OuterDoor:
 
     # -- 状態 -------------------------------------------------------------------------------
 
+    def set_gate(self, gate: OuterGate | None) -> None:
+        self._gate = gate
+
     async def view(self) -> OuterView:
         if self._client is None:
             return OuterView("unset", detail="外側のストアが設定されていない")
+        view = await self._view_of_store()
+        if self._gate is None:
+            return view
+        if view.state == "down":
+            # 届かない間に差し替わったかもしれない物の「つなげない」を、覚えたままにしない
+            self._gate.reset()
+            return view
+        if view.state != "ok":
+            return view
+        # 外側が出来ていても、「外へつなげない」と確かめられるまでは開けない（製品の形）。
+        # 区分の語（net_pending／net_open／net_unknown）は ``/health`` の ``outer_store`` に出る。
+        try:
+            blocked = await self._gate.state()
+        except Exception:
+            blocked = "net_unknown"
+        if blocked is not None:
+            return OuterView(blocked, detail="外側のストアが外へつなげないと確かめられていない")
+        return view
+
+    async def _view_of_store(self) -> OuterView:
+        assert self._client is not None
         try:
             r = await self._client.post(
                 "/query",
