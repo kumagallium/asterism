@@ -644,6 +644,9 @@ class OuterSupervisor:
             if self.child.poll() is None:
                 continue
             logger.warning("outer store exited (code %s) — restarting", self.child.returncode)
+            # 終わったと分かった時点で、覚えた「外へつなげない」を無効にする（起こし直すまでの間も、
+            # 古い結果を使わない）。起こし直した後にも、もう 1 度進める（別の物に替わったかもしれない）。
+            outer_netcheck.note_store_replaced()
             url, child = spawn_outer_store(self._binary, self._home, port=self._port)
             if child is None:
                 continue  # 次の周期でもう一度

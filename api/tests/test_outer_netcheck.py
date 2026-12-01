@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import os
 import socket
 import threading
 import time
@@ -30,88 +31,113 @@ from asterism_api.main import Settings, build_app
 from tests.outer_real import Proc, nohttp_binary, oxigraph_binary
 
 # ---------------------------------------------------------------------------
-# 1. 固定の返事（本物の Oxigraph から取った実物。0.5.9 と 0.5.13 で言い回しは同じ（2026-12-01 に取り直した）。
-# 宛先は閉じた loopback のポート）
+# 1. 固定の返事（本物の Oxigraph から取った実物。0.5.9 と 0.5.13 で言い回しは同じ）。
+#    **判定は文言を使わない**: 文言を別の文に替えた返事でも、判定は変わらない事を確かめる。
 
-#: 公式の物（HTTP クライアントあり）。接続の失敗の文になる
-OFFICIAL_LOAD = nc.ProbeReply(500, "Connection refused (os error 61)")
-OFFICIAL_SERVICE = nc.ProbeReply(500, "Connection refused (os error 61)")
-#: 公式の物が、api の握る受け口（つながれて何も返さずに閉じる）につないだとき（loopback の外側の形）
+#: 公式の物（HTTP クライアントあり）。受け口につないで、閉じられた（loopback の形）
 OFFICIAL_LOAD_SINK = nc.ProbeReply(500, "Connection reset by peer (os error 54)")
 OFFICIAL_SERVICE_SINK = nc.ProbeReply(500, "Connection reset by peer (os error 54)")
-#: HTTP クライアントなしの物。機能が無い、という文になる
+#: 公式の物が、閉じたポートへつないだとき（旧い作り。診断の参考）
+OFFICIAL_LOAD = nc.ProbeReply(500, "Connection refused (os error 61)")
+OFFICIAL_SERVICE = nc.ProbeReply(500, "Connection refused (os error 61)")
+#: HTTP クライアントなしの物
 NOHTTP_LOAD = nc.ProbeReply(500, "HTTP client is not available. Enable the feature 'http-client'")
 NOHTTP_SERVICE = nc.ProbeReply(500, "The service <http://127.0.0.1:56134/sparql> is not supported")
+#: どの文言でもない、別の文に替えた誤りの返事
+OTHER_LOAD = nc.ProbeReply(500, "totally different wording v9")
+OTHER_SERVICE = nc.ProbeReply(400, "別の言い回し")
 
 
-def test_replies_of_the_official_build_mean_open() -> None:
-    v = nc.verdict_of(OFFICIAL_LOAD, OFFICIAL_SERVICE)
-    assert (v.kind, v.load, v.service) == (nc.OPEN, nc.OPEN, nc.OPEN)
-
-
-def test_replies_of_the_official_build_against_the_sink_mean_open() -> None:
-    assert nc.verdict_of(OFFICIAL_LOAD_SINK, OFFICIAL_SERVICE_SINK, sink_hits=2).kind == nc.OPEN
-    assert nc.verdict_of(OFFICIAL_LOAD_SINK, OFFICIAL_SERVICE_SINK).kind == nc.OPEN  # 文言だけでも
-
-
-def test_replies_of_the_no_http_build_mean_sealed() -> None:
+def test_sealed_needs_no_sink_hit_two_errors_and_a_store_that_answers() -> None:
     v = nc.verdict_of(NOHTTP_LOAD, NOHTTP_SERVICE)
-    assert (v.kind, v.load, v.service) == (nc.SEALED, nc.SEALED, nc.SEALED)
+    assert (v.kind, v.load, v.service) == (nc.SEALED, "rejected", "rejected")
 
 
-def test_one_open_side_is_enough_to_say_open() -> None:
-    assert nc.verdict_of(NOHTTP_LOAD, OFFICIAL_SERVICE).kind == nc.OPEN
-    assert nc.verdict_of(OFFICIAL_LOAD, NOHTTP_SERVICE).kind == nc.OPEN
+def test_the_wording_never_changes_the_verdict() -> None:
+    """文言を別の文に替えても（5xx でも 4xx でも）判定は同じ。文言が公式の物の物でも、同じ。"""
+    for load, service in (
+        (NOHTTP_LOAD, NOHTTP_SERVICE),
+        (OTHER_LOAD, OTHER_SERVICE),
+        (OFFICIAL_LOAD, OFFICIAL_SERVICE),  # 公式の「接続できない」の文でも、受け口 0 回＋誤り＋生きている＝sealed
+        (nc.ProbeReply(500, ""), nc.ProbeReply(503, "")),
+    ):
+        assert nc.verdict_of(load, service).kind == nc.SEALED, (load, service)
+        assert nc.verdict_of(load, service, sink_hits=1).kind == nc.OPEN, (load, service)
 
 
-def test_a_request_that_went_through_means_open() -> None:
-    # LOAD が 2xx（SILENT なしで失敗するはずの物が通った）・SERVICE が 200 で返った
+def test_a_sink_hit_means_open_whatever_the_replies_say() -> None:
+    assert nc.verdict_of(NOHTTP_LOAD, NOHTTP_SERVICE, sink_hits=1).kind == nc.OPEN
+    assert nc.verdict_of(OFFICIAL_LOAD_SINK, OFFICIAL_SERVICE_SINK, sink_hits=2).kind == nc.OPEN
+
+
+def test_a_request_that_succeeded_means_open() -> None:
     assert nc.verdict_of(nc.ProbeReply(204, ""), NOHTTP_SERVICE).kind == nc.OPEN
     assert nc.verdict_of(NOHTTP_LOAD, nc.ProbeReply(200, '{"head":{},"boolean":true}')).kind == nc.OPEN
 
 
 @pytest.mark.parametrize(
-    ("load", "service"),
+    ("load", "service", "kw"),
     [
-        (nc.ProbeReply(None, error="ConnectError"), NOHTTP_SERVICE),  # 届かない
-        (NOHTTP_LOAD, nc.ProbeReply(None, error="timeout")),
-        (nc.ProbeReply(500, "something else"), NOHTTP_SERVICE),  # 想定外の返事
-        (NOHTTP_LOAD, nc.ProbeReply(500, "")),
-        (nc.ProbeReply(404, "not found"), nc.ProbeReply(404, "not found")),
-        (nc.ProbeReply(None, error="timeout"), nc.ProbeReply(None, error="timeout")),
-        # 機能が無い文でも、状態が 5xx でなければ信じない
-        (nc.ProbeReply(400, "HTTP client is not available"), NOHTTP_SERVICE),
+        (nc.ProbeReply(None, error="ConnectError"), NOHTTP_SERVICE, {}),  # 届かない
+        (NOHTTP_LOAD, nc.ProbeReply(None, error="timeout"), {}),
+        (nc.ProbeReply(None, error="timeout"), nc.ProbeReply(None, error="timeout"), {}),
+        (nc.ProbeReply(302, ""), NOHTTP_SERVICE, {}),  # 想定外の返事
+        (NOHTTP_LOAD, NOHTTP_SERVICE, {"store_alive": False}),  # 落ちていて 0 回、を sealed にしない
+        (NOHTTP_LOAD, NOHTTP_SERVICE, {"store_alive": None}),
+        (NOHTTP_LOAD, NOHTTP_SERVICE, {"sink_armed": False}),  # 受け口を握れていない
     ],
 )
-def test_unexpected_or_unreachable_replies_are_unknown_never_sealed(
-    load: nc.ProbeReply, service: nc.ProbeReply
-) -> None:
-    assert nc.verdict_of(load, service).kind == nc.UNKNOWN
+def test_unexpected_or_unreachable_is_unknown_never_sealed(load: nc.ProbeReply, service: nc.ProbeReply, kw: dict) -> None:
+    assert nc.verdict_of(load, service, **kw).kind == nc.UNKNOWN
 
 
-def test_probe_statements_go_nowhere_but_a_closed_loopback_port() -> None:
-    port = nc.closed_loopback_port()
-    load, service = nc.probe_statements(port)
-    assert load == f"LOAD <http://127.0.0.1:{port}/asterism-net-check>"
-    assert service.startswith(f"ASK {{ SERVICE <http://127.0.0.1:{port}/sparql>")
+def test_probe_statements_name_only_the_sink_and_write_nothing() -> None:
+    load, service = nc.probe_statements("127.0.0.1", 4242)
+    assert load == "LOAD <http://127.0.0.1:4242/asterism-net-check>"
+    assert service.startswith("ASK { SERVICE <http://127.0.0.1:4242/sparql>")
+    assert "[::1]:9" in nc.probe_statements("::1", 9)[0]
     for text in (load, service):
-        assert "SILENT" not in text.upper()
-        assert "INTO" not in text.upper()  # 何も書かない形（機能が在っても、閉じたポートで終わる）
-    # そのポートは、取った時点で閉じている
-    with socket.socket() as s:
-        assert s.connect_ex(("127.0.0.1", port)) != 0
+        assert "SILENT" not in text.upper() and "INTO" not in text.upper()
 
 
-def test_the_probe_never_names_any_host_other_than_loopback() -> None:
-    src = Path(nc.__file__).read_text()
-    # 宛先の組み立ては 127.0.0.1 の 1 か所だけ（http(s):// の文字列の定数は、その 1 つだけ）
-    hosts = {
-        node.value
-        for node in ast.walk(ast.parse(src))
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "://" in node.value
-    }
-    assert all("127.0.0.1" in h for h in hosts if h.startswith("http")), hosts
-    assert "http://127.0.0.1:" in src
+def test_the_verdict_logic_has_no_wording_in_it() -> None:
+    """判定のコードに、返事の文言の語が無い（診断の欄にだけ残る）。"""
+    src = Path(nc.__file__).read_text().lower()
+    for w in ("http client is not available", "is not supported", "connection refused", "_sealed_words", "_attempt_markers"):
+        assert w not in src, w
+
+
+@pytest.mark.parametrize(
+    ("url", "loopback"),
+    [
+        ("http://127.0.0.1:7878", True),
+        ("http://127.0.0.2:7878", True),  # 127.0.0.0/8 の全部
+        ("http://127.255.255.254:1", True),
+        ("http://localhost:1", True),
+        ("http://[::1]:1", True),
+        ("http://0.0.0.0:1", False),  # どこでもない住所は loopback ではない
+        ("http://oxigraph-outer:7878", False),
+        ("http://10.1.2.3:7878", False),
+        ("http://[2001:db8::1]:1", False),
+    ],
+)
+def test_loopback_detection(url: str, loopback: bool) -> None:
+    assert nc.is_loopback_url(url) is loopback
+
+
+def test_unspecified_store_host_is_a_config_error_and_unknown() -> None:
+    v = asyncio.run(nc.run_probe("http://0.0.0.0:1"))
+    assert v.kind == nc.UNKNOWN and v.note == "sink_unspecified_store_host"
+
+
+def test_resolve_sink_host_forms() -> None:
+    assert nc.resolve_sink_host("http://127.0.0.1:1") == ("127.0.0.1", "loopback")
+    assert nc.resolve_sink_host("http://[::1]:1") == ("::1", "loopback")
+    assert nc.resolve_sink_host("http://localhost:1")[0] == "127.0.0.1"
+    assert nc.resolve_sink_host("http://oxigraph-outer.invalid:7878", "10.9.8.7") == ("10.9.8.7", "override")
+    host, why = nc.resolve_sink_host("http://oxigraph-outer.invalid:7878")  # 解決できない名前
+    assert host is None and why.startswith("sink_")
+    assert nc.resolve_sink_host("http://oxigraph-outer.invalid:7878", "0.0.0.0")[0] is None
 
 
 # -- 覚え方（ガード） ----------------------------------------------------------
@@ -128,7 +154,7 @@ class _Fake:
 
 
 SEALED_V = nc.verdict_of(NOHTTP_LOAD, NOHTTP_SERVICE)
-OPEN_V = nc.verdict_of(OFFICIAL_LOAD, OFFICIAL_SERVICE)
+OPEN_V = nc.verdict_of(OFFICIAL_LOAD_SINK, OFFICIAL_SERVICE_SINK, sink_hits=2)
 UNKNOWN_V = nc.verdict_of(nc.ProbeReply(None, error="x"), nc.ProbeReply(None, error="x"))
 
 
@@ -278,6 +304,12 @@ def _all_quads(p: Proc) -> list[tuple[str, str, str, str]]:
     )
 
 
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
 def _graph_names(p: Proc) -> list[str]:
     rows = p.select("SELECT DISTINCT ?g WHERE { GRAPH ?g {} }")
     return sorted(r["g"]["value"] for r in rows)
@@ -291,7 +323,7 @@ def test_official_build_is_verdict_open_and_probe_stays_on_loopback(
     before = (_all_quads(outer), _graph_names(outer))
     v = asyncio.run(nc.run_probe(outer.url))
     assert v.kind == nc.OPEN, v.detail
-    assert (v.load, v.service) == (nc.OPEN, nc.OPEN)
+    assert (v.load, v.service) == ("rejected", "rejected") and v.sink_hits >= 1
     # 受け口（開いている loopback のポート）には、何も来ない＝宛先は別の閉じたポートだった
     time.sleep(0.3)
     assert decoy.hits == 0
@@ -311,8 +343,7 @@ def test_probe_replies_of_the_official_build_match_the_fixed_values(real_pair: t
 
 
 def test_probe_when_the_store_is_not_reachable_is_unknown() -> None:
-    port = nc.closed_loopback_port()
-    v = asyncio.run(nc.run_probe(f"http://127.0.0.1:{port}"))
+    v = asyncio.run(nc.run_probe(f"http://127.0.0.1:{_free_port()}"))
     assert v.kind == nc.UNKNOWN
 
 
@@ -655,7 +686,7 @@ def test_door_forgets_a_remembered_check_when_the_outer_store_is_not_reachable()
     from asterism_api.outer_door import DoorSettings, OuterDoor
 
     async def go() -> tuple[str, _RecordingGate]:
-        door = OuterDoor(DoorSettings.from_env(f"http://127.0.0.1:{nc.closed_loopback_port()}"))
+        door = OuterDoor(DoorSettings.from_env(f"http://127.0.0.1:{_free_port()}"))
         gate = _RecordingGate(None)
         door.set_gate(gate)
         try:
@@ -730,7 +761,7 @@ def _server_env(tmp: Path, url: str, **extra: str) -> dict[str, str]:
 
 
 def test_uvicorn_factory_start_fails_with_warn_and_no_dev_mark(tmp_path: Path) -> None:
-    url = f"http://127.0.0.1:{nc.closed_loopback_port()}"
+    url = f"http://127.0.0.1:{_free_port()}"
     app = build_app(Settings(_server_env(tmp_path, url, ASTERISM_OUTER_NET_POLICY="warn")), start_watcher=False)
     with pytest.raises(nc.NetPolicyRefused), TestClient(app):
         pass
@@ -820,30 +851,21 @@ class _Attacker:
 
 
 @pytest.mark.parametrize("mode", ["err500", "ttl"])
-def test_a_squatter_on_the_destination_port_cannot_make_the_official_build_sealed(
-    real_pair: tuple[Proc, Proc], monkeypatch: pytest.MonkeyPatch, mode: str
-) -> None:
+def test_a_squatter_cannot_make_the_official_build_sealed(real_pair: tuple[Proc, Proc], mode: str) -> None:
     """旧い作り（閉じたポートを取ってから使う）では、そのポートを先取りした偽の受け口の 500／200 で
-    公式の物が sealed と判定された／外側に 1 文書かれた。いまは api が受け口を握るので、先取りできない。"""
+    公式の物が sealed と判定された／外側に 1 文書かれた。いまは api が受け口を握る（宛先は api が先に握った
+    ポートなので、先取りできない）。別に待っている偽の受け口には何も行かない。"""
     _inner, outer = real_pair
     attacker = _Attacker(mode)
     try:
-        # 旧い作りが「閉じたポート」を取る場所を、攻撃者のポートにする（先取りの再現）
-        monkeypatch.setattr(nc, "closed_loopback_port", lambda: attacker.port)
         before = (_all_quads(outer), _graph_names(outer))
         v = asyncio.run(nc.run_probe(outer.url))
         assert v.kind == nc.OPEN, v.detail
         assert v.sink_hits >= 1
-        assert attacker.hits == 0  # 攻撃者の受け口には、何も行かない
+        assert attacker.hits == 0
         assert (_all_quads(outer), _graph_names(outer)) == before  # 外側に何も書かれていない
     finally:
         attacker.close()
-
-
-def test_a_hit_on_the_sink_means_open_whatever_the_replies_say() -> None:
-    """偽られた「つなげない」の文でも、受け口につながれたら open（文言に依らない）。"""
-    assert nc.verdict_of(NOHTTP_LOAD, NOHTTP_SERVICE, sink_hits=1).kind == nc.OPEN
-    assert nc.verdict_of(NOHTTP_LOAD, NOHTTP_SERVICE, sink_hits=0).kind == nc.SEALED
 
 
 def test_nohttp_build_never_touches_the_sink(real_pair_nohttp: tuple[Proc, Proc]) -> None:
@@ -852,20 +874,127 @@ def test_nohttp_build_never_touches_the_sink(real_pair_nohttp: tuple[Proc, Proc]
     assert v.kind == nc.SEALED and v.sink_hits == 0
 
 
-def test_non_loopback_outer_url_uses_the_closed_port_form(monkeypatch: pytest.MonkeyPatch) -> None:
-    """compose の形（外側が別のコンテナ）は、受け口を握らず、いま閉じているポートを宛先にする。"""
-    assert nc.is_loopback_url("http://127.0.0.1:7878") and nc.is_loopback_url("http://localhost:1")
-    assert not nc.is_loopback_url("http://oxigraph-outer:7878")
-    seen: list[str] = []
+def test_the_sink_is_closed_after_the_probe_and_leaks_no_fd(real_pair: tuple[Proc, Proc], monkeypatch: pytest.MonkeyPatch) -> None:
+    """確かめのあと、受け口のポートへつなぐと断られる・fd が増えない（受け口を閉じ忘れない）。"""
+    _inner, outer = real_pair
+    made: list[nc._Sink] = []
+    real = nc._Sink
 
-    async def fake_post(client: object, path: str, ctype: str, text: str) -> nc.ProbeReply:
-        seen.append(text)
-        return NOHTTP_LOAD if path == "/update" else NOHTTP_SERVICE
+    class Rec(real):  # type: ignore[valid-type, misc]
+        def __init__(self, host: str) -> None:
+            super().__init__(host)
+            made.append(self)
 
-    monkeypatch.setattr(nc, "_post", fake_post)
-    monkeypatch.setattr(nc, "closed_loopback_port", lambda: 54321)
-    v = asyncio.run(nc.run_probe("http://oxigraph-outer:7878"))
-    assert v.kind == nc.SEALED and all(":54321/" in t for t in seen)
+    monkeypatch.setattr(nc, "_Sink", Rec)
+    asyncio.run(nc.run_probe(outer.url))  # 1 回目（接続の仕組みの初期化を済ませる）
+    before = len(os.listdir("/dev/fd"))
+    for _ in range(5):
+        asyncio.run(nc.run_probe(outer.url))
+    assert len(os.listdir("/dev/fd")) <= before
+    for sink in made:
+        with socket.socket() as s:
+            assert s.connect_ex((sink.host, sink.port)) != 0, "受け口が閉じていない"
+
+
+# -- 外側が別の網にいる形（compose の模し）: LAN の住所で外側を指す --------------------------
+
+
+def _lan_ip() -> str | None:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))  # 要求は送らない（経路の選択だけ）
+            ip = str(s.getsockname()[0])
+    except OSError:
+        return None
+    return None if ip.startswith("127.") or ip == "0.0.0.0" else ip
+
+
+needs_lan = pytest.mark.skipif(_lan_ip() is None, reason="LAN の住所が無い（compose の模しが組めない）")
+
+
+@needs_lan
+def test_lan_form_official_build_is_open_via_the_sink(tmp_path: Path) -> None:
+    """compose の形: 外側を LAN の住所で指す。api は外側から届く自分の住所で受け口を握り、公式の物は
+    そこへつなぐ（open）。文言は使わない。"""
+    if oxigraph_binary() is None:
+        pytest.skip("no oxigraph binary")
+    lan = _lan_ip()
+    assert lan is not None
+    outer = Proc(tmp_path / "o", lan_ip=lan)
+    try:
+        assert not nc.is_loopback_url(outer.url)
+        assert nc.resolve_sink_host(outer.url) == (lan, "route")
+        v = asyncio.run(nc.run_probe(outer.url))
+        assert v.kind == nc.OPEN and v.sink_hits >= 1, v.detail
+    finally:
+        outer.stop()
+
+
+@needs_lan
+def test_lan_form_nohttp_build_is_sealed(tmp_path: Path) -> None:
+    nb = nohttp_binary()
+    if nb is None:
+        pytest.skip("HTTP クライアントなしの Oxigraph が無い（ASTERISM_OXIGRAPH_OUTER_BIN）")
+    lan = _lan_ip()
+    assert lan is not None
+    outer = Proc(tmp_path / "o", binary=nb, lan_ip=lan)
+    try:
+        v = asyncio.run(nc.run_probe(outer.url))
+        assert v.kind == nc.SEALED and v.sink_hits == 0 and v.store_alive is True, v.detail
+    finally:
+        outer.stop()
+
+
+class _FixedTextStore:
+    """別のプロセス（のつもりの別スレッド）が、LAN の住所で、決まった文を返すだけの偽の外側。
+    ふつうの問い（``ASK {}``）にも同じ文を返す（＝生きている外側ではない）。"""
+
+    def __init__(self, host: str) -> None:
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a: object) -> None:
+                pass
+
+            def _do(self) -> None:
+                n = int(self.headers.get("Content-Length") or 0)
+                if n:
+                    self.rfile.read(n)
+                body = b"HTTP client is not available. Enable the feature 'http-client' The service <x> is not supported"
+                self.send_response(500)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = _do
+
+        class Sv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+
+        self.srv = Sv((host, 0), H)
+        self.url = f"http://{host}:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+@needs_lan
+def test_lan_form_a_process_that_only_returns_the_sealed_wording_is_not_sealed() -> None:
+    """旧い作りは、compose の形（受け口なし）で、文言だけで sealed と決めた。決まった文を返すだけの
+    別のプロセスは、ふつうの問いに答えないので、いまは sealed にならない（unknown）。"""
+    lan = _lan_ip()
+    assert lan is not None
+    fake = _FixedTextStore(lan)
+    try:
+        v = asyncio.run(nc.run_probe(fake.url))
+        assert v.kind == nc.UNKNOWN and v.store_alive is False, v.detail
+    finally:
+        fake.close()
+
+
+def test_unresolvable_other_network_store_is_unknown_not_sealed() -> None:
+    v = asyncio.run(nc.run_probe("http://oxigraph-outer.invalid:7878"))
+    assert v.kind == nc.UNKNOWN and v.note.startswith("sink_")
 
 
 # ---------------------------------------------------------------------------
@@ -986,3 +1115,276 @@ def test_startup_checks_before_the_first_sync() -> None:
 
     asyncio.run(_outer_startup_sync(_Mirror(), _Guard()))  # type: ignore[arg-type]
     assert log == ["check(force=True)", "sync"]
+
+
+# ---------------------------------------------------------------------------
+# 8. 確かめの全体の期限・猶予・取り消し・1 本に絞る
+
+
+def test_check_has_an_overall_deadline_and_becomes_unknown() -> None:
+    async def hang(url: str) -> nc.Verdict:
+        await asyncio.sleep(60)
+        return SEALED_V
+
+    guard = nc.OuterNetGuard("http://127.0.0.1:1", "require", probe=hang, deadline_s=0.2)
+    t0 = time.monotonic()
+    v = asyncio.run(guard.check())
+    assert v.kind == nc.UNKNOWN and v.note == "deadline" and time.monotonic() - t0 < 5
+
+
+def test_drip_feeding_store_cannot_hold_the_check_open() -> None:
+    """本文を少しずつ送り続ける外側でも、期限で取り消されて unknown になり、受け口も閉じる。"""
+
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *a: object) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            n = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(n)
+            self.send_response(500)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            for _ in range(100):
+                try:
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                    time.sleep(0.3)
+                except OSError:
+                    return
+
+    class Sv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        daemon_threads = True
+
+    srv = Sv(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        guard = nc.OuterNetGuard(f"http://127.0.0.1:{srv.server_address[1]}", "require", deadline_s=1.0)
+        before = len(os.listdir("/dev/fd"))
+        t0 = time.monotonic()
+        v = asyncio.run(guard.check())
+        assert v.kind == nc.UNKNOWN and time.monotonic() - t0 < 6
+        assert len(os.listdir("/dev/fd")) <= before + 2
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_an_old_result_is_used_only_within_the_grace_then_the_door_closes() -> None:
+    now = [0.0]
+
+    class Hang:
+        calls = 0
+
+        async def __call__(self, url: str) -> nc.Verdict:
+            Hang.calls += 1
+            if Hang.calls == 1:
+                return SEALED_V
+            await asyncio.sleep(3600)
+            return SEALED_V
+
+    guard = nc.OuterNetGuard("http://127.0.0.1:1", "require", probe=Hang(), ttl_s=30.0, deadline_s=20.0, clock=lambda: now[0])
+
+    async def go() -> list[str | None]:
+        await guard.check()
+        out = []
+        now[0] = 31.0
+        out.append(guard.peek())  # TTL の後・猶予の中: 古い結果で答える（裏で取り直しが始まる）
+        await asyncio.sleep(0.05)
+        now[0] = 49.0
+        out.append(guard.peek())  # まだ猶予の中（30+20=50 未満）
+        now[0] = 51.0
+        out.append(guard.peek())  # 猶予を過ぎた: 裏の確かめが終わっていなくても閉じる
+        guard.reset()
+        return out
+
+    assert asyncio.run(go()) == [None, None, nc.STATE_PENDING]
+
+
+def test_reset_cancels_the_running_check_and_the_next_one_runs() -> None:
+    class Slow:
+        calls = 0
+        cancelled = 0
+
+        async def __call__(self, url: str) -> nc.Verdict:
+            Slow.calls += 1
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                Slow.cancelled += 1
+                raise
+            return SEALED_V
+
+    guard = nc.OuterNetGuard("http://127.0.0.1:1", "require", probe=Slow())
+
+    async def go() -> None:
+        assert guard.peek() == nc.STATE_PENDING
+        await asyncio.sleep(0.05)
+        assert Slow.calls == 1
+        guard.reset()
+        await asyncio.sleep(0.05)
+        assert Slow.cancelled == 1
+        assert guard.peek() == nc.STATE_PENDING  # 次の確かめが走る
+        await asyncio.sleep(0.05)
+        assert Slow.calls == 2
+        guard.reset()
+
+    asyncio.run(go())
+
+
+def test_concurrent_peeks_run_exactly_one_check() -> None:
+    """同時の peek 500 回でも、外側へ届く確かめは 1 本。"""
+    gate = asyncio.Event()
+    calls = []
+
+    async def probe(url: str) -> nc.Verdict:
+        calls.append(1)
+        await gate.wait()
+        return SEALED_V
+
+    guard = nc.OuterNetGuard("http://127.0.0.1:1", "require", probe=probe)
+
+    async def go() -> None:
+        async def one() -> str | None:
+            return guard.peek()
+
+        res = await asyncio.gather(*(one() for _ in range(500)))
+        assert set(res) == {nc.STATE_PENDING}
+        await asyncio.sleep(0.05)
+        assert len(calls) == 1
+        gate.set()
+        await asyncio.sleep(0.05)
+        assert guard.verdict is not None
+
+    asyncio.run(go())
+
+
+def test_supervisor_advances_the_epoch_when_the_child_is_seen_dead_not_when_the_new_one_starts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """古い sealed は、終わってから起こし直すまでの間も使わない（終わったと分かった時点で進める）。"""
+    epochs: list[int] = []
+
+    class _Child:
+        def __init__(self, code: int | None) -> None:
+            self.code, self.returncode, self.pid = code, code, 1
+
+        def poll(self) -> int | None:
+            return self.code
+
+    def slow_spawn(*a: object, **k: object) -> tuple[None, None]:
+        epochs.append(nc.current_epoch())  # 起こし直しが始まった時点で、もう進んでいる
+        return None, None
+
+    monkeypatch.setattr(local_mod, "spawn_outer_store", slow_spawn)
+    before = nc.current_epoch()
+    sup = local_mod.OuterSupervisor("/b", tmp_path, "http://127.0.0.1:9", _Child(1), interval_s=0.01)  # type: ignore[arg-type]
+    sup.start()
+    deadline = time.monotonic() + 5
+    while not epochs and time.monotonic() < deadline:
+        time.sleep(0.02)
+    sup._stop.set()
+    assert epochs and epochs[0] > before
+
+
+# ---------------------------------------------------------------------------
+# 9. 外側が替わった事を、その場で知る（印の接続）。保存先が同じでバイナリだけ替わる形
+
+def test_swapping_the_binary_on_the_same_store_is_noticed_on_the_first_question(
+    tmp_path: Path, real_pair_nohttp: tuple[Proc, Proc]
+) -> None:
+    """外側（HTTP クライアントなし）を止め、同じ保存先・同じポートで公式の物を起こす。覚えは 30 秒だが、
+    確かめたプロセスと同じ接続が閉じるので、差し替えた直後の最初の問いは閉じる（net_pending）。
+    ストアの中の印は同じ保存先なので同じ＝それでは気づけない。"""
+    inner, outer = real_pair_nohttp
+    store = tmp_path / "outer-store"
+    port = outer.port
+
+    async def go() -> list[str | None]:
+        guard = nc.OuterNetGuard(outer.url, "require")
+        out: list[str | None] = []
+        assert (await guard.check()).kind == nc.SEALED
+        out.append(guard.peek())  # 開いている
+        # 外側を落として、同じ保存先・同じポートで公式の物を起こす（保存先は同じ＝ストアの中の印は同じ）
+        outer.proc.kill()
+        outer.proc.wait()
+        official = Proc(store, port=port)
+        try:
+            await asyncio.sleep(0)  # 接続の切れを読む 1 回
+            out.append(guard.peek())  # 差し替えた直後の最初の問い
+            for _ in range(100):  # 取り直し → 公式の物なので open
+                await asyncio.sleep(0.1)
+                if guard.verdict is not None and guard.peek() is not None:
+                    break
+            out.append(guard.peek())
+        finally:
+            guard.reset()
+            official.stop()
+        return out
+
+    first, right_after, later = asyncio.run(go())
+    assert first is None
+    assert right_after == nc.STATE_PENDING  # 古い sealed を使わない
+    assert later == nc.STATE_OPEN  # 取り直して、公式の物は閉じたまま
+
+
+def test_door_does_not_answer_with_a_check_from_before_the_swap() -> None:
+    """答えが返るまでの間に印の接続が閉じたら、その答えは使わない（問うた後にもう 1 度見る）。"""
+    from asterism_api.outer_door import DoorSettings, OuterDoor, OuterNotReady
+
+    class FlipGate:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def peek(self) -> str | None:
+            self.calls += 1
+            return nc.STATE_PENDING  # 問う前は開いていたが、答えが返った後に閉じた（`_send` は答えの後に見る）
+
+        def reset(self) -> None:
+            pass
+
+    class _R:
+        status_code = 200
+        text = '{"head":{},"results":{"bindings":[]}}'
+
+        def json(self) -> dict:
+            return {}
+
+    async def go() -> str:
+        from asterism_api.outer_door import OuterView, inspect_query
+
+        door = OuterDoor(DoorSettings.from_env("http://127.0.0.1:9"))
+        gate = FlipGate()
+        door.set_gate(gate)  # type: ignore[arg-type]
+
+        class _C:
+            async def post(self, *a: object, **k: object) -> _R:
+                return _R()
+
+        door._client = _C()  # type: ignore[assignment]
+        shape = inspect_query("ASK { ?s ?p ?o }", max_chars=1000, max_tokens=100, max_depth=10)
+        try:
+            await door._send("ASK { ?s ?p ?o }", shape, accept_ntriples=False)
+        except OuterNotReady as exc:
+            return exc.state
+        finally:
+            door._client = None
+        return "answered"
+
+    assert asyncio.run(go()) == nc.STATE_PENDING
+
+
+def test_sentinel_closes_and_is_dropped_on_reset(real_pair: tuple[Proc, Proc]) -> None:
+    _inner, outer = real_pair
+
+    async def go() -> None:
+        guard = nc.OuterNetGuard(outer.url, "warn")
+        await guard.check()
+        assert guard._sentinel is not None and guard._sentinel.alive()
+        s = guard._sentinel
+        guard.reset()
+        assert guard._sentinel is None and not s.alive()
+
+    asyncio.run(go())

@@ -892,6 +892,15 @@ class OuterDoor:
             raise _bad("timeout", "外側のストアが時間内に答えませんでした", status=504) from exc
         except httpx.HTTPError as exc:
             raise OuterNotReady("down") from exc
+        # 答えが返ってきた後にも、もう 1 度確かめの答えを見る（問うてから答えが返るまでの間に外側が
+        # 差し替わっていたら、その答えは使わない。印は ``/health`` と同じ 1 つの判定 ``peek``）。
+        if self._gate is not None:
+            try:
+                blocked = self._gate.peek()
+            except Exception:
+                blocked = "net_unknown"
+            if blocked is not None:
+                raise OuterNotReady(blocked)
         elapsed = time.monotonic() - started
         if r.status_code in (400, 413):
             raise _bad("bad_query", "問いを実行できませんでした")

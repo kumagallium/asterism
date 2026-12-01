@@ -28,14 +28,17 @@
 #   relay  = api <-> oxigraph            (INTERNAL: the relay reaches the door)
 #   reader = oxigraph <-> outside MCPs   (the net an externally registered MCP joins)
 #
-# Secrets/operator config live in `asterism.env` (loaded via env_file). Compose
-# DOES interpolate env_file values, so the bcrypt Basic-auth hash must have its
-# `$` doubled to `$$` in that file (asterism.env.example shows the one-liner that
-# does it). Copy asterism.env.example -> asterism.env and fill it in.
+# Secrets/operator config live in `asterism.env`. Copy asterism.env.example ->
+# asterism.env and fill it in. **Run every compose command with `--env-file asterism.env`**
+# (it feeds the `${...}` below): each service is handed ONLY the secrets it reads, by name
+# (P0 Step 4d). Only the api takes the whole file (`env_file`, it reads dozens of settings),
+# and it blanks the gate secrets it must not hold. `api/tests/test_compose_secrets.py` fixes
+# the per-service list of secrets (a secret not on a service's list fails the test).
 #
-# Build + run ON the x86_64 host (the api/docling images carry amd64 wheels;
-# do not build on an arm64 laptop):
-#   docker compose -f compose.prod.yaml up -d --build
+# Build + run on the x86_64 host (the production host is amd64). An arm64 laptop can also
+# build and run these images (checked 2026-12-01; the wheels resolve for arm64), but the
+# production stack is amd64:
+#   docker compose --env-file asterism.env -f compose.prod.yaml up -d --build
 #
 # Private Crucible is a SEPARATE compose (its own product) brought up alongside
 # this one on the same host once the product is verified — see the ADR.
@@ -127,6 +130,10 @@ services:
       # /demo/* (Ask) の中継の行き先（P0 Step 4c）。鍵は api の入口で確かめ、demo-agent へは
       # 鍵を渡さない。demo-agent のポートに直に届く経路は無い（caddy も届かない）。
       ASTERISM_DEMO_RELAY_URL: http://demo-agent:8090
+      # api は gate の 2 つ（authgate だけが要る）を持たない。env_file（asterism.env）に在っても空にして
+      # 上書きする（environment は env_file に勝つ）。
+      ASTERISM_GATE_PASSWORD: ""
+      ASTERISM_GATE_SECRET: ""
     volumes:
       - asterism-data:/data/sources    # registry + sources + jobs + append inbox
     depends_on: [oxigraph-inner, oxigraph-outer]
@@ -141,8 +148,22 @@ services:
       context: .
       dockerfile: demo-agent/Dockerfile
     container_name: asterism_prod_demo_agent
-    env_file: [asterism.env]          # ASTERISM_DEMO_CORS_ORIGINS
+    # env_file で丸ごと渡さない（gate の 2 つなどが入ってしまう）。demo-agent のコードが読む名前だけを
+    # 名指しで渡す（値の無い行＝`--env-file asterism.env` に在れば渡し、無ければ渡さない）。
     environment:
+      ASTERISM_DEMO_CORS_ORIGINS:
+      ASTERISM_BUNDLED_TOOLS:
+      ASTERISM_LLM_KEY_ANTHROPIC:
+      ASTERISM_LLM_KEY_OPENAI:
+      ASTERISM_LLM_KEY_OPENAI_COMPATIBLE:
+      ASTERISM_ASK_MODEL:
+      ASTERISM_OPENAI_ASK_MODEL:
+      ASTERISM_GEMINI_ASK_MODEL:
+      ASTERISM_COPILOT_ASK_MODEL:
+      ASTERISM_LLM_TIMEOUT_SECONDS:
+      ASTERISM_LLM_MAX_RETRIES:
+      ASTERISM_LLM_STREAM:
+      ASTERISM_IRI_BASE:
       # demo-agent はプロセスごと内側（未確認を印つきで返す）。内側のストアを読む。
       CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       CSV2RDF_REGISTRY_ROOT: /data/sources/registry
@@ -173,7 +194,11 @@ services:
     build:
       context: infra/authgate
     container_name: asterism_prod_authgate
-    env_file: [asterism.env]          # ASTERISM_GATE_PASSWORD, ASTERISM_GATE_SECRET
+    # gate の 2 つ（と任意の寿命）だけを渡す。api の鍵・LLM の鍵は渡さない。
+    environment:
+      ASTERISM_GATE_PASSWORD: ${ASTERISM_GATE_PASSWORD:?set ASTERISM_GATE_PASSWORD in asterism.env and pass --env-file asterism.env}
+      ASTERISM_GATE_SECRET: ${ASTERISM_GATE_SECRET:?set ASTERISM_GATE_SECRET in asterism.env and pass --env-file asterism.env}
+      ASTERISM_GATE_TTL: ${ASTERISM_GATE_TTL:-604800}
     networks: [web]
     restart: unless-stopped
 
@@ -183,7 +208,13 @@ services:
       context: .
       dockerfile: infra/caddy/Dockerfile
     container_name: asterism_prod_caddy
-    env_file: [asterism.env]          # ASTERISM_DOMAIN / TLS_EMAIL
+    # Caddyfile が読む名前だけ（ドメイン・TLS のメール・api へ足す鍵・匿名の ID 解決の印）。gate の 2 つと
+    # LLM の鍵は渡さない。
+    environment:
+      ASTERISM_DOMAIN: ${ASTERISM_DOMAIN:?set ASTERISM_DOMAIN in asterism.env and pass --env-file asterism.env}
+      ASTERISM_TLS_EMAIL: ${ASTERISM_TLS_EMAIL:-internal}
+      ASTERISM_API_TOKEN: ${ASTERISM_API_TOKEN:?set ASTERISM_API_TOKEN in asterism.env and pass --env-file asterism.env}
+      ASTERISM_PUBLIC_DEREF:
     ports:
       - "80:80"
       - "443:443"

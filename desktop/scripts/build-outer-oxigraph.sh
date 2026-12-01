@@ -19,6 +19,9 @@ set -euo pipefail
 
 OXI_CRATE_VERSION="0.5.13"
 OXI_FEATURES="geosparql,rdf-12"
+# 組む Rust の版（固定）。上げるときは workflow（desktop-build・desktop-release・ci の outer-nohttp）の
+# `toolchain:` も同じ値にする（api/tests/test_outer_netcheck_packaging.py が固定）。
+OUTER_RUST_VERSION="1.94.1"
 
 OUT="${1:?usage: build-outer-oxigraph.sh <output file>}"
 
@@ -55,10 +58,47 @@ fi
 command -v cargo >/dev/null || { echo "cargo not found (needed to build the outer-store Oxigraph)" >&2; exit 1; }
 command -v clang >/dev/null || command -v cc >/dev/null || { echo "a C compiler (clang) is needed" >&2; exit 1; }
 
+# Rust の版を固定する。違えば、rustup が在れば固定の版で組む（`cargo +<版>`）。無ければ失敗にする
+# （リリースの日にだけ別の版で組めなくなる、を減らす）。開発で別の版を許すときだけ
+# OUTER_RUST_ALLOW_ANY=1。
+CARGO=(cargo)
+RUSTC_V="$(rustc --version | awk '{print $2}')"
+if [ "$RUSTC_V" != "$OUTER_RUST_VERSION" ] && [ "${OUTER_RUST_ALLOW_ANY:-}" != "1" ]; then
+  if command -v rustup >/dev/null 2>&1 && rustup toolchain list | grep -q "^${OUTER_RUST_VERSION}"; then
+    CARGO=(cargo "+${OUTER_RUST_VERSION}")
+    RUSTC_V="$OUTER_RUST_VERSION"
+  else
+    echo "rustc ${RUSTC_V} is not the pinned ${OUTER_RUST_VERSION} (install it, or set OUTER_RUST_ALLOW_ANY=1)" >&2
+    exit 1
+  fi
+fi
+
+# 組んだ物の cache（任意）。鍵＝Oxigraph の版・Rust の版・ターゲット・features・このスクリプトのハッシュ。
+# cache が無くても組める。**cache から出した物も、置く前に必ず verify_no_http を通す**。
+CACHE_FILE=""
+if [ -n "${OUTER_OXIGRAPH_CACHE_DIR:-}" ]; then
+  HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
+  SCRIPT_SHA="$(shasum -a 256 "${BASH_SOURCE[0]}" | cut -d' ' -f1)"
+  CACHE_KEY="$(printf '%s|%s|%s|%s|%s' "$OXI_CRATE_VERSION" "$RUSTC_V" "$HOST_TRIPLE" "$OXI_FEATURES" "$SCRIPT_SHA" | shasum -a 256 | cut -d' ' -f1)"
+  CACHE_FILE="${OUTER_OXIGRAPH_CACHE_DIR}/${CACHE_KEY}/oxigraph"
+  if [ -f "$CACHE_FILE" ]; then
+    mkdir -p "$(dirname "$OUT")"
+    cp "$CACHE_FILE" "$OUT.tmp"
+    chmod +x "$OUT.tmp"
+    if "$OUT.tmp" --version 2>/dev/null | grep -q "oxigraph ${OXI_CRATE_VERSION}" && verify_no_http "$OUT.tmp"; then
+      mv "$OUT.tmp" "$OUT"
+      echo "outer oxigraph restored from cache and verified: $OUT"
+      exit 0
+    fi
+    echo "cached binary failed verification — discarding it and building" >&2
+    rm -f "$OUT.tmp" "$CACHE_FILE"
+  fi
+fi
+
 BUILD="$(mktemp -d)"
 trap 'rm -rf "$BUILD"' EXIT
-echo "building oxigraph-cli ${OXI_CRATE_VERSION} without the HTTP client (features: ${OXI_FEATURES})"
-CARGO_TARGET_DIR="$BUILD/target" cargo install oxigraph-cli \
+echo "building oxigraph-cli ${OXI_CRATE_VERSION} (rustc ${RUSTC_V}) without the HTTP client (features: ${OXI_FEATURES})"
+CARGO_TARGET_DIR="$BUILD/target" "${CARGO[@]}" install oxigraph-cli \
   --version "$OXI_CRATE_VERSION" --locked --no-default-features --features "$OXI_FEATURES" \
   --root "$BUILD/root"
 
@@ -68,5 +108,9 @@ chmod +x "$OUT.tmp"
 "$OUT.tmp" --version | grep -q "oxigraph ${OXI_CRATE_VERSION}" \
   || { echo "built binary is not oxigraph ${OXI_CRATE_VERSION}" >&2; rm -f "$OUT.tmp"; exit 1; }
 verify_no_http "$OUT.tmp" || { echo "the built binary can still reach other servers" >&2; rm -f "$OUT.tmp"; exit 1; }
+if [ -n "$CACHE_FILE" ]; then
+  mkdir -p "$(dirname "$CACHE_FILE")"
+  cp "$OUT.tmp" "$CACHE_FILE"
+fi
 mv "$OUT.tmp" "$OUT"
 echo "built: $OUT"

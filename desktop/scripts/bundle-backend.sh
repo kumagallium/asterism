@@ -112,6 +112,11 @@ if grep -rlE '^#!/.*(runner|/home/|/Users/)' "$BINDIR" 2>/dev/null | grep -q .; 
 fi
 
 # --- oxigraph single binary ------------------------------------------------
+# 手元に残った別の版の物をそのまま束ねない: 在る物の --version が OXI_VERSION と違えば取り直す。
+if [ -x "$DEST/oxigraph" ] && [ "$("$DEST/oxigraph" --version 2>/dev/null)" != "oxigraph ${OXI_VERSION#v}" ]; then
+  echo "bundled oxigraph is not ${OXI_VERSION} — re-downloading"
+  rm -f "$DEST/oxigraph"
+fi
 if [ ! -x "$DEST/oxigraph" ]; then
   case "$(uname -sm)" in
     "Darwin arm64")  ASSET="oxigraph_${OXI_VERSION}_aarch64_apple" ;;
@@ -126,7 +131,8 @@ if [ ! -x "$DEST/oxigraph" ]; then
   chmod +x "$DEST/oxigraph.tmp"
   mv "$DEST/oxigraph.tmp" "$DEST/oxigraph"
 fi
-"$DEST/oxigraph" --version >/dev/null
+[ "$("$DEST/oxigraph" --version)" = "oxigraph ${OXI_VERSION#v}" ] \
+  || { echo "bundled oxigraph is not ${OXI_VERSION}" >&2; exit 1; }
 
 # --- oxigraph for the OUTER store: built without the HTTP client -------------
 # 外側のストアは、SPARQL の SERVICE／LOAD で他のサーバ（内側のストアを含む）へ届いてはならない。

@@ -44,13 +44,17 @@ class Proc:
         extra_args: list[str] | None = None,
         *,
         binary: str | None = None,
+        lan_ip: str | None = None,
+        port: int | None = None,
     ) -> None:
         binary = binary or oxigraph_binary()
         assert binary is not None
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
-            self.port = int(s.getsockname()[1])
-        self.url = f"http://127.0.0.1:{self.port}"
+            self.port = port or int(s.getsockname()[1])
+        # lan_ip: 外側が別の網にいる形（compose）の模し。全部の住所で待ち受け、URL は LAN の住所で指す
+        self.url = f"http://{lan_ip or '127.0.0.1'}:{self.port}"
+        bind_host = "0.0.0.0" if lan_ip else "127.0.0.1"
         self.proc = subprocess.Popen(
             [
                 binary,
@@ -58,7 +62,7 @@ class Proc:
                 "--location",
                 str(location),
                 "--bind",
-                f"127.0.0.1:{self.port}",
+                f"{bind_host}:{self.port}",
                 *(extra_args or []),
             ],
             stdout=subprocess.DEVNULL,
