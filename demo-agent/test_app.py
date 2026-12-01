@@ -14,12 +14,11 @@ import json
 import re
 import types
 
-import rdflib
-from fastapi.testclient import TestClient
-
 import app as demo
+import rdflib
 from asterism.starrydata import DEFAULT_ONTOLOGY as SD
 from asterism.starrydata import DEFAULT_RESOURCE as SDR
+from fastapi.testclient import TestClient
 
 _TTL = f"""
 @prefix sd: <{SD}> .
@@ -1215,8 +1214,8 @@ def test_copilot_loop_routes_tools_to_execute_tool_and_blocks_builtins(monkeypat
 
 def test_the_knowledge_tool_is_wired_through_the_loop(monkeypatch, tmp_path) -> None:
     """知識の道具: 道具として渡る・verified_tools と出典（文 IRI）に足る・LLM への結果は 50 件で打ち切る。"""
-    from asterism import shared_vocab as sv
     import asterism_mcp.tools as mcp_tools
+    from asterism import shared_vocab as sv
 
     path = sv._dir(tmp_path) / "themes.json"
     path.parent.mkdir(parents=True, exist_ok=True)

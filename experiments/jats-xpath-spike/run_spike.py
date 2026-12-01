@@ -24,7 +24,9 @@ import asterism.rml_safety as rs
 # Spike-only: pretend the production decision to allow .xml has been made.
 rs._ALLOWED_SOURCE_SUFFIXES = frozenset(rs._ALLOWED_SOURCE_SUFFIXES | {".xml"})
 
-from asterism.substrate import materialize_to_graph  # noqa: E402  (after allowlist patch)
+from asterism.substrate import (
+    materialize_to_graph,  # noqa: E402  (after allowlist patch)
+)
 
 HERE = Path(__file__).resolve().parent
 

@@ -26,14 +26,13 @@ cited — i.e. the two paths agree on the citable fact.
 """
 from __future__ import annotations
 
+# Reuse the deterministic sentence splitter the JATS post-pass uses (single source
+# of truth) — the PDF path differs only in where the *structure* comes from.
+import importlib.util as _ilu  # noqa: E402
 import re
 from pathlib import Path
 
 from asterism.transforms import structural_slug, trim_collapse
-
-# Reuse the deterministic sentence splitter the JATS post-pass uses (single source
-# of truth) — the PDF path differs only in where the *structure* comes from.
-import importlib.util as _ilu  # noqa: E402
 
 _bpg = Path(__file__).resolve().parents[1].parent / "datasets" / "papers" / "seed" / "build_paper_graph.py"
 _spec = _ilu.spec_from_file_location("_bpg", _bpg)

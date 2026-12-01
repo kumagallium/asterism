@@ -32,7 +32,6 @@ import os
 
 import httpx
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
-
 from asterism_mcp.server import Settings, build_server
 
 _SDR = "https://kumagallium.github.io/asterism/starrydata/resource/"

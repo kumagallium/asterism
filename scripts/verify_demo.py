@@ -23,7 +23,6 @@ for _p in ("ingest/src", "mcp/src", "demo-agent"):
 
 import app as demo  # demo-agent/app.py  # noqa: E402
 import rdflib  # noqa: E402
-
 from asterism.substrate import LEGACY_DATASET_ID, canonical_graph_iri  # noqa: E402
 from asterism_mcp.tools import (  # noqa: E402
     property_ranking,

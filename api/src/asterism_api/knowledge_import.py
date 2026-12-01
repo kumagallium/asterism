@@ -30,8 +30,8 @@ from typing import Any
 from asterism import knowledge_bundle as kb
 from asterism import ledger_answer, records
 from asterism import pair_relations as pr
-from asterism.outer_mirror import OuterWithdrawError
 from asterism import record_ticket as rt
+from asterism.outer_mirror import OuterWithdrawError
 from fastapi import FastAPI, HTTPException, Request
 
 from asterism_api import chat_attach, registry
