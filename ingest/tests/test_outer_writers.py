@@ -90,7 +90,18 @@ _MIRRORED_NAMES = {
     "CATALOG_GRAPH",
     "target_graph",
     "live_graph",
+    "ONTOLOGY_GRAPH_BASE",
+    "META_GRAPH_BASE",
+    "MOVED_GRAPH_BASE",
 }
+#: 文字列リテラルのグラフ名（これを含む文字列を書き込みの関数が持てば、外側へ写すグラフとみなす）
+_MIRRORED_LITERALS = (
+    "/graph/ontology/",
+    "/graph/meta/",
+    "/graph/moved/",
+    "/graph/vocab/",
+    "crosswalk/alignment",
+)
 #: 書き込みを挟む印の ``with``（``async with outer_marks.writing(...)`` など）
 _MARK_WITHS = {"marking", "writing", "appending"}
 
@@ -132,13 +143,31 @@ def _parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
     return out
 
 
-def _names_in(node: ast.AST) -> set[str]:
+def _names_in(node: ast.AST, aliases: dict[str, str] | None = None) -> set[str]:
+    """AST の名前・属性・文字列リテラルから、外側へ写すグラフを指す名前を集める。
+    別名 import（``import X as Y``）は元の名前へ戻す。"""
     out: set[str] = set()
     for n in ast.walk(node):
         if isinstance(n, ast.Name):
-            out.add(n.id)
+            out.add((aliases or {}).get(n.id, n.id))
         elif isinstance(n, ast.Attribute):
             out.add(n.attr)
+        elif (
+            isinstance(n, ast.Constant)
+            and isinstance(n.value, str)
+            and any(lit in n.value for lit in _MIRRORED_LITERALS)
+        ):
+            out.add("ontology_graph_iri")  # 文字列で直に書いたグラフ名も外側へ写す物
+    return out
+
+
+def _import_aliases(tree: ast.AST) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.ImportFrom | ast.Import):
+            for a in n.names:
+                if a.asname:
+                    out[a.asname] = a.name.split(".")[-1]
     return out
 
 
@@ -154,11 +183,12 @@ def find_unmarked_writers(path: str, text: str) -> list[str]:
     except SyntaxError:
         return []
     parents = _parents(tree)
+    aliases = _import_aliases(tree)
     out: list[str] = []
     for fn in ast.walk(tree):
         if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
-        if not (_names_in(fn) & _MIRRORED_NAMES):
+        if not (_names_in(fn, aliases) & _MIRRORED_NAMES):
             continue
         for c in ast.walk(fn):
             if not (isinstance(c, ast.Call) and _call_name(c) in _WRITE_CALLS):
@@ -245,3 +275,24 @@ def test_a_new_unmarked_writer_is_caught() -> None:
     assert find_unmarked_writers("ingest/src/asterism/p.py", partial) == [
         "ingest/src/asterism/p.py::p"
     ]
+    # 別名 import・定数名・文字列リテラルのグラフ名も外側へ写すグラフとみなす
+    alias = (
+        "from asterism.substrate import SHARED_VOCAB_GRAPH as SV\n"
+        "async def a(client):\n"
+        "    await client.sparql_update(f'INSERT DATA {{ GRAPH <{SV}> {{ <a> <b> <c> }} }}')\n"
+    )
+    assert find_unmarked_writers("ingest/src/asterism/a.py", alias) == [
+        "ingest/src/asterism/a.py::a"
+    ]
+    base = (
+        "async def b(client):\n"
+        "    await client.sparql_update(f'DROP GRAPH <{ONTOLOGY_GRAPH_BASE}x>')\n"
+    )
+    assert find_unmarked_writers("ingest/src/asterism/b.py", base) == [
+        "ingest/src/asterism/b.py::b"
+    ]
+    lit = (
+        "async def l(client):\n"
+        "    await client.sparql_update('DROP GRAPH <https://x/graph/meta/ds>')\n"
+    )
+    assert find_unmarked_writers("ingest/src/asterism/l.py", lit) == ["ingest/src/asterism/l.py::l"]

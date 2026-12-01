@@ -17,6 +17,7 @@ from asterism.store_role import ROLE_OUTER, ensure_seal
 class OuterStoreWriter:
     def __init__(self, client: OxigraphClient) -> None:
         self.__client = client
+        client._outer_role = True  # 実行時の見張り（内側の書き込みの印）の対象外
 
     @classmethod
     def wrap(cls, client: OxigraphClient) -> OuterStoreWriter:

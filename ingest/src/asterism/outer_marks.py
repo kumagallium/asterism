@@ -17,7 +17,10 @@
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import logging
+import os
+import re
 import secrets
 from collections.abc import AsyncIterator, Iterable
 from typing import Any, Final
@@ -45,6 +48,73 @@ MIRROR_KINDS: Final[tuple[str, ...]] = (
     MIRROR_OPERATIONS,
     MIRROR_SOURCES,
 )
+
+
+# ---------------------------------------------------------------------------
+# 実行時の見張り（書き手の AST の検査を補う）。``ASTERISM_ASSERT_OUTER_MARKS=1`` のときだけ効く。
+# 本番では効かない（環境変数が無ければ何もしない）。
+
+ASSERT_ENV: Final[str] = "ASTERISM_ASSERT_OUTER_MARKS"
+#: いま印で挟んでいるグラフ（``marking`` が持つ）
+_MARKED: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "outer_marked_graphs", default=frozenset()
+)
+_LC: Final[str] = _BASE + "graph/"
+_SMALL_PREFIXES: Final[tuple[str, ...]] = (
+    _LC + "ontology/",
+    _LC + "meta/",
+    _LC + "moved/",
+)
+_SMALL_EXACT: Final[frozenset[str]] = frozenset(
+    {
+        _LC + "canonical/crosswalk/alignment",  # 線
+        _LC + "vocab/shared",  # 共通の語彙
+        _LC + "vocab/relations",  # 関係の目録
+        _LC + "vocab/operations",  # 操作の目録
+        _LC + "vocab/sources",  # 取り込み元の目録
+    }
+)
+_GRAPH_REF = re.compile(r"GRAPH\s*<([^<>\s]+)>", re.IGNORECASE)
+_WHOLE_OP = re.compile(
+    r"\b(?:DROP|CLEAR)\s+(?:SILENT\s+)?GRAPH\s*<([^<>\s]+)>"
+    r"|\b(?:MOVE|COPY|ADD)\s+(?:SILENT\s+)?(?:GRAPH\s*)?<([^<>\s]+)>\s+TO\s+(?:GRAPH\s*)?<([^<>\s]+)>"
+    r"|\bLOAD\s+(?:SILENT\s+)?<[^<>\s]+>\s+INTO\s+GRAPH\s*<([^<>\s]+)>",
+    re.IGNORECASE,
+)
+_MODIFY = re.compile(
+    r"\s*(?:WITH\s*<[^>]*>\s*)?(?:INSERT|DELETE)\b(?!\s*(?:DATA|WHERE)\b)", re.IGNORECASE
+)
+
+
+def is_mirrored_small(graph: str) -> bool:
+    """外側へ写す小さいグラフ（版のグラフ・旗は対象外）か。"""
+    return graph in _SMALL_EXACT or graph.startswith(_SMALL_PREFIXES)
+
+
+def update_targets(update: str) -> set[str]:
+    """更新の文の書き先のグラフ（読むだけの ``WHERE`` の中の IRI は数えない）。"""
+    out: set[str] = set()
+    for op in update.split(";"):
+        for m in _WHOLE_OP.finditer(op):
+            out.update(g for g in m.groups() if g)
+        head = op
+        if _MODIFY.match(op):
+            idx = re.search(r"\bWHERE\b", op, re.IGNORECASE)
+            if idx:
+                head = op[: idx.start()]
+        if re.match(r"\s*(?:INSERT|DELETE|WITH)\b", op, re.IGNORECASE):
+            out.update(_GRAPH_REF.findall(head))
+    return out
+
+
+def assert_marked(targets: Iterable[str]) -> None:
+    """書き先が外側へ写す小さいグラフなのに、印で挟んでいなければ ``AssertionError``。"""
+    if os.environ.get(ASSERT_ENV) != "1":
+        return
+    marked = _MARKED.get()
+    bad = sorted(g for g in set(targets) if is_mirrored_small(g) and g not in marked)
+    if bad:
+        raise AssertionError(f"外側へ写すグラフへ、印の関数を通らずに書いた: {bad}")
 
 
 def new_mark(phase: str) -> str:
@@ -97,8 +167,12 @@ async def marking(client: Any, *graphs: str) -> AsyncIterator[None]:
     書いている途中で失敗したら「書いている途中」の印が残る（写す役が遅れとして拾う）。
     書いた後の印を置けない場合は、書いた物は残り、印は「途中」のまま（同じく拾われる）。
     """
-    await mark_writing(client, graphs)
-    yield
+    token = _MARKED.set(_MARKED.get() | frozenset(graphs))
+    try:
+        await mark_writing(client, graphs)
+        yield
+    finally:
+        _MARKED.reset(token)
     await mark_settled(client, graphs)
 
 

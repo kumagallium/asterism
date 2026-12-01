@@ -18,6 +18,9 @@ from pathlib import Path
 import httpx
 import pytest
 
+# 実行時の見張り: 外側へ写す小さいグラフへ、印の関数を通らずに書く製品の書き手を見つける
+os.environ.setdefault("ASTERISM_ASSERT_OUTER_MARKS", "1")
+
 
 def oxigraph_binary() -> str | None:
     override = (os.environ.get("ASTERISM_OXIGRAPH_BIN") or "").strip()

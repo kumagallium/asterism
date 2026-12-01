@@ -20,6 +20,7 @@ is responsible for logging it into the jobs jsonl.
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
@@ -60,6 +61,8 @@ class OxigraphClient:
             timeout=self.config.timeout_s,
         )
         self._owns_client = client is None
+        #: 外側へ書くクライアント（外側へ書く型が立てる）。実行時の見張りの対象外
+        self._outer_role = False
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -103,9 +106,29 @@ class OxigraphClient:
         payload = path.read_bytes()
         return await self.post_turtle_bytes(payload, graph_iri)
 
+    def _watch(self, targets: list[str]) -> None:
+        """実行時の見張り（環境変数 ASTERISM_ASSERT_OUTER_MARKS=1 のときだけ）。外側へ写す小さい
+        グラフへ、
+        印の関数を通らずに書く製品の書き手を見つける。試験が直に流す書き込みは対象外。"""
+        if self._outer_role or os.environ.get("ASTERISM_ASSERT_OUTER_MARKS") != "1":
+            return
+        import sys
+
+        from asterism import outer_marks
+
+        f = sys._getframe(2)
+        skip = ("oxigraph_client.py", "store_inner.py", "store_copy.py", "store_outer.py")
+        while f is not None and f.f_code.co_filename.endswith(skip):
+            f = f.f_back  # type: ignore[assignment]
+        if f is not None and "/tests/" in f.f_code.co_filename:
+            return
+        outer_marks.assert_marked(targets)
+
     async def post_turtle_bytes(
         self, payload: bytes, graph_iri: str | None = None
     ) -> int:
+        if graph_iri is not None:
+            self._watch([graph_iri])
         # SPARQL 1.1 Graph Store Protocol indirect graph identification:
         # ``?default`` (a valueless flag) targets the default graph, while
         # ``?graph=<uri>`` targets a named graph.
@@ -183,6 +206,9 @@ class OxigraphClient:
         return r.text
 
     async def sparql_update(self, update: str) -> None:
+        from asterism import outer_marks as _om
+
+        self._watch(sorted(_om.update_targets(update)))
         """Run a SPARQL 1.1 Update (INSERT/DELETE/MOVE/DROP/...) against ``/update``.
 
         Internal write path — NOT the read-only ``/api/sparql`` relay. Used by the
