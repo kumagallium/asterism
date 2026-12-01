@@ -1,4 +1,4 @@
-# ruff: noqa: E501
+# ruff: noqa: E501, RUF001
 """外側の Oxigraph が「外へつなげない」物かの起動時の確かめ（P0 Step 4d・契約 §11.2）。
 
 守りの考え方: 戸口の読みが破られても、外側の Oxigraph が SPARQL の ``SERVICE``／``LOAD`` で
