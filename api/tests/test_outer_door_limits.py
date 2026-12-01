@@ -1,4 +1,4 @@
-# ruff: noqa: E501, RUF001
+# ruff: noqa: E501
 """戸口の読みの重さ・上限・FROM の位置・符号化できない文字・字句の決まりの名指しの検査。
 
 * rdflib の読みはイベントループの外（専用のスレッド）で走る。最悪の入力の間も、別の軽い要求が待たされない
@@ -20,7 +20,6 @@ import pytest
 from asterism.sparql_canon import CanonError, canonicalize
 from fastapi import FastAPI
 
-from asterism_api import outer_door
 from asterism_api.outer_door import (
     DEFAULT_MAX_QUERY_CHARS,
     DoorError,
