@@ -1064,7 +1064,7 @@ W1（守りが戸口 1 枚）は**開発の形だけ**になった。製品の�
 
 | 物 | 状態 | 確かめ方 |
 |---|---|---|
-| サーバの形で、外側のストアから api・内側へ届く道が無い事（compose の網＋HTTP クライアントなしの物） | **確かめていない**（Docker が動かない環境だった） | `docker compose build oxigraph-outer && docker compose up -d` のあと、外側の Oxigraph の口へ直に（外側はホストのポートを持たないので api の container から）: `docker compose exec upload-api curl -s -X POST -H 'Content-Type: application/sparql-query' --data 'ASK { SERVICE <http://upload-api:8080/health> { ?s ?p ?o } }' http://oxigraph-outer:7878/query` が `is not supported`、同じく `/update` へ `LOAD <http://upload-api:8080/health>` が `HTTP client is not available`（api の image に curl が無ければ python の `httpx` で同じ POST）。`GET /api/outer/check`（鍵つき）の `net_check.result` が `sealed`。外側の container に api・内側へ届く別の経路が無い事は `docker network inspect <プロジェクト名>_outer`（`Internal: true`・載っているのは api と外側だけ）。 |
+| サーバの形で、外側のストアから api・内側へ届く道が無い事（compose の網＋HTTP クライアントなしの物） | **確かめていない**（Docker が動かない環境だった） | `docker compose --env-file asterism.env -f compose.prod.yaml build oxigraph-outer && docker compose --env-file asterism.env -f compose.prod.yaml up -d` のあと（開発の `compose.yaml` ならサービス名は `upload-api`・`--env-file` は不要）、api のコンテナの中から外側の口へ直に問う（api の image に curl は無い。python で）: `docker compose --env-file asterism.env -f compose.prod.yaml exec api python -c "import httpx; print(httpx.post('http://oxigraph-outer:7878/query', content='ASK { SERVICE <http://api:8080/health> { ?s ?p ?o } }', headers={'Content-Type': 'application/sparql-query'}).text)"` が `is not supported`、同じく `/update` へ `LOAD <http://api:8080/health>`（`Content-Type: application/sparql-update`）が `HTTP client is not available`。`GET /api/outer/check`（鍵つき）の `net_check.result` が `sealed`。外側の container に api・内側へ届く別の経路が無い事は `docker network inspect <プロジェクト名>_outer`（`Internal: true`・載っているのは api と外側だけ） |
 | `infra/oxigraph-outer/Dockerfile` が組める事・distroless/cc で動く事 | **確かめていない**（Docker が動かない。基の image の tag と digest は registry に在る事を確かめた。同じ crate・同じ引数の組みは scratch でデスクトップ用に確かめた） | `docker build -t asterism-oxigraph-outer:0.5.13 infra/oxigraph-outer` のあと、`docker run --rm asterism-oxigraph-outer:0.5.13 --version` が `oxigraph 0.5.13` |
 | macOS の Developer ID の署名・公証に `oxigraph-outer` が通る事 | **確かめていない**（証明書と Apple の資格情報が要る） | 手順は `oxigraph-upgrade.md` の「ライセンス・署名」 |
 | `ci.yml` の `outer-nohttp` ジョブ・`Desktop Build` のスモークの追加分 | **CI 上で未実行**（構文だけ確かめた） | PR の CI の結果 |
@@ -1091,3 +1091,20 @@ W1（守りが戸口 1 枚）は**開発の形だけ**になった。製品の�
 - 0.5.9 の事実として本文に書いた Oxigraph の挙動（同時の更新・`serve-read-only` など）は 0.5.9 で確かめた物。0.5.13 で変わっていないかは、上の検査（外側の関係・写す役）が通る範囲でだけ確かめた。
 - 外側が api と別の網にいて、api の受け口の住所へ届かない形では、公式の物でも受け口に来ず（誤りが返る）、かつ生きていれば `sealed` と判定されうる。compose の形は api と外側が同じ内部の網に居る前提（`ASTERISM_OUTER_NET_SINK_HOST` で外側から届く住所を渡せる）。届くかの確かめは、公式の物を外側に置いた LAN の形の検査（`test_lan_form_official_build_is_open_via_the_sink`）でだけ。
 - 本物の 2 種類の Oxigraph の判定は、受け口・誤りの返事・ふつうの問い、の 3 つの事実が同じ前提で成り立つ事に寄っている。外側の Oxigraph を偽る別のプロセス（ふつうの問いに答え、`LOAD`／`SERVICE` を誤りで返し、受け口へはつながない物）は、HTTP クライアントを持たない物と区別できない（そもそもストアの代わりをする物＝外側の差し替えは別の守りの範囲）。
+
+### 16.11 ストアの外の守り（compose の秘密・デスクトップの子の環境・使用量・助言）
+
+- **サービスごとの「渡してよい秘密」**（`compose.prod.yaml`・`api/tests/test_compose_secrets.py` が固定。`env_file` で丸ごと渡す形は、渡してよい物が「全部の設定」の api だけ。api も gate の 2 つは空で上書きして渡さない）:
+
+| サービス | `ASTERISM_API_TOKEN` | gate の 2 つ | LLM の鍵 | 渡し方 |
+|---|---|---|---|---|
+| api | ○ | ×（空で上書き） | ○ | `env_file`（asterism.env 丸ごと）＋ gate を空で上書き |
+| authgate | × | ○ | × | 名指し（`${…:?}`） |
+| caddy | ○（api へ足す） | × | × | 名指し（`ASTERISM_DOMAIN`・`TLS_EMAIL`・`API_TOKEN`・`PUBLIC_DEREF`） |
+| demo-agent | ×（空） | × | ○ | 名指し（値の無い行＝環境から渡す。`demo_env` の一覧に収まる） |
+| docling・oxigraph 系 | × | × | × | 渡さない |
+
+  名指しの値は `docker compose --env-file asterism.env …` から来る（**運用のコマンドに `--env-file asterism.env` が要る**）。caddy の `ASTERISM_API_TOKEN`・authgate の gate の 2 つは未設定なら compose が止まる（`:?`）。gate が要るのは authgate だけ（api・caddy のコードは読まない）。
+- **デスクトップの demo-agent の子の環境**は「除く一覧」から「渡す一覧」に（`asterism_api.demo_env`。compose の demo-agent と同じ一覧）。親の環境の `ASTERISM_GATE_SECRET`・`ASTERISM_API_TOKEN_FILE`・`*_PASSWORD`・知らない名前は子に出ない。**防げない事実**: `<データの家>/write_token`（0600）は、同じ利用者の権限で動く子が読める（同じ利用者のプロセスは、その利用者のファイルを読める）。
+- **Ask の使用量**は、api が demo-agent を呼ぶ全部の道（`/demo/*` の中継・チャットの「答えて」）で、同じ 1 つの関数（`demo_relay.record_usage`）が `X-Asterism-Usage` を読んで 1 回の Ask につき 1 行記録する。
+- 問いから変数を拾う助言（`untyped_numeric_warnings`）は、前の実装と 2 か所で違う: 文字列の中の `order by` で余計な警告を出さない・文字列の中の `#` をコメントと取り違えない（どちらも今の方が正しい）。閉じていない文字列・括弧が極端に深い問いでは、警告を出さない。

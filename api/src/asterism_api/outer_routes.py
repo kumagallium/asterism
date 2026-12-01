@@ -191,7 +191,10 @@ def register_outer_routes(app: FastAPI, cfg: Settings, *, write_auth: list[Any])
         except DoorError as exc:
             if wants_turtle:
                 raise _coded(exc.status, exc.code, exc.message) from exc
-            return html_page(describe_mod.render_not_ready(lang=page_lang), 503)
+            return html_page(
+                describe_mod.render_not_ready(lang=page_lang, state=getattr(exc, "state", None)),
+                503,
+            )
         reader = reader_of(door)
         try:
             if wants_turtle:

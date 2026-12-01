@@ -16,6 +16,8 @@ export type OuterStatus =
   | 'net_pending'
   | 'net_open'
   | 'net_unknown'
+  // `down` が長く続いている（待っても開かないとみなす・DOWN_LONG_MS）
+  | 'down_long'
   | 'unknown'
 
 const KNOWN: readonly string[] = [
@@ -34,17 +36,24 @@ export function parseOuterStatus(body: unknown): OuterStatus {
   return typeof v === 'string' && KNOWN.includes(v) ? (v as OuterStatus) : 'unknown'
 }
 
-/** 公開データがまだ読めない状態か（準備中・停止・未設定・確かめ待ち）。unknown は断定しない。 */
+/** 待てば開く状態か（出来ている最中・確かめ中・短い間の停止）。「準備中」と言ってよい。unknown は断定しない。 */
 export function isPreparing(s: OuterStatus): boolean {
-  return (
-    s === 'building' ||
-    s === 'down' ||
-    s === 'unset' ||
-    s === 'net_pending' ||
-    s === 'net_open' ||
-    s === 'net_unknown'
-  )
+  return s === 'building' || s === 'net_pending' || s === 'down'
 }
+
+/** 閉じたまま（待っても開かない）か。「準備中」とは言わない別の一言を出す。 */
+export function isClosed(s: OuterStatus): boolean {
+  return s === 'net_open' || s === 'net_unknown' || s === 'unset' || s === 'down_long'
+}
+
+/** 画面の小さな添え字に出す `/health` の語（`down_long` は `down`）。 */
+export function statusWord(s: OuterStatus): string {
+  return s === 'down_long' ? 'down' : s
+}
+
+/** `down` がこの時間以上続いたら、閉じたままとみなす。 */
+export const DOWN_LONG_MS = 60_000
+const POLL_MS = 10_000
 
 export async function fetchOuterStatus(): Promise<OuterStatus> {
   try {
@@ -56,16 +65,30 @@ export async function fetchOuterStatus(): Promise<OuterStatus> {
   }
 }
 
-/** 公開データの準備の状態（最初に 1 回読む）。 */
+/** 公開データの準備の状態。出来るまで（`ok` になるまで）10 秒ごとに読み直し、`down` が
+ * `DOWN_LONG_MS` 続いたら `down_long`（閉じたまま）にする。 */
 export function useOuterStatus(): OuterStatus {
   const [status, setStatus] = useState<OuterStatus>('unknown')
   useEffect(() => {
     let live = true
-    void fetchOuterStatus().then((s) => {
-      if (live) setStatus(s)
-    })
+    let downSince: number | null = null
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const tick = async () => {
+      let s = await fetchOuterStatus()
+      if (s === 'down') {
+        downSince = downSince ?? Date.now()
+        if (Date.now() - downSince >= DOWN_LONG_MS) s = 'down_long'
+      } else {
+        downSince = null
+      }
+      if (!live) return
+      setStatus(s)
+      if (s !== 'ok') timer = setTimeout(() => void tick(), POLL_MS)
+    }
+    void tick()
     return () => {
       live = false
+      if (timer) clearTimeout(timer)
     }
   }, [])
   return status

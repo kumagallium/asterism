@@ -1,4 +1,4 @@
-# ruff: noqa: E501
+# ruff: noqa: E501, RUF001
 """外側の Oxigraph が外へつなげない物かの確かめ（P0 Step 4d・契約 §11.2）。
 
 3 層:
@@ -1298,7 +1298,7 @@ def test_swapping_the_binary_on_the_same_store_is_noticed_on_the_first_question(
     """外側（HTTP クライアントなし）を止め、同じ保存先・同じポートで公式の物を起こす。覚えは 30 秒だが、
     確かめたプロセスと同じ接続が閉じるので、差し替えた直後の最初の問いは閉じる（net_pending）。
     ストアの中の印は同じ保存先なので同じ＝それでは気づけない。"""
-    inner, outer = real_pair_nohttp
+    _inner, outer = real_pair_nohttp
     store = tmp_path / "outer-store"
     port = outer.port
 
@@ -1353,7 +1353,7 @@ def test_door_does_not_answer_with_a_check_from_before_the_swap() -> None:
             return {}
 
     async def go() -> str:
-        from asterism_api.outer_door import OuterView, inspect_query
+        from asterism_api.outer_door import inspect_query
 
         door = OuterDoor(DoorSettings.from_env("http://127.0.0.1:9"))
         gate = FlipGate()

@@ -625,6 +625,7 @@ def register_chat(
             history,
             llm_headers,
             transport=getattr(app.state, "ask_transport", None),
+            on_usage=getattr(app.state, "record_ask_usage", None),
         )
         cited: dict[str, dict[str, str]] = {}
         if outcome.get("ok"):

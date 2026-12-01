@@ -512,6 +512,7 @@
     "shareTitle": "Show this data to someone",
     "shareBody": "Send this link and they can see for themselves where the value came from.",
     "sharePreparing": "The published data is still being prepared. Until it is ready, opening this link shows “Getting ready”. Please wait a moment before opening it.",
+    "shareClosed": "The published data cannot be opened, and waiting will not help. Tell the administrator the status word shown here.",
     "shareOpen": "Open the page to share",
     "shareCopy": "Copy the link",
     "growTitle": "Growing this dataset",

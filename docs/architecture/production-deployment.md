@@ -93,8 +93,8 @@ Asterism を「本番と同じように運用」するための構成。`compose
 今のコンテナ `asterism_prod_oxigraph` が今のボリューム `oxigraph-data` を開いたまま、新しい `oxigraph-inner` が同じボリュームを開くと、同じ RocksDB を取り合う。**先に止める**。
 
 ```bash
-docker compose -f compose.prod.yaml down      # 止める（ボリュームは消えない。-v を付けない）
-docker compose -f compose.prod.yaml up -d --build
+docker compose --env-file asterism.env -f compose.prod.yaml down      # 止める（ボリュームは消えない。-v を付けない）
+docker compose --env-file asterism.env -f compose.prod.yaml up -d --build
 ```
 
 - `oxigraph-inner` が今のボリュームを開き、api が起動時に内側の印を付ける。`oxigraph-outer`（外側）は新しいボリュームで空のまま起きる。`oxigraph`（今までの名前）は nginx の中継に替わる（Oxigraph ではない）
@@ -102,20 +102,20 @@ docker compose -f compose.prod.yaml up -d --build
 
 今までの compose は内側を `ghcr.io/oxigraph/oxigraph:latest` で動かしていた。`0.5.13`（2026-12-01 の最新の安定版）に固定する。**歯止め: 今の内側の版が `0.5.13` より新しければ、ここで止まる**（固定は版を下げる事になる。保存の形式が下がっても開けるかは未確認）。
 
-1. 今の内側のコンテナで版を見る: `docker exec asterism_prod_oxigraph_inner /usr/local/bin/oxigraph --version`（image に無ければ `docker images --digests` で image を特定し、同じ image で `docker run --rm <image> --version`）。
+1. 今の内側のコンテナで版を見る。**上げる前の旧い本番では、内側のコンテナの名前は `asterism_prod_oxigraph`**（上げた後は `asterism_prod_oxigraph_inner`）: `docker exec asterism_prod_oxigraph /usr/local/bin/oxigraph --version`（image に無ければ `docker ps --format '{{.Names}} {{.Image}}'` で名前と image を確かめ、同じ image で `docker run --rm <image> --version`）。
 2. `0.5.13` 以下なら進んでよい（手元の実行では、0.5.9 で作ったストアを 0.5.13 が開けた・0.5.9 で開き直せた。本番の版が 0.5.9〜0.5.12 なら、ボリュームの**写し**で同じ事を 1 回確かめてから）。
 3. `0.5.13` より新しければ**止まる**。次のどちらかを先に済ませる:
    - (a) ボリューム（`oxigraph-data`）の**写し**を取り、`0.5.13` の image で開けて読めるか確かめる（本番のボリュームで試さない）。
    - (b) 内側・外側・デスクトップの束ねの版をその新しい版へ**そろえる**: `OXIGRAPH_VERSION`（compose）と `bundle-backend.sh`・`build-outer-oxigraph.sh`・Dockerfile・`ci.yml` の版を直し、外側を組み直し、戸口の突き合わせの検査と確かめの検査を通す（[`oxigraph-upgrade.md`](oxigraph-upgrade.md)）。そろえ忘れは `test_every_oxigraph_version_is_the_same_everywhere` が落とす。
 
-- **Oxigraph の版は固定**（`latest` をやめた）: 内側は `ghcr.io/oxigraph/oxigraph:0.5.13`・外側は自前の `infra/oxigraph-outer/Dockerfile`（Oxigraph 0.5.13 を **HTTP クライアントなし**で組む。SPARQL の `SERVICE`／`LOAD` で内側・api へ届かない）。api は `ASTERISM_OUTER_NET_POLICY=require` で起動し、起動のたびに外側が外へつなげないと確かめられたときだけ外側の口を開ける（確かめられなければ 503・`/health` の `outer_store` が `net_open`／`net_unknown`／`net_pending`）。上げる前に、サーバでは `docker compose -f compose.prod.yaml build oxigraph-outer` を通す（手順と確かめ: [`oxigraph-upgrade.md`](oxigraph-upgrade.md)・[`proposal-confirmation-model.md`](proposal-confirmation-model.md) §16.8）。**Docker での確かめはまだしていない**
+- **Oxigraph の版は固定**（`latest` をやめた）: 内側は `ghcr.io/oxigraph/oxigraph:0.5.13`・外側は自前の `infra/oxigraph-outer/Dockerfile`（Oxigraph 0.5.13 を **HTTP クライアントなし**で組む。SPARQL の `SERVICE`／`LOAD` で内側・api へ届かない）。api は `ASTERISM_OUTER_NET_POLICY=require` で起動し、起動のたびに外側が外へつなげないと確かめられたときだけ外側の口を開ける（確かめられなければ 503・`/health` の `outer_store` が `net_open`／`net_unknown`／`net_pending`）。上げる前に、サーバでは `docker compose --env-file asterism.env -f compose.prod.yaml build oxigraph-outer` を通す（**すべての compose コマンドに `--env-file asterism.env` が要る**: サービスごとに要る物だけを名指しで渡す作りになった）（手順と確かめ: [`oxigraph-upgrade.md`](oxigraph-upgrade.md)・[`proposal-confirmation-model.md`](proposal-confirmation-model.md) §16.8）。**Docker での確かめはまだしていない**
 - 外側（`oxigraph-outer`）は `--timeout-s 60` で起こす（`--union-default-graph` は付けない）。api は起動時に外側を内側から作る（出来た印が無ければ全部。裏で走り、画面は先に動く）。巨大なストアで時間が掛かるときは、上げる前に `asterism-outer rebuild`（`--inner-url`・`--outer-url`）で作っておける。`GET /api/outer/check` で食い違い・遅れ・漏れを見る（鍵が要る）。外側へ届かない間、取り下げ・削除・線を外す操作は失敗する（外が答え続けないため）
 - 外に登録済みの MCP（Crucible の `asterism` など）は、**`data` 網から外し、`asterism-prod_reader` につなぎ直す**。向き先 `CSV2RDF_OXIGRAPH_URL=http://asterism_prod_oxigraph:7878` は今までの名前のまま（中継＝戸口）。外側が出来るまでは 503「準備中」を返す（空の答えは返さない）。`asterism_prod_oxigraph_inner` を向けたままにしない（内側の下書きが読めてしまう）。[`crucible-registration.md`](crucible-registration.md) 参照
 - 未確認: 実際の本番機での手順の通し（この文書を書いた時点では手元の compose の構文と、今のボリュームを内側へ載せる定義までを確かめた）
 
 ## ビルド / デプロイ手順（x86_64 ホスト上で）
 
-> **arch 注意**：api/docling は amd64 wheel（CPU torch 等）を焼く。**arm64 ノートでビルドしない**。
+> **arch 注意**：本番の機械は amd64（api/docling は amd64 wheel〈CPU torch 等〉を焼く）。arm64 のノートでも、組めて動いた事は確かめた（2026-12-01・設計側の Docker の確かめ）が、本番の組みは amd64 の機械で行う。
 > 本番機（asterism-prod = Ubuntu 22.04 / amd64）で直接 build & up する。
 
 ```bash
@@ -131,11 +131,11 @@ cd asterism && git checkout <この構成のブランチ/タグ>
 #    （手で作る場合は cp asterism.env.example asterism.env して編集でも可）
 
 # 3. 起動（docling のビルドはモデル DL 込みで初回数分かかる）
-docker compose -f compose.prod.yaml up -d --build
+docker compose --env-file asterism.env -f compose.prod.yaml up -d --build
 
 # 4. 確認（NAT ヘアピンを避け --resolve で自ホストを叩く）
 #    ホスト名は必ず asterism.env の ASTERISM_DOMAIN と一致させる（理由は下の罠）。
-docker compose -f compose.prod.yaml ps
+docker compose --env-file asterism.env -f compose.prod.yaml ps
 HOST=$(grep -oP '^ASTERISM_DOMAIN=\K.*' asterism.env)
 curl -sk --resolve "$HOST:443:127.0.0.1" "https://$HOST/"   # -> 302 (/__auth/login へ)
 ```
@@ -145,8 +145,8 @@ curl -sk --resolve "$HOST:443:127.0.0.1" "https://$HOST/"   # -> 302 (/__auth/lo
 ```bash
 cd ~/asterism
 git pull --ff-only origin main
-docker compose -f compose.prod.yaml up -d --build   # 変更のない層はキャッシュで即終了
-docker compose -f compose.prod.yaml ps              # 全コンテナ Up を確認
+docker compose --env-file asterism.env -f compose.prod.yaml up -d --build   # 変更のない層はキャッシュで即終了
+docker compose --env-file asterism.env -f compose.prod.yaml ps              # 全コンテナ Up を確認
 docker logs --since 5m asterism_prod_api | grep -iE 'error|traceback' # 空なら健全
 ```
 

@@ -166,6 +166,11 @@ _TEXT: dict[str, dict[str, str]] = {
             "公開済みデータを読める状態にしている最中です。"
             "少し待ってから、もう一度開いてください。"
         ),
+        "nc_title": "公開データを開けません",
+        "nc_heading": "公開データの口が閉じたままです",
+        "nc_body": (
+            "待っても開きません。管理する人に、この状態の語を伝えてください。"
+        ),
     },
     "en": {
         "brand": "Asterism",
@@ -231,6 +236,9 @@ _TEXT: dict[str, dict[str, str]] = {
             "The published data is being made readable. "
             "Please wait a moment and open it again."
         ),
+        "nc_title": "Published data unavailable",
+        "nc_heading": "The door to the published data is closed",
+        "nc_body": "Waiting will not help. Tell the administrator the status word shown here.",
     },
 }
 
@@ -1027,9 +1035,22 @@ def render_bad_request(iri: str | None, *, lang: str = "ja") -> str:
     )
 
 
-def render_not_ready(*, lang: str = "ja") -> str:
-    """503 body for a browser: the outer store is not built yet (準備中)."""
+#: 待っても開かない状態の語（``/health`` の ``outer_store``）。この語のときは「準備中」とは言わない
+CLOSED_STATES = frozenset({"net_open", "net_unknown", "unset"})
+
+
+def render_not_ready(*, lang: str = "ja", state: str | None = None) -> str:
+    """503 body for a browser: the outer store is not ready (準備中). 待っても開かない状態
+    （``CLOSED_STATES``）のときは、別の文（状態の語を小さく添える）。"""
     t = _t(lang)
+    if state in CLOSED_STATES:
+        return _message_page(
+            lang=lang,
+            page_title=t["nc_title"],
+            heading=t["nc_heading"],
+            body_text=f'{t["nc_body"]} ({state})',
+            iri=None,
+        )
     return _message_page(
         lang=lang,
         page_title=t["np_title"],

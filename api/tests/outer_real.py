@@ -52,7 +52,8 @@ class Proc:
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
             self.port = port or int(s.getsockname()[1])
-        # lan_ip: 外側が別の網にいる形（compose）の模し。全部の住所で待ち受け、URL は LAN の住所で指す
+        # lan_ip: 外側が別の網にいる形（compose）の模し。全部の住所で待ち受け、
+        # URL は LAN の住所で指す
         self.url = f"http://{lan_ip or '127.0.0.1'}:{self.port}"
         bind_host = "0.0.0.0" if lan_ip else "127.0.0.1"
         self.proc = subprocess.Popen(

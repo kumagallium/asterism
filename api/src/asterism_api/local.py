@@ -64,7 +64,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
-from asterism_api import appdata, demo_sample, exchange, registry
+from asterism_api import appdata, demo_env, demo_sample, exchange, registry
 from asterism_api.demo_relay import create_demo_relay
 from asterism_api.loopback import LOOPBACK_HOST_RE, is_loopback_client
 from asterism_api.mcp_mount import MCP_PATH, attach_mcp
@@ -227,14 +227,12 @@ def local_env(
 _EMPTY_MEANS_UNSET = frozenset({"ASTERISM_API_TOKEN"})
 
 
-# demo-agent の子の環境から取り除く物（アプリの鍵と api の在りか）
-_DEMO_CHILD_DENY = frozenset({"ASTERISM_API_TOKEN", "ASTERISM_API_URL"})
-
-
 def demo_agent_env(environ: Any) -> dict[str, str]:
-    """demo-agent の子へ渡す環境。親の環境を継ぐが、アプリの鍵（``ASTERISM_API_TOKEN``）と
-    api の在りか（``ASTERISM_API_URL``）は渡さない。"""
-    return {k: v for k, v in dict(environ).items() if k not in _DEMO_CHILD_DENY}
+    """demo-agent の子へ渡す環境。**渡す一覧**（``asterism_api.demo_env``）に在る名前だけを、
+    親の環境から写す。アプリの鍵（``ASTERISM_API_TOKEN``）・鍵のファイル・ゲートの合言葉・
+    ``*_PASSWORD`` など、demo-agent が読まない物は、親の環境にあっても渡らない
+    （除く一覧ではない）。"""
+    return {k: v for k, v in dict(environ).items() if demo_env.passes(k)}
 
 
 def apply_env_defaults(values: dict[str, str], environ: Any) -> None:
@@ -645,7 +643,8 @@ class OuterSupervisor:
                 continue
             logger.warning("outer store exited (code %s) — restarting", self.child.returncode)
             # 終わったと分かった時点で、覚えた「外へつなげない」を無効にする（起こし直すまでの間も、
-            # 古い結果を使わない）。起こし直した後にも、もう 1 度進める（別の物に替わったかもしれない）。
+            # 古い結果を使わない）。起こし直した後にも、もう 1 度進める
+            # （別の物に替わったかもしれない）。
             outer_netcheck.note_store_replaced()
             url, child = spawn_outer_store(self._binary, self._home, port=self._port)
             if child is None:

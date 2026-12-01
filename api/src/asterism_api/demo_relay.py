@@ -77,6 +77,27 @@ def parse_usage_header(value: str | None) -> dict[str, Any] | None:
     return out
 
 
+async def record_usage(
+    headers: Any,
+    status_code: int,
+    on_usage: Callable[[dict[str, Any]], Awaitable[None]] | None,
+) -> None:
+    """demo-agent の返事のヘッダ ``X-Asterism-Usage`` を読んで、1 回の Ask につき 1 行だけ記録する
+    （**api が demo-agent を呼ぶ全部の道がこの 1 つの関数を使う**: ``/demo/*`` の中継・チャットの
+    「答えて」）。ヘッダが無い・壊れている・200 でない・記録が失敗するときは、
+    記録しないだけで答えは壊さない。
+    ヘッダは呼び手の返事へは渡さない（読んだら終わり）。"""
+    if on_usage is None or status_code != 200:
+        return
+    event = parse_usage_header(headers.get(USAGE_HEADER))
+    if event is None:
+        return
+    try:
+        await on_usage(event)
+    except Exception:  # best-effort — 記録の失敗で答えを壊さない
+        logger.warning("demo-agent: recording the Ask usage failed", exc_info=True)
+
+
 def create_demo_relay(
     demo_base_url: str,
     client: httpx.AsyncClient | None = None,
@@ -127,13 +148,8 @@ def create_demo_relay(
             )
         except httpx.HTTPError as exc:
             return JSONResponse({"error": f"demo-agent unreachable: {exc}"}, status_code=502)
-        if on_usage is not None and request.method == "POST" and path == "ask":
-            event = parse_usage_header(upstream.headers.get(USAGE_HEADER))
-            if event is not None and upstream.status_code == 200:
-                try:
-                    await on_usage(event)
-                except Exception:  # best-effort — 記録の失敗で答えを壊さない
-                    logger.warning("demo relay: recording the Ask usage failed", exc_info=True)
+        if request.method == "POST" and path == "ask":
+            await record_usage(upstream.headers, upstream.status_code, on_usage)
         return Response(
             content=upstream.content,
             status_code=upstream.status_code,

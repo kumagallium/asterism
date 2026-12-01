@@ -1,3 +1,4 @@
+# ruff: noqa: E501, RUF001
 """点の 1 枚・「見せて」の表・Ask・確認済みの戻す — ui-redesign PR 11d。
 
 確かめること: ``GET /api/chat/point``（✓ のあとの用語の来歴 = ``drafted_by: ai``・話・手番・戻せる／
@@ -344,6 +345,33 @@ ANSWER = {
     "warnings": [{"message": "外れ値を除きました"}],
     "answered": True,
 }
+
+
+def test_chat_ask_records_the_usage_header_once_and_does_not_leak_it(tmp_path: Path) -> None:
+    """チャットの「答えて」の道でも、demo-agent の返事の使用量のヘッダを読んで台帳に 1 行（feature=ask）
+    記録する（中継と同じ 1 つの関数 `record_usage`）。チャットの返事にヘッダは出ない。"""
+    from asterism_api import usage as usage_ledger
+    from asterism_api.demo_relay import USAGE_HEADER
+
+    event = {"provider": "anthropic", "model_id": "claude-x", "input_tokens": 200,
+             "output_tokens": 40, "cache_read_tokens": 10, "cache_write_tokens": 5}  # fmt: skip
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=ANSWER, headers={USAGE_HEADER: json.dumps(event)})
+
+    llm = _LLM()
+    client, _dsid = _published(tmp_path, llm)
+    with client:
+        client.app.state.demo_agent_url = "http://demo.test"
+        client.app.state.ask_transport = httpx.MockTransport(handler)
+        sid = _new(client)
+        before = len(usage_ledger.read_usage(_settings(tmp_path).registry_root))
+        out = _say(client, sid, "スーパーの価格表には何件ある？ 答えて")
+        assert "x-asterism-usage" not in json.dumps(out).lower()
+        rows = usage_ledger.read_usage(_settings(tmp_path).registry_root)[before:]
+        asks = [r for r in rows if r.get("feature") == "ask"]
+        assert len(asks) == 1  # 1 回の Ask につき 1 行
+        assert asks[0]["model_id"] == "claude-x" and asks[0]["input_tokens"] == 200
 
 
 def test_ask_goes_to_the_demo_agent_with_headers_and_history(tmp_path: Path) -> None:

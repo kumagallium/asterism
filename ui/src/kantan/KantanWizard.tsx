@@ -97,7 +97,7 @@ import { IdMoveNotice } from '../IdMoveNotice'
 import { clearIngestJob, loadIngestJob, saveIngestJob } from '../ingestJob'
 import { JobProgress } from '../JobProgress'
 import { useLlmSettings } from '../settings/context'
-import { isPreparing, useOuterStatus } from '../outerStatus'
+import { isClosed, isPreparing, statusWord, useOuterStatus } from '../outerStatus'
 import { usePdfRuntime } from '../pdfRuntime'
 import { fetchInstanceInfo, type WriteGate } from '../settings/instanceApi'
 import { SkeletonGate } from '../SkeletonGate'
@@ -6599,6 +6599,13 @@ export function KantanWizard({
               {isPreparing(outerStatus) && (
                 <p className="kz-note kz-prose" role="status">
                   {t('kantan:s9.sharePreparing')}
+                </p>
+              )}
+              {/* 閉じたまま（待っても開かない）は、「準備中」とは別の一言（状態の語を小さく添える） */}
+              {isClosed(outerStatus) && (
+                <p className="kz-note kz-prose" role="status">
+                  {t('kantan:s9.shareClosed')}{' '}
+                  <small>({statusWord(outerStatus)})</small>
                 </p>
               )}
               <div className="kz-actions">

@@ -24,6 +24,7 @@ geosparql,rdf-12``）にする。この部品は、いま外側として動い�
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import ipaddress
 import json
@@ -405,15 +406,11 @@ class _Sentinel:
         return False
 
     def close(self) -> None:
-        try:
+        with contextlib.suppress(Exception):
             self._w.close()
-        except Exception:
-            pass
         if self._probe_sock is not None:
-            try:
+            with contextlib.suppress(OSError):
                 self._probe_sock.close()
-            except OSError:
-                pass
             self._probe_sock = None
 
 

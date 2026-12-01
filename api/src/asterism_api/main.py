@@ -3158,9 +3158,10 @@ class Settings:
         # （デスクトップの殻・サーバの compose）は ``require`` を明示して渡し、``warn`` を渡すのは
         # 開発の入口（開発のスクリプト・手元の ``asterism-local``）だけ。
         _np = (e.get("ASTERISM_OUTER_NET_POLICY") or "").strip().lower()
-        # 外側が別の網にいる形（compose）で、確かめの受け口を握る api 自身の住所。空なら、外側へつなぐ
-        # ときの自分の側の住所を自動で取る（外側から届く住所を名前で渡したいとき用）。
-        self.outer_net_sink_host: str | None = (e.get("ASTERISM_OUTER_NET_SINK_HOST") or "").strip() or None
+        # 外側が別の網にいる形（compose）で、確かめの受け口を握る api 自身の住所。空なら、
+        # 外側へつなぐときの自分の側の住所を自動で取る（外側から届く住所を名前で渡したいとき用）。
+        _sink = (e.get("ASTERISM_OUTER_NET_SINK_HOST") or "").strip()
+        self.outer_net_sink_host: str | None = _sink or None
         self.outer_net_policy_warn_requested = _np == outer_netcheck.POLICY_WARN
         self.outer_net_policy: str = (
             _np

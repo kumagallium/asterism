@@ -57,6 +57,7 @@ from asterism_step0.graph_propose import (
 from asterism_step0.theme_propose import ThemeDraftError, propose_theme_draft
 
 from asterism_api import chat_intent, chat_seed
+from asterism_api.demo_relay import record_usage
 
 logger = logging.getLogger(__name__)
 
@@ -2784,8 +2785,12 @@ async def ask_remote(
     llm_headers: dict[str, str],
     *,
     transport: httpx.AsyncBaseTransport | None = None,
+    on_usage: Any = None,
 ) -> dict:
-    """demo-agent の ``POST /demo/ask``（**ロックの外**）。返り = ``{"ok": True, "data": …}`` または
+    """demo-agent の ``POST /demo/ask``（**ロックの外**）。使用量のヘッダは ``record_usage``
+    （中継と同じ 1 つの関数）で 1 回の Ask につき 1 行だけ記録し、返す物（``data``）には
+    ヘッダを出さない。
+    返り = ``{"ok": True, "data": …}`` または
     ``{"ok": False, "reason": "network"|"status"|"shape"}``（失敗は例外にしない・詳細はログ）。"""
     headers = {k: v for k, v in llm_headers.items() if k.lower() in _LLM_HEADERS and v}
     try:
@@ -2801,6 +2806,7 @@ async def ask_remote(
     if res.status_code != 200:
         logger.warning("chat ask: demo-agent answered %s: %s", res.status_code, res.text[:200])
         return {"ok": False, "reason": "status"}
+    await record_usage(res.headers, res.status_code, on_usage)
     try:
         data = res.json()
     except ValueError:
