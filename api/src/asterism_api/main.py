@@ -6290,8 +6290,8 @@ def build_app(
                         startup_ticket.note_placed(
                             record_ticket_mod.design_fact(fx.dataset_id, fx.key), fx.reason
                         )
-                    elif fx.action == flag_reconcile_mod.ACTION_META_DELETE:
-                        registry.delete_dataset(cfg.registry_root, fx.dataset_id)
+                    elif fx.action == flag_reconcile_mod.ACTION_DELETE_UNFINISHED:
+                        # 登録簿は消さない（meta.json もファイルも書き換えない）。出すだけ
                         startup_ticket.note_removed(
                             record_ticket_mod.design_fact(fx.dataset_id, fx.key), fx.reason
                         )

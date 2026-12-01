@@ -190,7 +190,7 @@ def test_store_without_flags_is_restored_from_meta_as_before(
     assert _meta(tmp_path, did)["promoted"] is True
 
 
-def test_deleted_store_flag_redoes_the_registry_delete(
+def test_tombstone_with_a_published_meta_is_reported_not_deleted(
     tmp_path: Path, real_pair: tuple[Proc, Proc]
 ) -> None:
     inner, outer = real_pair
@@ -206,10 +206,55 @@ def test_deleted_store_flag_redoes_the_registry_delete(
             await c.aclose()
 
     asyncio.run(tomb())
+    before = (tmp_path / "registry" / did / "meta.json").read_bytes()
     health = _boot(tmp_path, inner, outer)
-    assert health["startup_fixes"] == 1
-    assert not (tmp_path / "registry" / did).exists()
+    assert health["startup_fixes"] == 1  # 「削除が途中」と出す
+    assert (tmp_path / "registry" / did).exists()  # 登録簿は消さない
+    assert (tmp_path / "registry" / did / "meta.json").read_bytes() == before
     assert vg not in _promoted_in(inner) and vg not in _promoted_in(outer)
+    # 墓標は消さない
+    rows = inner.select(
+        f"SELECT ?o WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{key}> <{substrate.STATUS_PREDICATE}> ?o }} }}"
+    )
+    assert rows[0]["o"]["value"] == "deleted"
+
+
+def test_tombstone_with_an_unpublished_draft_does_nothing_and_publishing_it_flips_the_flag(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    inner, outer = real_pair
+    did, key, vg = _seed(tmp_path, inner, store="promoted")
+    meta_path = tmp_path / "registry" / did / "meta.json"
+    m = json.loads(meta_path.read_text())
+    m["promoted"] = False  # 同じ ID で取り込み直した下書き
+    meta_path.write_text(json.dumps(m))
+
+    async def go() -> None:
+        c = OxigraphClient(OxigraphConfig(base_url=inner.url))
+        try:
+            await substrate.tombstone_deleted(
+                c, key, deleted_at="2026-06-05T00:00:00Z", ticket=_ticket()
+            )
+        finally:
+            await c.aclose()
+
+    asyncio.run(go())
+    assert _boot(tmp_path, inner, outer)["startup_fixes"] == 0
+    assert (tmp_path / "registry" / did).exists()
+
+    async def publish() -> None:
+        c = OxigraphClient(OxigraphConfig(base_url=inner.url))
+        try:
+            await substrate.promote_to_canonical(c, key, vg, ticket=_ticket())
+        finally:
+            await c.aclose()
+
+    asyncio.run(publish())  # その下書きを公開したら、旗は公開に変わる
+    assert vg in _promoted_in(inner)
+    rows = inner.select(
+        f"SELECT ?o WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{key}> <{substrate.STATUS_PREDICATE}> ?o }} }}"
+    )
+    assert [r["o"]["value"] for r in rows] == ["promoted"]
 
 
 def test_startup_builds_the_outer_store_and_unset_outer_is_unchanged(

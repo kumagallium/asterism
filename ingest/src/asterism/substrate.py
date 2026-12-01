@@ -1195,16 +1195,6 @@ async def alignment_report(client: SupportsSparql, staged_iri: str) -> dict[str,
 # stagedGraph), so a write must replace a single predicate, never DELETE-all.
 
 
-async def _set_control_literal(
-    client: SupportsSparql, subject: str, predicate: str, value: str
-) -> None:
-    await client.sparql_update(
-        f"DELETE WHERE {{ GRAPH <{CONTROL_GRAPH_IRI}> {{ <{subject}> <{predicate}> ?o }} }} ;"
-        f"INSERT DATA {{ GRAPH <{CONTROL_GRAPH_IRI}> {{ "
-        f'<{subject}> <{predicate}> "{value}" }} }}'
-    )
-
-
 async def _set_control_iri(
     client: SupportsSparql, subject: str, predicate: str, obj_iri: str
 ) -> None:

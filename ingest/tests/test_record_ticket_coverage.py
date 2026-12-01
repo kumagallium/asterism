@@ -21,10 +21,6 @@ PRODUCT_DIRS = ("ingest/src", "api/src", "mcp/src", "step0/src", "demo-agent", "
 ALLOWED_WITHOUT_TICKET: dict[tuple[str, str], str] = {
     (
         "ingest/src/asterism/substrate.py",
-        "_set_control_literal",
-    ): "札を持つ低い関数（promote・mark・reinstate）の内側の部品。外からは呼ばない",
-    (
-        "ingest/src/asterism/substrate.py",
         "_set_control_iri",
     ): "札を持つ低い関数の内側の部品。外からは呼ばない",
     (

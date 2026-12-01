@@ -80,7 +80,6 @@ _MARK_FUNCS = ("outer_marks", "mark_writing", "mark_settled", "write_update")
 
 #: 印の関数を通らない書き手（``パス::関数名``）と、通らなくてよい理由。
 UNMARKED_ALLOWED: dict[str, str] = {
-    "ingest/src/asterism/substrate.py::_set_control_literal": "旗の行。写す役が毎回、内側の旗を読み直して比べる（印に依らない）。札が触った種類を覚え、札を閉じるときに合わせる",
     "ingest/src/asterism/substrate.py::_set_control_iri": "同上（旗の行）",
     "ingest/src/asterism/substrate.py::_clear_control_predicate": "同上（旗の行）",
     "ingest/src/asterism/substrate.py::mark_pending_drop": "掃除待ちの行。外側へ持ち込まない行",

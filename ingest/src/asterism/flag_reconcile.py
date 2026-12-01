@@ -12,7 +12,7 @@
 ストアの旗      ``meta.json``                         する事
 =============  ====================================  =====================================
 取り下げ        公開（取り下げ済みでない）            ``meta.json`` を取り下げ済みに直す
-削除（墓標）    在る                                  登録簿の削除をやり直す
+削除（墓標）    公開済み                              「削除が途中」と出すだけ（消さない）。未公開の meta は何もしない
 公開            取り下げ済み                          ``meta.json`` を公開に直す
 旗なし          公開（取り下げ済みでない）            旗を立てる（ストアを作り直した・今までどおり）
 それ以外        —                                     何もしない
@@ -33,7 +33,8 @@ from asterism import substrate
 ACTION_RESTORE: Final[str] = "restore-flag"  # 旗なし・meta が公開 → 旗を立てる
 ACTION_META_RETRACTED: Final[str] = "meta-retracted"
 ACTION_META_PROMOTED: Final[str] = "meta-promoted"
-ACTION_META_DELETE: Final[str] = "meta-delete"
+#: 削除が途中で止まっている（墓標が在るのに、登録簿が公開済みのまま残る）。自動では消さない。
+ACTION_DELETE_UNFINISHED: Final[str] = "delete-unfinished"
 
 
 @dataclass(frozen=True)
@@ -97,14 +98,19 @@ def plan(metas: Iterable[dict[str, Any]], flags: dict[str, StoreFlag]) -> list[F
         meta_promoted = bool(meta.get("promoted"))
         meta_retracted = meta.get("status") == "retracted"
         if flag is not None and flag.status == substrate.STATUS_DELETED:
-            out.append(
-                FlagFix(
-                    did,
-                    ACTION_META_DELETE,
-                    key,
-                    "ストアの旗は削除（墓標）。登録簿の削除をやり直した",
+            # 起動は登録簿を消さない（人のいない場面・ファイルを消す事は戻せない・墓標が在る限り
+            # 外側は答えない）。墓標が在り、かつ meta.json が公開済みの物だけ「削除が途中」と出す。
+            # 未公開の meta.json（同じ ID で取り込み直した下書き）には何もしない。墓標は消さない。
+            if meta_promoted:
+                out.append(
+                    FlagFix(
+                        did,
+                        ACTION_DELETE_UNFINISHED,
+                        key,
+                        "削除が途中で止まっています（ストアに墓標が在り、登録簿は公開済みのまま）。"
+                        "続きの削除を押して終えてください（自動では消しません）",
+                    )
                 )
-            )
         elif _retired(flag):
             if meta_promoted and not meta_retracted:
                 out.append(

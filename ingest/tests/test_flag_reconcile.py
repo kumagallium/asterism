@@ -24,7 +24,9 @@ def _meta(**kw: object) -> dict[str, object]:
         # すでに meta も取り下げ → 何もしない
         (fr.StoreFlag("retracted", True), _meta(status="retracted"), None),
         # 削除の墓標 → 登録簿の削除をやり直す
-        (fr.StoreFlag("deleted", True), _meta(), fr.ACTION_META_DELETE),
+        (fr.StoreFlag("deleted", True), _meta(), fr.ACTION_DELETE_UNFINISHED),
+        # 墓標 × 未公開の meta（同じ ID で取り込み直した下書き）→ 何もしない
+        (fr.StoreFlag("deleted", True), {"id": "ds", "promoted": False}, None),
         # 公開へ戻す書き込みの途中で落ちた（ストアは公開・meta は取り下げ）→ meta を公開に
         (fr.StoreFlag("promoted", False), _meta(status="retracted"), fr.ACTION_META_PROMOTED),
         # 公開 × 公開 → 今までどおり meta の版へ旗を揃える（入れ替えの途中で落ちた穴を起動が直す）
