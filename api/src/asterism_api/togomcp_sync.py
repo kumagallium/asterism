@@ -9,17 +9,15 @@ vendored, or patched, and unsetting ``ASTERISM_TOGOMCP_DIR`` disables the
 feature entirely (loose coupling by construction).
 
 Projection, not a byte copy: the registry MIE is authored against the api's
-canonical FROM-merge (GRAPH-less example queries). togomcp talks to the outer store's
-read-only DOOR (the compose relay ``oxigraph``, ``/query`` only — ADR
-proposal-confirmation-model.md §14), and the door scopes every read to the published
-graphs by itself (its default graph IS the FROM-merge of the live versions). So the
-examples already work verbatim — and a query that carries its own ``FROM`` would be
-REFUSED by the door (the caller never chooses the scope). Each (re-)promote therefore
-pins ``schema_info.endpoint`` / ``schema_info.graphs`` and STRIPS any ``FROM`` /
-``FROM NAMED`` an example declares; the published document always names the CURRENT
-live version graph. retract / delete unlist the dataset again (the door reads the
-outer store only, and a withdrawn dataset leaves the outer store first — so unlisting
-is hygiene, not the access revocation).
+canonical FROM-merge (GRAPH-less example queries), but togomcp talks to the outer store's
+read-only door (the compose relay ``oxigraph``). The door reads the whole published scope by
+default, so each (re-)promote pins ``schema_info.endpoint`` / ``schema_info.graphs`` and injects
+``FROM <live-graph>`` into every example that declares no dataset of its own
+(:func:`asterism.substrate.scope_query_to_graph`) — the example then answers about THIS dataset
+only, exactly as before the switch (the door takes the caller's top-level FROM as a product with
+its scope; the live graph is inside it). The published document always names the CURRENT live
+version graph. retract / delete unlist the dataset again (the door reads the outer store only,
+and a withdrawn dataset leaves the outer store first — unlisting is hygiene, not the revocation).
 
 Everything here is best-effort by contract: failures are logged and surfaced in
 the endpoint response, and never fail the promote (the ontology-projection /
@@ -35,7 +33,7 @@ import threading
 from pathlib import Path
 
 import yaml
-from asterism.store_outer import split_dataset_clauses
+from asterism.substrate import scope_query_to_graph
 
 logger = logging.getLogger(__name__)
 
@@ -97,8 +95,7 @@ def project_mie(mie_text: str, *, endpoint_url: str, live_graph: str) -> str:
             for key in _QUERY_KEYS:
                 text = item.get(key)
                 if isinstance(text, str) and text.strip():
-                    # 戸口が読み範囲を決める（既定グラフ＝公開中の版）。問いの FROM は戸口が断る
-                    item[key] = split_dataset_clauses(text)[0]
+                    item[key] = scope_query_to_graph(text, live_graph)
     return yaml.safe_dump(document, sort_keys=False, allow_unicode=True, width=1000)
 
 

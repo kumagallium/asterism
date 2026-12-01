@@ -146,11 +146,6 @@ def test_the_four_read_forms_pass(text: str, kind: str) -> None:
         ("DROP GRAPH <https://x/g>", "unreadable_query"),
         ("SELECT * WHERE { ?s ?p ?o }; SELECT * WHERE { ?s ?p ?o }", "unreadable_query"),
         ("SELECT * WHERE { ?s ?p ?o }; DROP ALL", "unreadable_query"),
-        ("SELECT * FROM <https://x/g> WHERE { ?s ?p ?o }", "dataset_clause_not_allowed"),
-        ("SELECT * FROM NAMED <https://x/g> WHERE { GRAPH ?g { ?s ?p ?o } }", "dataset_clause_not_allowed"),
-        ("DESCRIBE <https://x/a> FROM <https://x/g>", "dataset_clause_not_allowed"),
-        ("CONSTRUCT { ?s ?p ?o } FROM <https://x/g> WHERE { ?s ?p ?o }", "dataset_clause_not_allowed"),
-        ("ASK FROM <https://x/g> { ?s ?p ?o }", "dataset_clause_not_allowed"),
         ("SELECT * WHERE { SERVICE <https://x/ep> { ?s ?p ?o } }", "service_not_allowed"),
         ("SELECT * WHERE { SERVICE SILENT <https://x/ep> { ?s ?p ?o } }", "service_not_allowed"),
         ("SELECT * WHERE { OPTIONAL { SERVICE <https://x/ep> { ?s ?p ?o } } }", "service_not_allowed"),
@@ -352,23 +347,38 @@ def test_in_scope_reads_work_for_every_form(outer: Proc) -> None:
         assert r.headers["content-type"].startswith("application/n-triples") and "public one" in r.text
 
 
-def test_narrowing_can_only_narrow(outer: Proc) -> None:
+def test_a_callers_top_level_from_is_a_product_with_the_scope(outer: Proc) -> None:
+    """呼び手の最上位の FROM／FROM NAMED は、戸口の範囲との積（広げられない・範囲の外の名前は 400）。"""
     seed_outer(outer)
     with TestClient(make_app(outer.url)) as c:
-        # 範囲の外の名前を挙げても広がらない
-        r = c.post(
-            "/outer/query",
-            data={
-                "query": "SELECT DISTINCT ?s WHERE { ?s ?p ?o }",
-                "scope-default": [DRAFT, RECORDS],
-            },
-        )
-        assert rows(r) == []
-        r = c.post(
-            "/outer/query",
-            data={"query": "SELECT DISTINCT ?s WHERE { ?s ?p ?o }", "scope-default": [VG, DRAFT]},
-        )
+        # 範囲の中の名前: 通り、その分だけを読む（書いていない側は空）
+        r = q(c, f"SELECT DISTINCT ?s FROM <{VG}> WHERE {{ ?s ?p ?o }}")
         assert {b["s"]["value"] for b in rows(r)} == {PUBLIC}
+        r = q(c, f"SELECT DISTINCT ?s FROM <{VG}> WHERE {{ GRAPH ?g {{ ?s ?p ?o }} }}")
+        assert rows(r) == []  # FROM だけ → 名前つきは空
+        r = q(c, f"SELECT DISTINCT ?g FROM NAMED <{VG}> WHERE {{ GRAPH ?g {{ ?s ?p ?o }} }}")
+        assert {b["g"]["value"] for b in rows(r)} == {VG}
+        r = q(c, f"SELECT ?o FROM <{substrate.ontology_graph_iri(DID)}> WHERE {{ ?s ?p ?o }}")
+        assert [b["o"]["value"] for b in rows(r)] == ["Thing"]
+        # 範囲の外の名前を 1 つでも含めば 400
+        for g in (DRAFT, RECORDS, OLD_VG, RETRACTED_VG, TMP, SYNCED, BUILT, substrate.CONTROL_GRAPH_IRI):
+            for text in (
+                f"SELECT * FROM <{g}> WHERE {{ ?s ?p ?o }}",
+                f"SELECT * FROM <{VG}> FROM <{g}> WHERE {{ ?s ?p ?o }}",
+                f"SELECT * FROM NAMED <{g}> WHERE {{ GRAPH ?g {{ ?s ?p ?o }} }}",
+                f"ASK FROM <{g}> {{ ?s ?p ?o }}",
+                f"DESCRIBE <{PUBLIC}> FROM <{g}>",
+                f"CONSTRUCT {{ ?s ?p ?o }} FROM <{g}> WHERE {{ ?s ?p ?o }}",
+            ):
+                r = q(c, text)
+                assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.outside_scope", text
+        # 最上位でない FROM の語・IRI でない FROM は断る
+        for text in (
+            f"SELECT * WHERE {{ {{ SELECT * FROM <{VG}> WHERE {{ ?s ?p ?o }} }} }}",
+            "PREFIX g: <https://x/> SELECT * FROM g:g WHERE { ?s ?p ?o }",
+        ):
+            r = q(c, text)
+            assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.dataset_clause_not_allowed", text
 
 
 def test_the_door_refuses_updates_and_user_scopes(outer: Proc) -> None:
@@ -397,7 +407,7 @@ def test_the_door_refuses_updates_and_user_scopes(outer: Proc) -> None:
             assert r.status_code == 400
         # 利用者の FROM を断る
         r = q(c, f"SELECT * FROM <{DRAFT}> WHERE {{ ?s ?p ?o }}")
-        assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.dataset_clause_not_allowed"
+        assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.outside_scope"
         r = q(c, f"SELECT * FROM NAMED <{RECORDS}> WHERE {{ GRAPH ?g {{ ?s ?p ?o }} }}")
         assert r.status_code == 400
         # 読めない・複数の文・空

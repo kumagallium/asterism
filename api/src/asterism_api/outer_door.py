@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -123,8 +122,12 @@ def _bad(code: str, message: str, status: int = 400) -> DoorError:
 @dataclass(frozen=True)
 class QueryShape:
     kind: str  # select | ask | construct | describe
-    #: 自前の字句分けで書き直した正準形（送るのは、これに範囲を足した文だけ）
+    #: 自前の字句分けで書き直した正準形から、最上位の ``FROM``／``FROM NAMED`` を外した物
+    #: （送るのは、これに戸口が最終の範囲を足した文だけ）
     canon: Canon | None = None
+    #: 呼び手が書いた最上位の ``FROM``／``FROM NAMED``（無ければ ``None``）。戸口の範囲との積にする
+    user_default: tuple[str, ...] | None = None
+    user_named: tuple[str, ...] | None = None
 
 
 def _walk(node: object, found: set[str]) -> None:
@@ -171,6 +174,45 @@ def _parse(text: str) -> tuple[Any, str | None, set[str]]:
     return parsed, _KIND_OF.get(getattr(parsed[1], "name", "")), found
 
 
+def _extract_from(canon: Canon) -> tuple[Canon, list[str] | None, list[str] | None]:
+    """正準形の字句の上で、最上位の ``FROM``／``FROM NAMED <IRI>`` を取り出して外す。"""
+    toks = canon.tokens
+    top = {i for i, _ in _depth0(toks)}
+    drop: set[int] = set()
+    default: list[str] = []
+    named: list[str] = []
+    refuse = _bad(
+        "dataset_clause_not_allowed",
+        "FROM／FROM NAMED は、最上位に <IRI> の形で書いてください（部分問いの中・接頭辞つき名前は使えません）",
+    )
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t.kind == "word" and ":" not in t.text and _kw(t.text) == "from":
+            if i not in top:
+                raise refuse
+            j = i + 1
+            while j < len(toks) and toks[j].kind == "ws":
+                j += 1
+            is_named = False
+            if j < len(toks) and toks[j].kind == "word" and _kw(toks[j].text) == "named":
+                is_named = True
+                j += 1
+                while j < len(toks) and toks[j].kind == "ws":
+                    j += 1
+            if j >= len(toks) or toks[j].kind != "iri":
+                raise refuse
+            (named if is_named else default).append(toks[j].text[1:-1])
+            drop.update(range(i, j + 1))
+            i = j + 1
+            continue
+        i += 1
+    if not drop:
+        return canon, None, None
+    kept = tuple(t for k, t in enumerate(toks) if k not in drop)
+    return Canon(kept), default, named
+
+
 def inspect_query(text: str, *, max_chars: int = DEFAULT_MAX_QUERY_CHARS) -> QueryShape:
     """問いを自前の字句で正準形にし、通す形かを決める。通さなければ :class:`DoorError`（400／413）。"""
     q = (text or "").strip()
@@ -182,14 +224,11 @@ def inspect_query(text: str, *, max_chars: int = DEFAULT_MAX_QUERY_CHARS) -> Que
         )
     canon = _canon_of(q)
     # コードの字句の上で決める（文字列・IRI の中身は見ない。変数 ?from・接頭辞つき名前 ex:from は語ではない）
-    words = canon.words()
-    if "service" in words:
+    if "service" in canon.words():
         raise _bad("service_not_allowed", "SERVICE（他のストアへの問い合わせ）は使えません")
-    if "from" in words:
-        raise _bad(
-            "dataset_clause_not_allowed",
-            "FROM／FROM NAMED は使えません（読める範囲は戸口が決めます）。GRAPH <名前> で名前を挙げて読めます",
-        )
+    # 最上位の FROM／FROM NAMED は、戸口の範囲との積として扱う（取り出して文から外す）。
+    # 最上位でない FROM の語・``<IRI>`` でない FROM は断る。
+    canon, user_default, user_named = _extract_from(canon)
     parsed, kind, found = _parse(canon.text)
     if kind is None:
         raise _bad("unreadable_query", "読むだけの問い（SELECT／ASK／CONSTRUCT／DESCRIBE）だけ送れます")
@@ -200,7 +239,12 @@ def inspect_query(text: str, *, max_chars: int = DEFAULT_MAX_QUERY_CHARS) -> Que
             "dataset_clause_not_allowed",
             "FROM／FROM NAMED は使えません（読める範囲は戸口が決めます）。GRAPH <名前> で名前を挙げて読めます",
         )
-    return QueryShape(kind=kind, canon=canon)
+    return QueryShape(
+        kind=kind,
+        canon=canon,
+        user_default=None if user_default is None else tuple(user_default),
+        user_named=None if user_named is None else tuple(user_named),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -335,6 +379,9 @@ class OuterView:
     named: tuple[str, ...] = ()
     detail: str = ""
     live_ids: tuple[str, ...] = field(default_factory=tuple)
+    #: 呼び手の ``FROM``／``FROM NAMED`` に書いてよい名前（読み範囲＋まだ空で在らない固定のグラフ・
+    #: 公開中の ID の ontology／meta／moved。付け替えの前の許可リストと同じ広さ）
+    allowed: tuple[str, ...] = field(default_factory=tuple)
 
 
 _VIEW_QUERY: Final[str] = (
@@ -409,11 +456,19 @@ def build_view(rows: list[dict[str, Any]]) -> OuterView:
     for key, lg in flags:
         if key in _FIXED_NAMED and (lg or key) in names:
             default.add(lg or key)
+    allowed = set(named) | set(default) | set(_FIXED_NAMED)
+    for did in ids:
+        allowed |= {
+            substrate.ontology_graph_iri(did),
+            substrate.meta_graph_iri(did),
+            substrate.moved_graph_iri(did),
+        }
     return OuterView(
         "ok",
         default=tuple(sorted(default)),
         named=tuple(sorted(named | default)),
         live_ids=tuple(sorted(ids)),
+        allowed=tuple(sorted(allowed)),
     )
 
 
@@ -508,13 +563,11 @@ class OuterDoor:
         text: str,
         *,
         accept_ntriples: bool = False,
-        narrow_default: Iterable[str] | None = None,
-        narrow_named: Iterable[str] | None = None,
     ) -> tuple[QueryShape, str, str]:
         """問いを通して外側へ流す。``(形, 本文, 内容の種類)`` を返す。
 
-        ``narrow_default``／``narrow_named`` は、読み範囲を**狭める**だけの引数（範囲との積。広げられない）。
-        型つきの道具が、1 つのデータセットだけを読むために使う（問いの本文には ``FROM`` を書けない）。
+        呼び手が最上位に書いた ``FROM``／``FROM NAMED`` は、戸口の範囲（名前つきの範囲）との積にする
+        （広げられない。範囲の外の名前を 1 つでも含めば 400）。書いていない側は、SPARQL の決まりどおり空。
         """
         shape = inspect_query(text, max_chars=self.settings.max_query_chars)
         if self._active >= self.settings.max_concurrent:
@@ -526,12 +579,16 @@ class OuterDoor:
             view = await self.require_ready()
             default = list(view.default)
             named = list(view.named)
-            if narrow_default is not None:
-                keep = set(narrow_default)
-                default = [g for g in default if g in keep]
-            if narrow_named is not None:
-                keep = set(narrow_named)
-                named = [g for g in named if g in keep]
+            if shape.user_default is not None or shape.user_named is not None:
+                allowed = set(view.allowed)
+                asked = [*(shape.user_default or ()), *(shape.user_named or ())]
+                if any(g not in allowed for g in asked):
+                    raise _bad(
+                        "outside_scope",
+                        "FROM／FROM NAMED に、読める範囲の外の名前が含まれています",
+                    )
+                default = list(dict.fromkeys(shape.user_default or ()))
+                named = list(dict.fromkeys(shape.user_named or ()))
             scoped = apply_scope(text, shape, default, named)
             return await self._send(scoped, shape, accept_ntriples=accept_ntriples)
         finally:
@@ -596,17 +653,10 @@ class DoorTransport:
         self,
         text: str,
         *,
-        narrow_default: list[str] | None = None,
-        narrow_named: list[str] | None = None,
         ntriples: bool = False,
     ) -> tuple[str, str]:
         try:
-            _shape, body, ctype = await self._door.execute(
-                text,
-                accept_ntriples=ntriples,
-                narrow_default=narrow_default,
-                narrow_named=narrow_named,
-            )
+            _shape, body, ctype = await self._door.execute(text, accept_ntriples=ntriples)
         except DoorError as exc:
             raise OuterReadError(exc.status, exc.code, exc.message) from exc
         return body, ctype
@@ -631,39 +681,9 @@ _PROTO_DATASET_PARAMS: Final[tuple[str, ...]] = (
     "using-graph-uri",
     "using-named-graph-uri",
 )
-#: 読み範囲を狭めるだけの引数（範囲との積）。型つきの道具が、1 つのデータセットだけを読むのに使う
-NARROW_DEFAULT: Final[str] = "scope-default"
-NARROW_NAMED: Final[str] = "scope-named"
-
-
 @dataclass(frozen=True)
 class DoorRequest:
     text: str
-    narrow_default: list[str] | None = None
-    narrow_named: list[str] | None = None
-
-
-_IRI_OK = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:[^<>\"{}|^`\\\x00-\x20]*")
-
-
-def _narrow(multi: dict[str, list[str]], key: str) -> list[str] | None:
-    if key not in multi:
-        return None
-    out = [g for g in multi[key] if g]
-    for g in out:
-        if not _IRI_OK.fullmatch(g):
-            raise _bad("bad_scope_param", f"{key} の値は IRI の形で渡してください")
-    return out
-
-
-def _both(a: list[str] | None, b: list[str] | None) -> list[str] | None:
-    """URL の引数と form の引数の両方を掛ける（どちらか一方だけが黙って無視されない）。"""
-    if a is None:
-        return b
-    if b is None:
-        return a
-    keep = set(b)
-    return [g for g in a if g in keep]
 
 
 def _check_params(names: Iterable[str]) -> None:
@@ -682,12 +702,11 @@ async def _read_request(request: Request) -> DoorRequest:
     ``update``・プロトコルの読み範囲の引数（``default-graph-uri`` など）は断る。"""
     qp = request.query_params
     _check_params(qp.keys())
-    multi_q: dict[str, list[str]] = {k: qp.getlist(k) for k in qp}
     if request.method == "GET":
         q = qp.get("query")
         if q is None:
             raise _bad("empty_query", "問いが空です")
-        return DoorRequest(q, _narrow(multi_q, NARROW_DEFAULT), _narrow(multi_q, NARROW_NAMED))
+        return DoorRequest(q)
     raw = await request.body()
     ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     try:
@@ -695,18 +714,14 @@ async def _read_request(request: Request) -> DoorRequest:
     except UnicodeDecodeError as exc:
         raise _bad("unreadable_query", "問いを読めませんでした") from exc
     if ctype == "application/sparql-query":
-        return DoorRequest(text, _narrow(multi_q, NARROW_DEFAULT), _narrow(multi_q, NARROW_NAMED))
+        return DoorRequest(text)
     if ctype == "application/x-www-form-urlencoded":
         form = parse_qs(text, keep_blank_values=True)
         _check_params(form.keys())
         vals = form.get("query")
         if not vals:
             raise _bad("empty_query", "問いが空です")
-        return DoorRequest(
-            vals[0],
-            _both(_narrow(multi_q, NARROW_DEFAULT), _narrow(form, NARROW_DEFAULT)),
-            _both(_narrow(multi_q, NARROW_NAMED), _narrow(form, NARROW_NAMED)),
-        )
+        return DoorRequest(vals[0])
     if ctype == "application/sparql-update":
         raise _bad("update_not_allowed", "更新は通りません")
     raise _bad(
@@ -729,10 +744,7 @@ def register_outer_door(app: FastAPI) -> None:
             req = await _read_request(request)
             accept = (request.headers.get("accept") or "").lower()
             shape, body, ctype = await door.execute(
-                req.text,
-                accept_ntriples="application/n-triples" in accept,
-                narrow_default=req.narrow_default,
-                narrow_named=req.narrow_named,
+                req.text, accept_ntriples="application/n-triples" in accept
             )
         except DoorError as exc:
             return exc.response()

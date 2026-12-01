@@ -86,97 +86,57 @@ def test_the_door_answers_like_a_direct_read_of_only_the_scope(stores: tuple[Pro
     asyncio.run(go())
 
 
-_NARROW_NAMES = {
-    "plain", "graph-var", "graph-var-count", "graph-empty", "graph-in-scope-name", "count", "group-by",
-    "union", "optional", "path-star-var-var", "iri-full", "full",
-}
-_COMBOS = [
-    ("vg/-", [VG], None), ("-/vg", None, [VG]), ("vg/vg", [VG], [VG]),  # noqa: F405
-    ("out/-", [OLD_VG], None), ("out/out", [OLD_VG], [OLD_VG]),  # noqa: F405
-    ("empty/empty", [""], [""]), ("dup", [VG, VG], [VG, VG]),  # noqa: F405
-    ("mix", [VG, OLD_VG, DRAFT], [ONT1, DRAFT, BUILT, CTRL]),  # noqa: F405
+_FROM_CASES = [
+    "SELECT ?s ?n {FROM} WHERE {{ ?s <{ex}name> ?n }} ORDER BY ?s ?n",
+    "SELECT DISTINCT ?g {FROM} WHERE {{ GRAPH ?g {{ ?s <{ex}name> ?n }} }} ORDER BY ?g",
+    "SELECT (COUNT(*) AS ?c) {FROM} WHERE {{ ?s ?p ?o }}",
+    "ASK {FROM} {{ ?s <{ex}name> \"IN-A1 name 1\" }}",
+    "DESCRIBE <{ex}public/1> {FROM}",
+    "CONSTRUCT {{ ?s <{ex}name> ?n }} {FROM} WHERE {{ ?s <{ex}name> ?n }}",
+    "SELECT ?s ?l {FROM} WHERE {{ GRAPH <{onto}> {{ ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l }} }}",
 ]
 
 
-def test_narrowing_arguments_from_url_and_form_are_all_applied(stores: tuple[Proc, Proc]) -> None:
-    """狭める引数は、URL の query と form 本文の両方から読んで全部を掛ける（広げられない）。"""
-    x, _y = stores
-
-    async def go() -> None:
-        app, door, rec, ac = make_door(x.url)  # noqa: F405
-        try:
-            q = "SELECT DISTINCT ?g WHERE { GRAPH ?g { ?s ?p ?o } }"
-
-            def names(r: httpx.Response) -> set[str]:
-                assert r.status_code == 200, r.text
-                return {b["g"]["value"] for b in r.json()["results"]["bindings"]}
-
-            full = names(await ac.post("/outer/query", content=q, headers={"Content-Type": "application/sparql-query"}))
-            assert VG in full and VG2 in full  # noqa: F405
-            form = {"Content-Type": "application/x-www-form-urlencoded"}
-            # URL の引数だけ（form 本文には無い）→ 黙って無視されない
-            r = await ac.post(f"/outer/query?scope-named={urllib.parse.quote(VG)}", content=urllib.parse.urlencode({"query": q}), headers=form)  # noqa: F405
-            assert names(r) == {VG}  # noqa: F405
-            # URL と form の両方 → 積
-            r = await ac.post(
-                f"/outer/query?scope-named={urllib.parse.quote(VG)}&scope-named={urllib.parse.quote(VG2)}",  # noqa: F405
-                content=urllib.parse.urlencode({"query": q, "scope-named": VG2}), headers=form,  # noqa: F405
-            )
-            assert names(r) == {VG2}  # noqa: F405
-            # 範囲の外の名前を挙げても広がらない
-            r = await ac.post("/outer/query", content=urllib.parse.urlencode({"query": q, "scope-named": [OLD_VG, VG]}, doseq=True), headers=form)  # noqa: F405
-            assert names(r) == {VG}  # noqa: F405
-            # IRI の形でない値は断る
-            n0 = len(rec.sent)
-            for bad in ("not a url", VG + "> } DROP ALL #", '"', "x y"):  # noqa: F405
-                r = await ac.post("/outer/query", content=urllib.parse.urlencode({"query": q, "scope-default": bad}), headers=form)
-                assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.bad_scope_param", bad
-            assert len(rec.sent) == n0
-        finally:
-            await ac.aclose()
-            await door.aclose()
-
-    asyncio.run(go())
+def _from_text(d: list[str], n: list[str]) -> str:
+    return " ".join([*(f"FROM <{g}>" for g in d), *(f"FROM NAMED <{g}>" for g in n)])
 
 
-def test_narrowed_reads_match_a_direct_read_of_the_intersection(stores: tuple[Proc, Proc]) -> None:
+def test_a_callers_from_is_a_product_matching_a_direct_read(stores: tuple[Proc, Proc]) -> None:
+    """呼び手の最上位の FROM／FROM NAMED（範囲の中）は、その分だけを直に読んだ答えと同じ。範囲の外は 400。"""
     x, y = stores
-    sel = [(c, n, t) for c, n, t in Q if n in _NARROW_NAMES]
-    assert len(sel) >= 8
-
-    def inter(base: list[str], vals: list[str] | None) -> list[str]:
-        if vals is None:
-            return list(base)
-        keep = {v for v in vals if v}
-        return [g for g in base if g in keep]
-
-    async def req(ac: httpx.AsyncClient, mode: str, text: str, nd: Any, nn: Any, kind: str) -> httpx.Response:
-        hdr = {"Accept": "application/n-triples"} if kind in ("construct", "describe") else {}
-        params = [("scope-default", v) for v in (nd or [])] + [("scope-named", v) for v in (nn or [])]
-        if nd is not None and not nd:
-            params.append(("scope-default", ""))
-        if mode == "GET":
-            return await ac.get("/outer/query", params=[("query", text), *params], headers=hdr)
-        if mode == "POSTq":
-            return await ac.post("/outer/query", params=params, content=text.encode(), headers={**hdr, "Content-Type": "application/sparql-query"})
-        return await ac.post("/outer/query", content=urllib.parse.urlencode([("query", text), *params]).encode(), headers={**hdr, "Content-Type": "application/x-www-form-urlencoded"})
+    combos = [
+        ([VG], []), ([], [VG]), ([VG], [VG]), ([VG2], [VG, VG2]), ([VG, VG2], []),  # noqa: F405
+        ([ONT1], [ONT1]), ([HUB, ALIGN], [SHARED, REL]), ([VG, VG], [VG, VG]),  # noqa: F405
+    ]
 
     async def go() -> None:
         app, door, rec, ac = make_door(x.url)  # noqa: F405
         try:
-            for label, nd, nn in _COMBOS:
-                load_y(y, inter(DEFAULT_IN, nd), inter(NAMED_IN, nn))  # noqa: F405
-                for _c, name, text in sel:
-                    kind = kind_of(text)  # noqa: F405
-                    ny = norm_sorted(norm(kind, await ydirect(y, text, kind)))  # noqa: F405
-                    for mode in ("GET", "POSTq", "POSTform"):
-                        r = await req(ac, mode, text, nd, nn, kind)
-                        assert "OUT-" not in r.text, (label, mode, name)
-                        assert r.status_code == 200, (label, mode, name, r.text[:200])
-                        nd = norm_sorted(norm(kind, r))  # noqa: F405
-                        if nd != ny:  # 既知の残す穴: 範囲が空のとき GRAPH ?g {} に捨て値の名前が 1 件出る
-                            assert nd[0] == "S" and ny[0] == "S" and tuple(row for row in nd[2] if "outer-door-empty" not in str(row)) == ny[2], (label, mode, name)
-                        
+            for d, n in combos:
+                load_y(y, list(dict.fromkeys(d)), list(dict.fromkeys(n)))  # noqa: F405
+                for tmpl in _FROM_CASES:
+                    text = tmpl.format(FROM="{FROM}", ex=EX, onto=ONT1)  # noqa: F405
+                    q_user = text.replace("{FROM}", _from_text(d, n))
+                    kind = kind_of(q_user)  # noqa: F405
+                    q_plain = text.replace("{FROM}", "")
+                    hdr = {"Content-Type": "application/sparql-query"}
+                    if kind in ("construct", "describe"):
+                        hdr["Accept"] = "application/n-triples"
+                    r = await ac.post("/outer/query", content=q_user.encode(), headers=hdr)
+                    assert r.status_code == 200, (d, n, q_user, r.text[:150])
+                    assert "OUT-" not in r.text
+                    # Y には、同じ範囲を最初から持たせて（FROM 無しで）問う
+                    yr = await ydirect(y, q_plain, kind)  # noqa: F405
+                    nd, ny = norm_sorted(norm(kind, r)), norm_sorted(norm(kind, yr))  # noqa: F405
+                    if nd != ny:  # 既知の残す穴: 範囲が空のとき GRAPH ?g {} に捨て値の名前が 1 件
+                        assert nd[0] == "S" and tuple(rw for rw in nd[2] if "outer-door-empty" not in str(rw)) == ny[2], (d, n, q_user)
+            # 範囲の外の名前は 400・送らない
+            n0 = len(rec.sent)
+            for g in (OLD_VG, DRAFT, RECORDS, CTRL, BUILT, RETRACTED_VG):  # noqa: F405
+                for q_out in (f"SELECT * FROM <{g}> WHERE {{ ?s ?p ?o }}", f"SELECT * FROM <{VG}> FROM NAMED <{g}> WHERE {{ GRAPH ?g {{ ?s ?p ?o }} }}"):  # noqa: F405
+                    r = await ac.post("/outer/query", content=q_out.encode(), headers={"Content-Type": "application/sparql-query"})
+                    assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.outside_scope"
+            assert len(rec.sent) == n0
         finally:
             load_y(y, DEFAULT_IN, NAMED_IN)  # noqa: F405
             await ac.aclose()

@@ -32,23 +32,20 @@ sparql_query_examples:
 # ----------------------------------------------------------------------------
 
 
-def test_project_pins_endpoint_graphs_and_strips_from() -> None:
+def test_project_pins_endpoint_graphs_and_injects_from() -> None:
     out = yaml.safe_load(
         togomcp_sync.project_mie(_MIE, endpoint_url=_URL, live_graph=_LIVE)
     )
     assert out["schema_info"]["endpoint"] == _URL
     assert out["schema_info"]["graphs"] == [_LIVE]
-    # 戸口が読み範囲を決める（既定グラフ＝公開中の版）ので、例の問いに FROM は足さない
     plain = out["sparql_query_examples"][0]["query"]
-    assert "FROM" not in plain
-    # 作者が書いた FROM は外す（戸口は、呼び手の FROM を断るので、そのままでは通らない例になる）
+    # GRAPH-less example gets pinned to the CURRENT live version graph.
+    assert f"FROM <{_LIVE}>" in plain
+    assert f"FROM NAMED <{_LIVE}>" in plain
+    # An author-scoped example keeps its own dataset clause untouched.
     scoped = out["sparql_query_examples"][1]["query"]
-    assert "FROM" not in scoped and "example.com/other" not in scoped
-    # どの例も、戸口が通す形（読める・FROM 無し）
-    from asterism_api.outer_door import inspect_query
-
-    for ex in out["sparql_query_examples"]:
-        inspect_query(ex["query"])
+    assert "FROM <https://example.com/other>" in scoped
+    assert _LIVE not in scoped
 
 
 def test_project_refuses_non_mapping() -> None:

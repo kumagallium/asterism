@@ -275,6 +275,7 @@ def register_export(app: FastAPI, cfg: Settings) -> None:
                 raise HTTPException(
                     503, {"code": "outer_store.not_ready", "message": exc.message}
                 ) from exc
+            logger.warning("export: outer door refused: %s %s", exc.status, exc.code)
             raise HTTPException(502, "upstream SPARQL error") from exc
         except NotShareableError as exc:
             raise HTTPException(409, {"reasons": exc.reasons}) from exc

@@ -9,9 +9,9 @@ togomcp・MCP フロントなど）が受け取れるのは、この型だけ（
 
 * **戸口越し**（外の部品・アプリ内の ``/mcp``・``/api/sparql``・``/describe``）: ``via_door(URL)``
   （HTTP）か ``over(転送の物)``（アプリの中）。問いは外側の戸口（``api`` の ``/outer/query``）へ渡り、
-  戸口が読み範囲（公開中の版など）を決めて足す。**戸口は利用者の ``FROM``／``FROM NAMED`` を断る**ので、
-  道具が自分で組み立てた ``FROM``（読み範囲をデータセット 1 つに絞るなど）は、問いの本文から外して
-  「狭める引数」として渡す（範囲との積。広げられない）。
+  戸口が読み範囲（公開中の版など）を決めて足す。道具が自分で組み立てた最上位の ``FROM``
+  （読み範囲をデータセット 1 つに絞るなど）は、そのまま渡す。戸口が**範囲との積**にする
+  （広げられない・範囲の外の名前を含めば 400）。
 * **直に**（写す役だけ）: ``wrap``／``open``。外側の Oxigraph へ直に問う。外の部品には渡さない。
 
 ``InnerStore``・``OuterStoreWriter`` とは継承しない。中の ``OxigraphClient`` は外へ出さない。
@@ -26,10 +26,6 @@ import httpx
 
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from asterism.store_role import ROLE_OUTER, ask_via_select, ensure_seal
-
-#: 戸口（外側の読み口）へ送る、読み範囲を狭める引数の名前（api の ``outer_door`` と同じ）
-NARROW_DEFAULT: Final[str] = "scope-default"
-NARROW_NAMED: Final[str] = "scope-named"
 
 CANONICAL_GRAPH_BASE: Final[str] = "https://kumagallium.github.io/asterism/graph/canonical/"
 
@@ -55,60 +51,12 @@ class QueryTransport(Protocol):
         self,
         text: str,
         *,
-        narrow_default: list[str] | None = None,
-        narrow_named: list[str] | None = None,
         ntriples: bool = False,
     ) -> tuple[str, str]:
         """``(本文, 内容の種類)`` を返す。断られた・準備中は :class:`OuterReadError`。"""
         ...
 
     async def aclose(self) -> None: ...
-
-
-# ---------------------------------------------------------------------------
-# 道具が組み立てた FROM を、問いの本文から外す（戸口は問いの FROM を断るので）
-
-def split_dataset_clauses(query: str) -> tuple[str, list[str] | None, list[str] | None]:
-    """問いから ``FROM``／``FROM NAMED`` を外す。``(本文, 既定の一覧, 名前つきの一覧)``。
-
-    自前の字句分け（:mod:`asterism.sparql_canon`）の上で外す（変数 ``?from``・接頭辞つき名前 ``ex:from`` は
-    語ではない）。本文は正準形（コメント無し・文字列は決まった形）。どちらも無ければ ``(正準形, None, None)``。
-    **1 つでも在れば、SPARQL の決まりどおり、書いていない側は空**。字句に分けられない問い・
-    ``FROM`` の次が ``<IRI>`` でない問いは、何も外さず元のまま返す（戸口が断る）。
-    """
-    from asterism.sparql_canon import CanonError, canonicalize
-
-    try:
-        canon = canonicalize(query)
-    except CanonError:
-        return query, None, None
-    toks = canon.tokens
-    drop: set[int] = set()
-    default: list[str] = []
-    named: list[str] = []
-    i = 0
-    while i < len(toks):
-        t = toks[i]
-        if t.kind == "word" and t.text.rstrip(".-").lower() == "from" and ":" not in t.text:
-            j = i + 1
-            while j < len(toks) and toks[j].kind == "ws":
-                j += 1
-            is_named = False
-            if j < len(toks) and toks[j].kind == "word" and toks[j].text.lower() == "named":
-                is_named = True
-                j += 1
-                while j < len(toks) and toks[j].kind == "ws":
-                    j += 1
-            if j >= len(toks) or toks[j].kind != "iri":
-                return query, None, None
-            (named if is_named else default).append(toks[j].text[1:-1])
-            drop.update(range(i, j + 1))
-            i = j + 1
-            continue
-        i += 1
-    if not drop:
-        return canon.text, None, None
-    return "".join(t.text for k, t in enumerate(toks) if k not in drop), default, named
 
 
 class HttpDoorTransport:
@@ -137,15 +85,9 @@ class HttpDoorTransport:
         self,
         text: str,
         *,
-        narrow_default: list[str] | None = None,
-        narrow_named: list[str] | None = None,
         ntriples: bool = False,
     ) -> tuple[str, str]:
         data: dict[str, Any] = {"query": text}
-        if narrow_default is not None:
-            data[NARROW_DEFAULT] = narrow_default or [""]
-        if narrow_named is not None:
-            data[NARROW_NAMED] = narrow_named or [""]
         accept = (
             "application/n-triples" if ntriples else "application/sparql-results+json, text/turtle"
         )
@@ -241,10 +183,7 @@ class OuterStore:
 
     async def _via(self, query: str, *, ntriples: bool = False) -> str:
         assert self.__transport is not None
-        text, default, named = split_dataset_clauses(query)
-        body, _ctype = await self.__transport.query(
-            text, narrow_default=default, narrow_named=named, ntriples=ntriples
-        )
+        body, _ctype = await self.__transport.query(query, ntriples=ntriples)
         return body
 
     async def sparql_select(self, query: str) -> dict[str, object]:
