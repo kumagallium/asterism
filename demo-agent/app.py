@@ -35,7 +35,7 @@ import re
 
 import httpx
 from asterism.exposure import raw_sparql_enabled
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -87,10 +87,11 @@ _LAST_RESORT_PROMPT = (
     "データの裏付けが足りない部分は、その旨をはっきり書いたうえで、一般知識で補ってください。"
 )
 
-# Where to report Ask token usage (the api owns the ledger; demo-agent runs in a
-# separate process). Best-effort: if unset, usage simply isn't recorded.
-_USAGE_API_URL = (os.environ.get("ASTERISM_API_URL") or "").strip().rstrip("/")
-_USAGE_API_TOKEN = os.environ.get("ASTERISM_API_TOKEN")
+# Ask token usage goes to the api's ledger through the api's /demo relay: this agent only
+# puts the usage on its own reply as a header (USAGE_HEADER); the relay (which sits in the
+# api, behind the key) reads it, records it, and drops it before the reply reaches the
+# screen. This agent holds NO api key and calls NO api route (P0 Step 4c).
+USAGE_HEADER = "X-Asterism-Usage"
 
 
 def _server_llm(provider: str | None) -> tuple[str | None, str | None]:
@@ -750,24 +751,14 @@ def _add_openai_usage(acc: dict, u: object) -> None:
     acc["output_tokens"] += getattr(u, "completion_tokens", 0) or 0
 
 
-async def _post_usage(provider: str, model: str, usage: dict) -> None:
-    """Append the Ask call's token usage to the api ledger (best-effort).
+def _set_usage_header(response: Response, provider: str, model: str, usage: dict) -> None:
+    """Put the Ask call's token usage on the reply as a header (see USAGE_HEADER).
 
-    The api owns the usage ledger; demo-agent is a separate process, so it POSTs.
-    No-op if ``ASTERISM_API_URL`` is unset or the call fails — never block the answer."""
-    if not _USAGE_API_URL:
-        return
+    Nothing is sent anywhere from here. No usage (all zero) -> no header."""
     if sum(int(usage.get(k, 0) or 0) for k in usage) <= 0:
         return
-    body = {"feature": "ask", "provider": provider, "model_id": model, **usage}
-    headers = {"Content-Type": "application/json"}
-    if _USAGE_API_TOKEN:
-        headers["X-Asterism-Token"] = _USAGE_API_TOKEN
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as c:
-            await c.post(f"{_USAGE_API_URL}/api/usage", json=body, headers=headers)
-    except Exception:  # best-effort telemetry — never fail the answer on this
-        pass
+    event = {"provider": provider, "model_id": model, **usage}
+    response.headers[USAGE_HEADER] = json.dumps(event, ensure_ascii=True, separators=(",", ":"))
 
 
 # Chat history bounds. The thread lives in the client; we replay only a recent
@@ -1565,6 +1556,7 @@ async def _typed_answer(question: str) -> dict:
 @app.post("/demo/ask")
 async def ask(
     req: AskRequest,
+    response: Response,
     x_api_key: str | None = Header(default=None),
     x_llm_provider: str | None = Header(default=None),
     x_llm_model: str | None = Header(default=None),
@@ -1619,7 +1611,9 @@ async def ask(
             history=req.history,
         )
         used_model = usage.pop("_model", None)
-        await _post_usage(provider, used_model if isinstance(used_model, str) else model, usage)
+        _set_usage_header(
+            response, provider, used_model if isinstance(used_model, str) else model, usage
+        )
         return answer
 
     # No key: the free, deterministic typed showcase (the example chips). A question

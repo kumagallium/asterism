@@ -227,6 +227,16 @@ def local_env(
 _EMPTY_MEANS_UNSET = frozenset({"ASTERISM_API_TOKEN"})
 
 
+# demo-agent の子の環境から取り除く物（アプリの鍵と api の在りか）
+_DEMO_CHILD_DENY = frozenset({"ASTERISM_API_TOKEN", "ASTERISM_API_URL"})
+
+
+def demo_agent_env(environ: Any) -> dict[str, str]:
+    """demo-agent の子へ渡す環境。親の環境を継ぐが、アプリの鍵（``ASTERISM_API_TOKEN``）と
+    api の在りか（``ASTERISM_API_URL``）は渡さない。"""
+    return {k: v for k, v in dict(environ).items() if k not in _DEMO_CHILD_DENY}
+
+
 def apply_env_defaults(values: dict[str, str], environ: Any) -> None:
     """``values`` を環境へ入れる。利用者が決めた値が勝つ（空も利用者の決めた値）。ただし鍵
     （``ASTERISM_API_TOKEN``）だけは、空・空白だけなら未設定として生成した値を使う
@@ -1373,7 +1383,13 @@ def build_local_app(
         app.state.demo_agent_url = demo_agent_url  # チャットの「答えて」の行き先
         # 環境変数で build_app がもう中継を付けていたら、二重に付けない
         if not getattr(app.state, "demo_relay_attached", False):
-            app.include_router(create_demo_relay(demo_agent_url, demo_relay_client))
+            app.include_router(
+                create_demo_relay(
+                    demo_agent_url,
+                    demo_relay_client,
+                    on_usage=getattr(app.state, "record_ask_usage", None),
+                )
+            )
     if pdf_runtime is not None:
         from asterism_api.pdf_runtime.routes import create_pdf_runtime_router
 
@@ -1630,9 +1646,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             demo_port = _free_port()
-            child_env = dict(os.environ)
-            # The child's best-effort usage ledger POST targets this api.
-            child_env["ASTERISM_API_URL"] = f"http://127.0.0.1:{args.port}"
+            # 子（demo-agent）にアプリの鍵・api の在りかを渡さない（P0 Step 4c）。使用量は api の
+            # 中継が返事から読んで記録する。
+            child_env = demo_agent_env(os.environ)
             demo_child = spawn_demo_agent(
                 demo_dir, home / "logs" / "demo-agent.log", demo_port, child_env
             )

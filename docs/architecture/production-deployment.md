@@ -63,7 +63,7 @@ Asterism を「本番と同じように運用」するための構成。`compose
   **なぜ Basic 認証でないか**：SPA＋自己署名では**ブラウザ native Basic が更新/ナビ毎に再プロンプト**する
   （資格情報を保持しない）。Cookie は全リクエスト（ページ・fetch・SSE）に自動で乗り、IP/自己署名でも
   どこからでも動く。`/__auth/*`（ログイン画面・verify・logout）のみ非ゲート。失敗時ディレイでブルートフォース緩和。
-- **api の write/設計ルートは `ASTERISM_API_TOKEN` で fail-closed**（`X-Asterism-Token` ヘッダ）。
+- **api は読み口も書き込み・設計ルートも `ASTERISM_API_TOKEN` で fail-closed**（`X-Asterism-Token` ヘッダ。鍵なしで答えるのは `/health`・`/describe`・`/outer/query` など許可リストの口だけ。ADR `proposal-confirmation-model.md` §15）。
   **caddy が「Cookie ゲートを通った＝認証済み」リクエストにこのトークンを `header_up` で注入**するので、
   ユーザーはトークンを UI に入れる必要がない（＝**ログイン1回が唯一の認証**）。トークンは caddy↔api の
   サーバ内共有秘密（`asterism.env`）でブラウザには出ない。`header_up` は SET なのでクライアント詐称も不可。
@@ -75,7 +75,7 @@ Asterism を「本番と同じように運用」するための構成。`compose
 
 `asterism.env`（gitignore・テンプレ = `asterism.env.example`）を **`env_file` でコンテナに注入**する。
 **落とし穴**：新しい Compose は **env_file の値も `${}` 補間する**ので、値に `$` があると変数参照と誤解される
-（`$`→`$$` でエスケープ）。必須：`ASTERISM_API_TOKEN`（未設定で write 系 503）・`ASTERISM_GATE_PASSWORD`
+（`$`→`$$` でエスケープ）。必須：`ASTERISM_API_TOKEN`（**未設定なら api は起動を断る**。開発用の鍵 `local-dev` のままでも断る）・`ASTERISM_GATE_PASSWORD`
 （ログインパスワード）・`ASTERISM_GATE_SECRET`（Cookie 署名 HMAC 鍵）。いずれも `openssl rand -hex 32` 等
 **`$` を含まない値**にすればエスケープ不要。
 

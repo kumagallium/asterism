@@ -22,7 +22,7 @@ from asterism_api.mcp_client import (
     parse_source_items,
 )
 
-from .test_local import _LOCAL_URL, _fake_oxigraph, _settings
+from .test_local import _LOCAL_URL, _TEST_TOKEN, _fake_oxigraph, _settings
 
 
 def test_rows_are_exactly_the_source_provider_roles() -> None:
@@ -125,7 +125,8 @@ def test_the_callers_do_not_read_the_catalog() -> None:
 def test_get_api_operations_returns_the_rows(tmp_path: Path) -> None:
     app = build_app(_settings(tmp_path), oxigraph_client=_fake_oxigraph(), start_watcher=False)
     with TestClient(app, base_url=_LOCAL_URL) as client:
-        r = client.get("/api/operations")
+        assert client.get("/api/operations").status_code == 401  # 鍵が要る（P0 Step 4c）
+        r = client.get("/api/operations", headers={"X-Asterism-Token": _TEST_TOKEN})
     assert r.status_code == 200
     body = r.json()
     # 偽のストアは空を返すので、コードの目録に戻る

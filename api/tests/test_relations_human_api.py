@@ -39,7 +39,7 @@ def _app(tmp_path: Path):
 
 def test_GET_の既定は足した関係_0_件のとき今と同じ(tmp_path: Path) -> None:
     app, _ = _app(tmp_path)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         assert client.get("/api/relations").json() == rc.catalog_to_json()
         assert client.get("/api/relations", params={"usage": 1}).json() == rc.catalog_to_json()
 
@@ -51,7 +51,8 @@ def test_認証が無いと書けない(tmp_path: Path) -> None:
         assert client.patch("/api/relations/u_00000000", json={}).status_code == 401
         assert client.post("/api/relations/u_00000000/retire").status_code == 401
         assert client.delete("/api/relations/u_00000000").status_code == 401
-        assert client.get("/api/relations").status_code == 200  # 読みは認証なし
+        assert client.get("/api/relations").status_code == 401  # 読みも鍵が要る（P0 Step 4c）
+        assert client.get("/api/relations", headers=_AUTH).status_code == 200
     assert rc.human_relations() == ()
 
 
@@ -130,7 +131,7 @@ def test_起動で足した関係がストアから読まれる(tmp_path: Path) 
         name = client.post("/api/relations", json=BODY).json()["relation"]["name"]
     rc.set_human((), ())  # プロセスを替えた想定
     app2 = build_app(_settings(tmp_path), oxigraph_client=store, start_watcher=False)  # type: ignore[arg-type]
-    with TestClient(app2) as client:
+    with TestClient(app2, headers=_AUTH) as client:
         assert [r.name for r in rc.human_relations()] == [name]
         assert client.get("/api/relations").json()["relations"][-1]["name"] == name
 

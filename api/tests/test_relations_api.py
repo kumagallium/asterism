@@ -14,15 +14,16 @@ from asterism import relation_catalog as rc
 from fastapi.testclient import TestClient
 
 from asterism_api.main import build_app
-from tests.test_main import _settings, healthy_client  # noqa: F401 (fixture)
+from tests.test_main import _AUTH, _settings, healthy_client  # noqa: F401 (fixture)
 
 # ruff: noqa: F811  — `healthy_client` is a pytest fixture reused by name.
 
 
 def test_relations_route_shape_and_no_auth(tmp_path: Path, healthy_client) -> None:
     app = build_app(_settings(tmp_path), oxigraph_client=healthy_client, start_watcher=False)
-    with TestClient(app) as client:  # トークンなし
-        r = client.get("/api/relations")
+    with TestClient(app) as client:  # トークンなしは 401（P0 Step 4c: 読みも鍵が要る）
+        assert client.get("/api/relations").status_code == 401
+        r = client.get("/api/relations", headers=_AUTH)
     assert r.status_code == 200
     body = r.json()
     assert list(body) == ["relations", "predicates"]

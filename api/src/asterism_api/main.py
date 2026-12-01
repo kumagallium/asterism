@@ -6530,8 +6530,24 @@ def build_app(
     register_outer_door(app)
     # デモ（Ask）の中継。鍵は上の門が入口で確かめる。demo-agent へは鍵を渡さず、
     # demo-agent のポートへ直に届く形は残さない（C17）。
+    # Ask の使用量は、この中継が demo-agent の返事のヘッダから読んで、api の中で台帳へ記録する
+    # （demo-agent は鍵を持たず、api を呼ばない・P0 Step 4c）。デスクトップの中継も同じ関数を使う。
+    async def _record_ask_usage(event: dict[str, Any]) -> None:
+        await asyncio.to_thread(
+            usage_ledger.record_usage,
+            cfg.registry_root,
+            "ask",
+            event["provider"],
+            event["model_id"],
+            input_tokens=event["input_tokens"],
+            output_tokens=event["output_tokens"],
+            cache_read_tokens=event["cache_read_tokens"],
+            cache_write_tokens=event["cache_write_tokens"],
+        )
+
+    app.state.record_ask_usage = _record_ask_usage
     if cfg.demo_relay_url:
-        app.include_router(create_demo_relay(cfg.demo_relay_url))
+        app.include_router(create_demo_relay(cfg.demo_relay_url, on_usage=_record_ask_usage))
         app.state.demo_relay_attached = True
 
     @app.exception_handler(OuterWithdrawError)

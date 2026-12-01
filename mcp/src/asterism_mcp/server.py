@@ -69,6 +69,11 @@ logger = logging.getLogger(__name__)
 
 
 NOT_READY_MESSAGE = "外側のストアは準備中です。出来てから、もう一度お試しください"
+#: 取り下げ直後に古い一覧の名前で呼んだとき（戸口の ``outside_scope``）。名前の種類（取り下げた・無い）は言わない。
+#: 戸口の文（``api`` の ``OUTSIDE_SCOPE_MESSAGE``）と同じ文（検査で固定）
+OUTSIDE_SCOPE_MESSAGE = (
+    "指定した範囲は、いま読める範囲にありません。データセットの一覧を取り直してください"
+)
 
 
 #: 「出来ている」の確認を覚えておく秒数。準備中 → 出来た、の切り替わりは遅れてよい。出来た → 準備中 は、
@@ -114,7 +119,17 @@ class _ReadyGate(Middleware):
                     self._ready_until = 0.0
                     raise ToolError(NOT_READY_MESSAGE)
                 self._ready_until = time.monotonic() + READY_MEMORY_S
-        return await call_next(context)
+        try:
+            return await call_next(context)
+        except OuterReadError as exc:
+            # 一覧を持ったまま取り下げに遭った呼び手: 何が起きたか（範囲が変わった）と次の一手（一覧の取り直し）
+            # が分かる文にする。在った／無かった（取り下げ・未公開・もともと無い）の区別は出さない
+            if exc.code == "outer_door.outside_scope":
+                raise ToolError(OUTSIDE_SCOPE_MESSAGE) from exc
+            if exc.not_ready:
+                self._ready_until = 0.0
+                raise ToolError(NOT_READY_MESSAGE) from exc
+            raise
 
 
 class Settings:

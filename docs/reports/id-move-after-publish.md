@@ -160,6 +160,6 @@ cd step0 && uv run pytest tests/test_id_move.py -q   # 15 passed
 cd api   && uv run pytest tests/test_id_move.py -q   # 16 passed
 ```
 
-`ASTERISM_API_TOKEN` を設定しないと書き込み系は 503（fail-closed）で一周できない。
+`ASTERISM_API_TOKEN` を設定しないと書き込み系は 503（fail-closed）で一周できない（当時の記録。P0 Step 4c 以降、サーバの形は鍵が未設定だと起動しない）。
 api の venv に `[substrate]` extra を入れ忘れると ingest が
 「morph-kgc is required」で失敗する（ジョブ台帳 `jobs.jsonl` にだけ出る）。

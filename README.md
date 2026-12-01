@@ -108,7 +108,7 @@ asterism-validate --mie out/mydata-mie.yaml --mapping-ir out/mydata-mapping.yaml
 
 `asterism-local` runs the whole workbench loopback-only on one machine: data lives
 under your OS user-data directory (macOS: `~/Library/Application Support/Asterism`),
-the write token is minted and injected automatically (nothing to paste), and
+the api key is minted and injected automatically (nothing to paste), and
 Oxigraph plus the Ask agent (demo-agent) are started as child processes. Designed
 for researchers whose unpublished data must never leave their machine — see
 [`docs/architecture/local-first-distribution.md`](docs/architecture/local-first-distribution.md).
@@ -192,8 +192,9 @@ self-hosted over confidential, unpublished data, so the defaults are safe-by-def
   [`docs/architecture/ingestion-execution-safety.md`](docs/architecture/ingestion-execution-safety.md).
 
 To expose any surface **beyond localhost**: put it behind an authenticating reverse
-proxy (TLS + auth), set `ASTERISM_API_TOKEN` to gate the write/design and SPARQL
-endpoints, keep the store on a network with no outbound egress, and for a sensitive
+proxy (TLS + auth), set `ASTERISM_API_TOKEN` (required in the server form — the api refuses to start
+without it, or with the dev value `local-dev`) to gate every read, write/design and SPARQL
+endpoint, keep the store on a network with no outbound egress, and for a sensitive
 *remote* store use the typed-only topology B
 ([`compose.mcp-front.yaml`](compose.mcp-front.yaml),
 [`docs/architecture/store-mcp-split.md`](docs/architecture/store-mcp-split.md)).

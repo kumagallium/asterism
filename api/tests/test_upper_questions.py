@@ -430,7 +430,7 @@ def test_run_a_question_against_the_staged_graph(tmp_path: Path) -> None:
     dsid = _dataset(tmp_path)
     app, store = _app(tmp_path)
     staged = _stage(tmp_path, store, dsid)
-    with TestClient(app) as client:  # 読むだけ — 書き込み認証は要らない
+    with TestClient(app, headers=_AUTH) as client:  # 読むだけ（鍵は要る・P0 Step 4c）
         url = f"/api/datasets/{dsid}/trial-queries/run"
         count = client.post(url, json={"op": "count", "kind_iri": EX + "Sample"}).json()
         assert count["available"] is True and count["read_from"] == "draft"
@@ -469,7 +469,7 @@ def test_run_a_question_against_the_staged_graph(tmp_path: Path) -> None:
 def test_run_before_ingest_is_unavailable_not_an_error(tmp_path: Path) -> None:
     dsid = _dataset(tmp_path)
     app, _ = _app(tmp_path)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         r = client.post(
             f"/api/datasets/{dsid}/trial-queries/run",
             json={"op": "count", "kind_iri": EX + "Sample"},
