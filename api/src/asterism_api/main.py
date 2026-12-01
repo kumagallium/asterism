@@ -1864,10 +1864,10 @@ def make_outer_hub_builder(registry_root: Path) -> HubBuilder:
 
     async def build(
         io: OuterIO, perspective_id: str, ticket: record_ticket_mod.RecordTicket
-    ) -> None:
+    ) -> bool:
         config = crosswalk_runtime.load_config(registry_root, perspective_id)
         if config is None:
-            return
+            return False  # 作る物が無い（設定が無い視点）
         await crosswalk_runtime.build_hub(
             io,
             config,
@@ -1876,6 +1876,7 @@ def make_outer_hub_builder(registry_root: Path) -> HubBuilder:
             concept_labels=_concept_labels_for_config(registry_root, config),
             ticket=ticket,
         )
+        return True
 
     return build
 

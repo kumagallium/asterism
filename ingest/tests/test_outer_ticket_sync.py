@@ -545,3 +545,86 @@ async def test_aclose_stops_and_waits_for_the_background_work(st: Stores) -> Non
     await st.mirror.aclose()  # 止めて待つ（終わっていない仕事を残さない）
     assert st.mirror._hub_task is not None and st.mirror._hub_task.done()
     assert not st.mirror._bg_tasks
+
+
+async def test_a_hub_without_a_config_is_skipped_with_a_reason_and_not_retried(
+    oxi_pair: tuple[_Proc, _Proc],
+) -> None:
+    calls: list[str] = []
+
+    async def no_config(io, pid, ticket):  # type: ignore[no-untyped-def]
+        calls.append(pid)
+        return False  # 作る物が無い
+
+    s = await make_stores(oxi_pair[0].url, oxi_pair[1].url, hub_builder=no_config)
+    try:
+        hub = substrate.CANONICAL_GRAPH_BASE + "crosswalk"
+        await put(s.inner_client, hub, f"<{EX}hub/x> <{EX}fromGraph> <{EX}x> .")
+        await substrate.mark_graph_promoted(
+            s.inner_client, hub, ticket=rt.RecordTicket(kind=rt.TICKET_MACHINE, entry=rt.ENTRY_TEST)
+        )
+        await publish(s.inner_client, "ds-nc", 1, triples=f"<{EX}n/1> <{EX}p> {lit('x')} .")
+        await s.mirror.rebuild()
+        rep = await s.mirror.check()
+        assert rep["lag"] == 0 and rep["mismatch"] == 0
+        assert len(rep["skipped"]) == 1 and rep["skipped"][0]["reason"]
+        n = len(calls)
+        await s.mirror.sync(deep=True)
+        await s.mirror.sync(deep=True)
+        assert len(calls) == n  # 深い合わせのたびに作り直しを試みない
+    finally:
+        await s.aclose()
+
+
+async def test_a_deep_sync_that_ends_clean_sets_the_built_mark_if_missing(
+    oxi_pair: tuple[_Proc, _Proc],
+) -> None:
+    s = await make_stores(oxi_pair[0].url, oxi_pair[1].url, hub_builder=toy_hub_builder)
+    try:
+        vg = await publish(s.inner_client, "ds-g5", 1, triples=f"<{EX}g/1> <{EX}p> {lit('x')} .")
+
+        async def short(graph: str, offset: int, limit: int):  # type: ignore[no-untyped-def]
+            return []
+
+        real = s.mirror._page
+        s.mirror._page = short  # type: ignore[method-assign]
+        res = await s.mirror.sync(deep=True)
+        assert res.failed and await s.mirror.built_info() is None  # 失敗があれば立てない
+        s.mirror._page = real  # type: ignore[method-assign]
+        res = await s.mirror.sync(deep=True)
+        assert not res.failed
+        assert await s.mirror.built_info() is not None  # 失敗 0・合っていれば立つ
+        assert vg in await substrate.canonical_graphs(s.outer)
+    finally:
+        await s.aclose()
+
+
+async def _with_hub(st: Stores) -> str:
+    hub = substrate.CANONICAL_GRAPH_BASE + "crosswalk"
+    await put(st.inner_client, hub, f"<{EX}hub/x> <{EX}fromGraph> <{EX}x> .")
+    async with _machine(st) as t:
+        await substrate.mark_graph_promoted(st.inner_client, hub, ticket=t)
+    await publish(st.inner_client, "ds-hs", 1, triples=f"<{EX}h/1> <{EX}p/name> {lit('a')} .")
+    await st.mirror.sync()
+    await st.mirror.drain()
+    assert (await st.mirror.check())["lag"] == 0
+    return hub
+
+
+async def test_hub_signature_includes_the_outer_flags(st: Stores) -> None:
+    # 変異: ハブの署名から外側の旗を外す → 旗だけが変わってもハブが遅れに数えられない
+    await _with_hub(st)
+    key = substrate.canonical_graph_iri("ds-hs")
+    await st.outer.sparql_update(
+        f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{key}> ?p ?o }} }}"
+    )
+    rep = await st.mirror.check(deep=False)
+    assert any(r["kind"] == "hub" and r["state"] == "lag" for r in rep["graphs"])
+
+
+async def test_an_empty_outer_hub_is_a_lag_even_if_the_signature_matches(st: Stores) -> None:
+    # 変異: check の「ハブが空なら遅れ」を外す → 空のハブが ok に見える
+    hub = await _with_hub(st)
+    await st.outer.sparql_update(f"CLEAR GRAPH <{hub}>")
+    rep = await st.mirror.check(deep=False)
+    assert any(r["kind"] == "hub" and r["state"] == "lag" for r in rep["graphs"])

@@ -106,6 +106,9 @@ class OxigraphClient:
         payload = path.read_bytes()
         return await self.post_turtle_bytes(payload, graph_iri)
 
+    def _watching(self) -> bool:
+        return not self._outer_role and os.environ.get("ASTERISM_ASSERT_OUTER_MARKS") == "1"
+
     def _watch(self, targets: list[str]) -> None:
         """実行時の見張り（環境変数 ASTERISM_ASSERT_OUTER_MARKS=1 のときだけ）。外側へ写す小さい
         グラフへ、
@@ -127,7 +130,7 @@ class OxigraphClient:
     async def post_turtle_bytes(
         self, payload: bytes, graph_iri: str | None = None
     ) -> int:
-        if graph_iri is not None:
+        if graph_iri is not None and self._watching():
             self._watch([graph_iri])
         # SPARQL 1.1 Graph Store Protocol indirect graph identification:
         # ``?default`` (a valueless flag) targets the default graph, while
@@ -206,9 +209,6 @@ class OxigraphClient:
         return r.text
 
     async def sparql_update(self, update: str) -> None:
-        from asterism import outer_marks as _om
-
-        self._watch(sorted(_om.update_targets(update)))
         """Run a SPARQL 1.1 Update (INSERT/DELETE/MOVE/DROP/...) against ``/update``.
 
         Internal write path — NOT the read-only ``/api/sparql`` relay. Used by the
@@ -218,6 +218,10 @@ class OxigraphClient:
         generous ``store_timeout_s`` read/write budget (connect stays short — a
         down Oxigraph fails fast). Raises ``httpx.HTTPStatusError`` on non-2xx.
         """
+        if self._watching():  # 環境変数が無ければ、更新の文を走査しない（何も足さない）
+            from asterism import outer_marks as _om
+
+            self._watch(sorted(_om.update_targets(update)))
         r = await self._client.post(
             "/update",
             content=update,

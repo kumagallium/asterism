@@ -74,3 +74,24 @@ async def test_the_guard_is_off_without_the_environment_variable(
 ) -> None:
     monkeypatch.delenv(outer_marks.ASSERT_ENV)
     await substrate.drop_graph(_client(), ONT)  # 本番では効かない
+
+
+async def test_without_the_variable_the_update_text_is_not_even_scanned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """環境変数が無いとき ``update_targets`` は呼ばれない（本番の経路に何も足さない）。"""
+    monkeypatch.delenv(outer_marks.ASSERT_ENV)
+    called: list[str] = []
+
+    def spy(update: str) -> set[str]:
+        called.append(update)
+        return set()
+
+    monkeypatch.setattr(outer_marks, "update_targets", spy)
+    c = _client()
+    await c.sparql_update("DROP SILENT GRAPH <https://x/y>")
+    await c.post_turtle_bytes(b"", graph_iri=ONT)
+    assert called == []
+    monkeypatch.setenv(outer_marks.ASSERT_ENV, "1")
+    await c.sparql_update("DROP SILENT GRAPH <https://x/y>")
+    assert called  # 立てれば走査する（この検査が効いている事の確認）
