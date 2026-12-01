@@ -77,7 +77,12 @@ class _ReadyGate(Middleware):
     def __init__(self, get_client) -> None:  # type: ignore[no-untyped-def]
         self._get_client = get_client
 
+    #: 提案を届ける道具（アプリ内 /mcp だけ）。外側のストアを読まないので、外側の準備に依らない
+    WRITE_TOOLS = frozenset({"append_rows", "resync_rows"})
+
     async def on_call_tool(self, context, call_next):  # type: ignore[no-untyped-def]
+        if getattr(context.message, "name", None) in self.WRITE_TOOLS:
+            return await call_next(context)
         store = self._get_client()
         ping = getattr(store, "ping", None)
         if ping is None:  # 読むだけの代役（テスト）。本物の OuterStore は必ず持つ

@@ -155,7 +155,23 @@ def test_resync_token_reaches_the_write_routes_through_the_mounted_mcp(
 
     dataset_id, _ = _promoted_json_dataset(tmp_path)
     monkeypatch.setattr(substrate, "materialize_to_nt_file", _json_materializer)
-    with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as client:
+    # デスクトップの形（単一ユーザー）: 受け口は鍵なしで、loopback の MCP の呼びを受ける
+    from asterism_api.local import build_local_app
+
+    from .test_local import _TEST_TOKEN, _fake_oxigraph, _make_dist
+    from .test_local import _settings as _local_settings
+
+    settings = _local_settings(tmp_path)
+    settings.single_user = True
+    app = build_local_app(
+        token=_TEST_TOKEN,
+        ui_dist=_make_dist(tmp_path),
+        settings=settings,
+        oxigraph_client=_fake_oxigraph(),
+        start_watcher=False,
+        mcp=True,
+    )
+    with TestClient(app, base_url=_LOCAL_URL) as client:
         r = client.post("/mcp", headers=_MCP_HEADERS, json=_INITIALIZE)
         headers = {**_MCP_HEADERS, "mcp-session-id": r.headers["mcp-session-id"]}
         client.post("/mcp", headers=headers,
@@ -169,7 +185,9 @@ def test_resync_token_reaches_the_write_routes_through_the_mounted_mcp(
                                            "files": {"judgments.json": [{"id": "z"}],
                                                      "rules.json": []}}}},
         )
-        out = _initialize_result(call)["result"]["structuredContent"]
+        res = _initialize_result(call)["result"]
+        assert "structuredContent" in res, res
+        out = res["structuredContent"]
     assert out.get("promoted") is True, out
 
 

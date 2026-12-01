@@ -91,3 +91,13 @@ def test_the_apps_own_mcp_says_not_ready_until_the_outer_store_is_built(tmp_path
         ):
             out = _call(c, name, args)
             assert "準備中" in out and "LEAKMARK" not in out, (name, out[:200])
+
+
+def test_write_tools_do_not_wait_for_the_outer_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """提案を届ける道具（append_rows・resync_rows）は外側を読まないので、準備中でも「準備中」で止まらない。"""
+    monkeypatch.setenv("ASTERISM_EXPOSE_RAW_SPARQL", "1")
+    app = _app(tmp_path)
+    app.state.outer_door = scripted_door(lambda r: None, built=False)  # type: ignore[arg-type,return-value]
+    with TestClient(app, base_url=_LOCAL_URL) as c:
+        out = _call(c, "append_rows", {"dataset_id": "nope-00000000", "file_name": "a.json", "rows": [{"a": 1}]})
+        assert "準備中" not in out  # 受け口の答え（見つからない 等）が返る
