@@ -762,7 +762,8 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 - 時間切れ（200 のまま本文が切れる＝反証の事実）: JSON として読めない・graph の本文が行の途中で切れている・時間の上限まで走った物は 504（`outer_door.timeout`）。外側の Oxigraph の `--timeout-s` と同じ値を `ASTERISM_OUTER_DOOR_UPSTREAM_TIMEOUT_S` に置く。
 - `/api/sparql`: 利用者の `FROM` は断る（前は許可リストの中なら可）。CONSTRUCT／DESCRIBE は Turtle（H29 の直し）。`/describe`: 知らない ID の Turtle は 404（C5）。取り下げた ID の札は Step 5。
 
-- 残す穴（直さない）: 範囲が空のとき `GRAPH ?g {}` に捨て値の名前が 1 件出る（データは出ない）／外側の URL が内側を指すと、起動が失敗する（503 ではなく止まる）／受け口（`/api/inbox/rows`）の鍵なしの判定は、TCP の相手が loopback かだけ。
+- **読みの重さ**: `rdflib` の読みは、範囲を足した**最終の文の 1 回だけ**（前もっての確かめは字句の上）。読みはイベントループの外（専用のスレッド）で走り、同時に走る数は既定 2（`ASTERISM_OUTER_DOOR_PARSE_WORKERS`）・待ちは既定 8（`…_PARSE_QUEUE`）で、超えたら 429（`outer_door.busy`）。問いの長さの上限の既定は **8,000 文字**（`…_MAX_QUERY_CHARS`）: 実測で、同じ式を入れ子にした最悪に近い入力が 1 KB あたり約 0.27 秒（12 KB で 3.3 秒）で、8,000 文字なら 1 回の読みがおよそ 2 秒に収まる。字句の数（既定 6,000・`…_MAX_TOKENS`）と括弧の深さ（既定 40・`…_MAX_DEPTH`）の上限は字句分けの側で付ける。専用のスレッドはスタックを 256 MB（仮想）で起こし、1 つの `{}` に文が数百本在る正当な問いが通るようにした。**`sys.setrecursionlimit` はプロセス全体の値で、戸口が最初に読むとき、20,000 より低ければ 1 度だけ 20,000 に上げる**（呼び出しの深いコードを別の所で書くときの前提になる）。
+- 残す穴（直さない）: 範囲が空のとき・`FROM` だけ書いたとき `GRAPH ?g {}` に捨て値の名前が 1 件出る（データは出ない）／`<` の直後に文字列が来る式（`?v<'x>'`）は、仕様の IRI の字句に当たるので断る（書き直し方は `<` の後ろに空白を入れる）／IRI の中の `\u` は断る／非 BMP の変数名は Oxigraph が断る／守りは **rdflib 7.2.1 と Oxigraph 0.5.9 の組**で確かめた物で、どちらかの版を上げるときは突き合わせの検査（`test_outer_door_checker.py`・`test_outer_door_canon_oxigraph.py`）を通す／外側の URL が内側を指すと、起動が失敗する（503 ではなく止まる）／受け口（`/api/inbox/rows`）の鍵なしの判定は、TCP の相手が loopback かだけ。
 
 ### 14.2 型
 
@@ -817,3 +818,8 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | 21 | `asterism-agent serve` の環境変数 | `CSV2RDF_OXIGRAPH_URL` | `ASTERISM_OUTER_LOCAL_URL`（束の手元のストアは外側として直に読む） | 番号なし |
 | 22 | 設定の「鍵の確認」 | `/api/sparql` を叩く | 鍵だけを見る軽い口 `GET /api/auth/check` | 番号なし |
 | 23 | かんたんモードの公開後・ID を共有するリンク | 準備中の区別が無い | 外側が準備中のあいだ、一言「準備中」と出る（ページは「準備中です」） | 番号なし |
+| 24 | 戸口の問いの長さ・複雑さ | 長さ 20,000 文字まで・字句と括弧の上限なし・読みは同期 | 長さ 8,000 文字（413）・字句 6,000・括弧 40 段（400 `too_complex`）・読みは専用スレッドで同時 2 本・待ち 8 本まで（超えたら 429）。1 つの `{}` に文が数百本在る問いは通る | 番号なし |
+| 25 | 呼び手の `FROM`／`FROM NAMED` の位置 | どこでも | 射影のあと・本体（`WHERE` か最初の群れ）の前だけ。それ以外の位置は 400 | 番号なし |
+| 26 | 符号化できない文字（孤立サロゲート）を含む `/api/sparql` | 500／502 | 400 | 番号なし |
+| 27 | 単体の MCP が戸口でない先につながっている | （前は直につなぐ） | 道具は区分（`outer_door.not_a_door`）と直し方（戸口の URL を渡す）の誤りを返す（URL は出さない） | C22 |
+| 28 | MCP の「準備中」の確認 | 道具 1 回ごとに問う | 出来ていると分かった結果を 2 秒覚える | 番号なし |
