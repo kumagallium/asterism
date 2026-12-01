@@ -39,7 +39,16 @@
   "status": 400
  },
  "mcp": {
-  "answer_knowledge_question {\"name\": \"kq_none\"}": "[TextContent(type='text', text=\"2 validation errors for call[_answer_knowledge_question]\\ntool_name\\n  Missing required argument [type=missing_argument, input_value={'name': 'kq_none'}, input_type=dict]\\n    For further information visit https://errors.pydantic.dev/2.14/v/missing_argument\\nname\\n  Unexpected keyword argument [type=unexpected_keyword_argument, input_value='kq_none', input_type=str]\\n    For further information visit https://errors.pydantic.dev/2.14/v/unexpected_keyword_argument\", annotations=None, meta=None)]",
+  "answer_knowledge_question {\"tool_name\": \"kq_a\"}": {
+   "error": "no knowledge question with this name (see the themes of this registry)",
+   "found": false,
+   "tool_name": "kq_a"
+  },
+  "answer_knowledge_question {\"tool_name\": \"kq_none\"}": {
+   "error": "no knowledge question with this name (see the themes of this registry)",
+   "found": false,
+   "tool_name": "kq_none"
+  },
   "find_datasets {}": {
    "count": 2,
    "datasets": [

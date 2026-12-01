@@ -299,13 +299,14 @@ async def test_find_datasets_names_the_tool_the_caller_must_send(
     assert reported <= registered  # every reported name is actually callable
 
 
-async def test_find_datasets_store_failure_degrades_to_empty_descriptions(
+async def test_every_tool_answers_not_ready_when_the_outer_store_is_down(
     monkeypatch, tmp_path
 ) -> None:
-    # A store outage must not hide the whole catalog (ADR
-    # dataset-description-in-the-store.md §7.1): dataset_descriptions() raises,
-    # the server catches it (warning-logged), and find_datasets still answers —
-    # just without store-sourced descriptions ("1 つの不良が全部を隠さない").
+    # 外側が準備中・停止のとき、道具は全部が同じ「準備中」の誤りで終わる（registry だけで答えられる
+    # 道具も、0 件・見つからない、の空の答えで偽らない）。
+    import pytest
+    from fastmcp.exceptions import ToolError
+
     monkeypatch.delenv("ASTERISM_BUNDLED_TOOLS", raising=False)
     reg = tmp_path / "registry"
     d = reg / "zem-abc12345"
@@ -322,12 +323,22 @@ async def test_find_datasets_store_failure_degrades_to_empty_descriptions(
     inner = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
     client = OxigraphClient(OxigraphConfig(base_url="http://test", retries=1), client=inner)
 
-    mcp = build_server(Settings({}), store=client)
-    result = await mcp.call_tool("find_datasets", {})
-    body = result.structured_content
-    assert body is not None
-    assert [ds["name"] for ds in body["datasets"]] == ["ZEM"]
-    assert body["datasets"][0]["description"] == ""
+    mcp = build_server(Settings({"ASTERISM_EXPOSE_RAW_SPARQL": "1"}), store=client)
+    calls = {
+        "find_datasets": {},
+        "list_metrics": {},
+        "list_sources": {},
+        "list_relations": {},
+        "list_operations": {},
+        "schema_summary": {},
+        "provenance_of": {"iri": "https://x/a"},
+        "template_curve_fetch": {"curve_iri": "https://x/a"},
+        "answer_knowledge_question": {"tool_name": "kq_x"},
+        "sparql_query": {"query": "SELECT * WHERE { ?s ?p ?o }"},
+    }
+    for name, args in calls.items():
+        with pytest.raises(ToolError, match="準備中"):
+            await mcp.call_tool(name, args)
 
 
 async def test_answer_knowledge_question_is_registered_in_both_exposure_profiles() -> None:

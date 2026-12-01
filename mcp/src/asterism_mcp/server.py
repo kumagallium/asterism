@@ -40,6 +40,7 @@ from asterism.query_tools import (
 )
 from asterism.store_outer import OuterStore
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware
 from fastmcp.tools import Tool
 from pydantic import Field
@@ -64,6 +65,31 @@ logger = logging.getLogger(__name__)
 # ----------------------------------------------------------------------------
 # Settings
 # ----------------------------------------------------------------------------
+
+
+NOT_READY_MESSAGE = "外側のストアは準備中です。出来てから、もう一度お試しください"
+
+
+class _ReadyGate(Middleware):
+    """外側のストアが準備中・停止・未設定のとき、道具の呼び出しは**全部**が同じ「準備中」の誤りで終わる。
+    store に触れない道具（registry・組み込み由来）も、空の答え（0 件・見つからない）で偽らない。"""
+
+    def __init__(self, get_client) -> None:  # type: ignore[no-untyped-def]
+        self._get_client = get_client
+
+    async def on_call_tool(self, context, call_next):  # type: ignore[no-untyped-def]
+        store = self._get_client()
+        ping = getattr(store, "ping", None)
+        if ping is None:  # 読むだけの代役（テスト）。本物の OuterStore は必ず持つ
+            return await call_next(context)
+        try:
+            ok = await ping()
+        except Exception as exc:
+            logger.warning("outer store readiness check failed: %s", type(exc).__name__)
+            ok = False
+        if not ok:
+            raise ToolError(NOT_READY_MESSAGE)
+        return await call_next(context)
 
 
 class Settings:
@@ -129,6 +155,8 @@ def build_server(
         )
         state["client"] = new
         return new
+
+    mcp.add_middleware(_ReadyGate(get_client))
 
     @mcp.tool(
         name="template_curve_fetch",

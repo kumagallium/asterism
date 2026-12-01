@@ -195,7 +195,7 @@ async def _every_mcp_tool_is_clean(outer_url: str) -> None:
                 ("list_operations", {}),
                 ("list_sources", {}),
                 ("list_metrics", {}),
-                ("answer_knowledge_question", {"name": "kq_x"}),
+                ("answer_knowledge_question", {"tool_name": "kq_x"}),
             ]
             for s in SECRETS:
                 calls.append(("template_curve_fetch", {"curve_iri": s}))

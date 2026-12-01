@@ -218,6 +218,13 @@ async def collect(work: Path, inner: str, outer: str | None, ids: dict[str, str]
     from asterism_mcp.server import Settings as McpSettings
     from asterism_mcp.server import build_server
 
+    # 知識の問い（kq_a）を持つテーマ。実際に知識の問いを走らせる（空の答えでも found の形で比べる）
+    from asterism import shared_vocab as sv
+
+    themes = sv._dir(work / "registry") / "themes.json"
+    themes.parent.mkdir(parents=True, exist_ok=True)
+    sel = {"kq_a": {"mode": "knowledge", "title": "Aを下げるものは"}}
+    themes.write_text(json.dumps({"themes": [{"id": "t1", "selections": sel}]}), encoding="utf-8")
     env = {"ASTERISM_EXPOSE_RAW_SPARQL": "1", "CSV2RDF_REGISTRY_ROOT": str(work / "registry")}
     mcp_settings = McpSettings(env)
     door = None
@@ -247,7 +254,8 @@ async def collect(work: Path, inner: str, outer: str | None, ids: dict[str, str]
                 ("list_operations", {}),
                 ("list_sources", {}),
                 ("list_metrics", {}),
-                ("answer_knowledge_question", {"name": "kq_none"}),
+                ("answer_knowledge_question", {"tool_name": "kq_none"}),
+                ("answer_knowledge_question", {"tool_name": "kq_a"}),
                 ("sparql_query", {"query": f"SELECT ?s WHERE {{ ?s a <{EX}Sample> }} ORDER BY ?s"}),
                 ("sparql_query", {"query": f"SELECT ?s ?l WHERE {{ GRAPH <https://kumagallium.github.io/asterism/graph/ontology/{ids['alpha']}> {{ ?s <{RDFS}label> ?l }} }} ORDER BY ?s"}),
                 ("find_datasets", {}),
