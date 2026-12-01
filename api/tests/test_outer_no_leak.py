@@ -108,8 +108,11 @@ def test_no_outer_door_returns_what_only_the_inner_store_holds(
     tmp_path: Path, real_pair: tuple[Proc, Proc]
 ) -> None:
     inner, outer = real_pair
-    _seed(tmp_path, inner, store="promoted")
+    _did, _key, vg = _seed(tmp_path, inner, store="promoted")
     _seed_secrets(inner)
+    # 公開中の個体 PUB の「種類」を、取り下げたデータセットの ontology の語にしておく。内側の読み手なら
+    # 束の表示名（E12）にその ontology の目印つきの名前が入る。外側の読み手では入らない。
+    inner.update(f"INSERT DATA {{ GRAPH <{vg}> {{ <{PUB}> a <{SECRET_ONTO}> }} }}")
     settings = _settings(tmp_path, inner, outer)
     settings.api_token = "test-token"
     settings.expose_raw_sparql = True
@@ -134,22 +137,36 @@ def test_no_outer_door_returns_what_only_the_inner_store_holds(
         for iri in SECRETS:
             for hdr in ({}, {"Accept": "text/turtle"}):
                 r = c.get("/describe", params={"iri": iri}, headers=hdr)
-                assert r.status_code == 404 and MARK not in r.text, (iri, r.status_code)
+                # SECRET_ONTO は公開中の PUB の「種類」として参照されている（公開データが言及する語）ので
+                # 引ける（参照している行だけ）。目印つきの名前（取り下げた ontology の物）は出ない。
+                assert (r.status_code == 404 or iri == SECRET_ONTO) and MARK not in r.text, (iri, r.status_code)
         r = c.get("/describe", params={"iri": PUB}, headers={"Accept": "text/turtle"})
         assert r.status_code == 200
 
-        # 3. 持ち帰りの束: 目印の個体は束を作れない／公開中の個体の束にも目印は入らない
-        for iri in SECRETS:
+        # 3. 持ち帰りの束（正しい card つき。空の card の 400 で空振りしない）
+        card = {"card_id": "card-1", "tool": "subject_facts", "params": {"iri": PUB}}
+        bundles = 0
+        for iri in [PUB, *SECRETS]:
             r = c.post(
                 "/api/subjects/export",
-                json={"subject": {"kind": "individual", "iri": iri}, "cards": [], "share": "full", "lang": "ja"},
+                json={"subject": {"kind": "individual", "iri": iri}, "cards": [{**card, "params": {"iri": iri}}], "share": "full", "lang": "ja"},
                 headers=_AUTH,
             )
             body = r.content
             if r.headers.get("content-type", "").startswith("application/zip"):
+                bundles += 1
                 with zipfile.ZipFile(io.BytesIO(body)) as zf:
                     body = b"".join(zf.read(n) for n in zf.namelist())
+            else:
+                assert r.status_code != 400 or iri != PUB, r.text[:300]  # PUB の束が 400 で空振りしていない
             assert MARK.encode() not in body, (iri, r.status_code)
+        assert bundles >= 1  # 少なくとも PUB の束は実際に作られた
+        # 外側が準備中なら、束は 503（内側の読み手へ落ちない）
+        outer.update("DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/outer-built>")
+        r = c.post("/api/subjects/export", json={"subject": {"kind": "individual", "iri": PUB}, "cards": [card], "share": "full", "lang": "ja"}, headers=_AUTH)
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "outer_store.not_ready"
+        # 作り直して、以降の確認を続ける
+        c.post("/api/outer/sync", headers=_AUTH)
 
         # 4. 食い違いの検査（外側の中身と漏れ）
         rep = c.get("/api/outer/check", headers=_AUTH).json()

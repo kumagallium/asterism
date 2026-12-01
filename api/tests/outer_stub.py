@@ -157,7 +157,11 @@ def pyoxi_door(store, *, built: bool = True):  # type: ignore[no-untyped-def]
             out.append(
                 {v.value: term_json(sol[v]) for v in result.variables if sol[v] is not None}
             )
-        return _select_json(out)
+        return httpx.Response(
+            200,
+            json={"head": {"vars": [v.value for v in result.variables]}, "results": {"bindings": out}},
+            headers={"Content-Type": "application/sparql-results+json"},
+        )
 
     client = httpx.AsyncClient(base_url="http://outer-stub", transport=httpx.MockTransport(handler))
     return outer_door.OuterDoor(outer_door.DoorSettings(outer_url="http://outer-stub"), client=client)
