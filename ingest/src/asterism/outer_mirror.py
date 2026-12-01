@@ -388,7 +388,8 @@ class SyncResult:
 
 
 #: ハブを外側で作る口。``(外側の口, 視点の ID, 札) -> None``。呼び手（api）が登録簿の設定を読んで作る。
-HubBuilder = Callable[[OuterIO, str, _rt.RecordTicket], Awaitable[None]]
+#: 作る物が無い（設定が無い視点）なら ``False`` を返す（その視点は遅れに数えず、``skipped`` に出す）。
+HubBuilder = Callable[[OuterIO, str, _rt.RecordTicket], Awaitable[bool | None]]
 
 
 class OuterMirror:
@@ -416,6 +417,8 @@ class OuterMirror:
         self.hub_inline_limit_s = 2.0
         self._hub_task: asyncio.Task[None] | None = None
         self._hub_again = False
+        #: 作る物が無かったハブの鍵 → 理由（深い合わせのたびに作り直しを試みない）
+        self.hub_skipped: dict[str, str] = {}
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._known_built = False
         #: 全部を作る試みが失敗したら、次の試みまで空ける秒（試験で変えられる）
@@ -669,6 +672,9 @@ class OuterMirror:
         sig_now = await self._hub_signature(plan, synced)
         sig_rec = synced.get(HUB_SIGNATURE_KEY, {}).get(SYNCED_PRINT)
         for hk in sorted(plan.hubs):
+            if hk in self.hub_skipped:
+                add(hk, "hub", "skipped", present=hk in names, reason=self.hub_skipped[hk])
+                continue
             st = "ok"
             gone = hk not in hub_keys or hk not in names or sig_rec is None or sig_rec != sig_now
             empty = (
@@ -695,6 +701,7 @@ class OuterMirror:
         built = await self.built_info()
         return {
             "graphs": rows,
+            "skipped": [r for r in rows if r["state"] == "skipped"],
             "mismatch": mismatch,
             "lag": lag,
             "leaks": leaks,
@@ -764,6 +771,8 @@ class OuterMirror:
         async with self._lock:
             res = await self._sync_locked(deep=deep, full=full, defer_hub=defer_hub)
         await self._release_pending()  # 合わせている間に書き込みが在った分（錠が塞がっていて飛ばした分）
+        if deep and not res.failed and not self._known_built:
+            await self._set_built_if_clean("sync")
         return res
 
     async def rebuild(self, *, defer_hub: bool = False) -> SyncResult:
@@ -908,6 +917,18 @@ class OuterMirror:
                 return
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    async def _set_built_if_clean(self, by: str) -> None:
+        """深い合わせが失敗 0 で終わり、あとの検査でハブ以外の食い違い 0・遅れ 0 なら、
+        出来た印が無ければ立てる（外側を全部作る道が失敗し続けても、合っていれば印が立つ）。"""
+        if await self.built_info() is not None:
+            self._known_built = True
+            return
+        rep = await self.check(deep=True)
+        if rep["mismatch"] == 0 and not any(
+            r["state"] == "lag" and r["kind"] != "hub" for r in rep["graphs"]
+        ):
+            await self._set_built(by)
+
     async def _set_built(self, by: str) -> None:
         async with self._lock:
             await self.outer.sparql_update(
@@ -989,10 +1010,11 @@ class OuterMirror:
                     logger.warning("outer hub rebuild failed (a lag)", exc_info=True)
         else:
             out_ctl = await self._outer_control()
-            missing = [h for h in plan.hubs if h not in out_ctl]
+            missing = [h for h in plan.hubs if h not in out_ctl and h not in self.hub_skipped]
             for h in plan.hubs:  # 旗は在るが、外側のハブが空（作り直しの途中で落ちた）
                 if (
                     h not in missing
+                    and h not in self.hub_skipped
                     and await _has_triples(self.inner, h)
                     and not await _has_triples(self.outer, h)
                 ):
@@ -1193,9 +1215,15 @@ class OuterMirror:
             return
         targets = list(only) if only is not None else list(plan.hubs)
         t0 = time.monotonic()
+        if only is None:
+            self.hub_skipped.clear()
         for hk in targets:
             t = _rt.RecordTicket(kind=_rt.TICKET_MACHINE, entry=_rt.ENTRY_HUB_REBUILD)
-            await self.hub_builder(self.outer, self._perspective_of(hk), t)
+            made = await self.hub_builder(self.outer, self._perspective_of(hk), t)
+            if made is False:
+                self.hub_skipped[hk] = "ハブの設定が無い（作る物が無い）"
+                continue
+            self.hub_skipped.pop(hk, None)
             res.hubs_rebuilt.append(hk)
         if targets:
             self.last_hub_seconds = time.monotonic() - t0

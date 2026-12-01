@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from asterism import knowledge_bundle as kb
-from asterism import ledger_answer, records
+from asterism import ledger_answer, outer_marks, records
 from asterism import pair_relations as pr
 from asterism import record_ticket as rt
 from asterism.outer_mirror import OuterWithdrawError
@@ -522,6 +522,8 @@ def register_knowledge_import_routes(
             meta = registry.load_meta(root, dataset_id) or {}
             at = _now()
             client = getattr(app.state, "client", None)
+            # 台帳を触る前に、外側へ届くかを確かめる（届かなければ何も変えずに 503）
+            await outer_marks.require_outer(client)
             async with record_tickets.person(
                 request, records.ENTRY_KNOWLEDGE, single_user=cfg.single_user, batch_key=source
             ) as ticket:

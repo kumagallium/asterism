@@ -33,9 +33,10 @@ import urllib.request
 from pathlib import Path
 
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+from fastapi.testclient import TestClient
+
 from asterism_api import registry
 from asterism_api.main import Settings, build_app
-from fastapi.testclient import TestClient
 
 OXI = os.environ.get("CSV2RDF_OXIGRAPH_URL", "http://127.0.0.1:7879")
 

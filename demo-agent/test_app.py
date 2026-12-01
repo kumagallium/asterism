@@ -14,11 +14,12 @@ import json
 import re
 import types
 
-import app as demo
 import rdflib
+from fastapi.testclient import TestClient
+
+import app as demo
 from asterism.starrydata import DEFAULT_ONTOLOGY as SD
 from asterism.starrydata import DEFAULT_RESOURCE as SDR
-from fastapi.testclient import TestClient
 
 _TTL = f"""
 @prefix sd: <{SD}> .

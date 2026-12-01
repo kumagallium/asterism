@@ -20,8 +20,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 from asterism import knowledge_bundle as kb
+from asterism import outer_marks, record_store, records
 from asterism import pair_relations as pr
-from asterism import record_store, records
 from asterism import record_ticket as rt
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -404,6 +404,9 @@ def register_knowledge_review_routes(
                     None, None, source, dataset_id, copy, ledger, op, action, shown, at,
                     single_user, assigned, unnamed,
                 )  # fmt: skip
+            # 台帳を保存する前に、外側へ届くかを確かめる（届かなければ何も変えずに 503）。台帳を先に
+            # 保存してからストアを同期する道なので、外せないまま台帳だけ変わる形を作らない
+            await outer_marks.require_outer(client)
             async with record_tickets.person(
                 request, records.ENTRY_KNOWLEDGE, single_user=single_user
             ) as ticket:
