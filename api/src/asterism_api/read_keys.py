@@ -87,19 +87,19 @@ def make_read_gate(
     を受けて、鍵が合うかを返す（書き込みの門と同じ判定）。``get_routes`` はアプリの ``routes``
     （接頭辞つきの完全なパスの表を作る元）。
     """
-    table: dict[int, str] = {}
+    table: dict[int, set[str]] = {}
     keep: list[Any] = []  # 表に入れたルートの実体を生かしておく（id が使い回されない）
 
-    def full_path(route: Any) -> str | None:
+    def full_paths(route: Any) -> set[str]:
         if get_routes is None:
-            return getattr(route, "path", None)
+            return {getattr(route, "path", "")}
         if id(route) not in table:
             table.clear()
             keep.clear()
             for path, r in flatten_routes(get_routes()):
-                table[id(r)] = path
+                table.setdefault(id(r), set()).add(path)  # 同じルーターを 2 回 include した物は集合
                 keep.append(r)
-        return table.get(id(route))  # 表に無い物は None＝許可リストに当たらない＝鍵が要る
+        return table.get(id(route), set())  # 表に無い物は空＝許可リストに当たらない＝鍵が要る
 
     def read_gate(
         request: Request,
@@ -107,8 +107,10 @@ def make_read_gate(
         x_asterism_token: str | None = Header(default=None),
     ) -> None:
         route: Any = request.scope.get("route")
-        path = full_path(route) if route is not None else None
-        if (request.method, path) in KEYLESS_ROUTES:
+        paths = full_paths(route) if route is not None else set()
+        # 鍵なしで通すのは、そのルートの実体が持つ完全なパスの**全部**が許可リストに在るときだけ
+        # （同じルーターを接頭辞つき・なしで 2 回 include した物は、1 つでも外なら鍵が要る）
+        if paths and all((request.method, p) in KEYLESS_ROUTES for p in paths):
             return
         if not get_token():
             # 鍵が未設定。既定は閉じる（書き込みの門と同じ 503）。差し替え口は、検査の側

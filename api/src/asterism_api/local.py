@@ -222,11 +222,20 @@ def local_env(
     }
 
 
+# 空・空白だけを「未設定」として扱う名前（鍵）。ほかの設定は、利用者がわざと空にして無効にできる
+# （``ASTERISM_SINGLE_USER=""``・``ASTERISM_ALLOW_PRIVATE_LLM_BASE=""`` など）ので、空は空のまま。
+_EMPTY_MEANS_UNSET = frozenset({"ASTERISM_API_TOKEN"})
+
+
 def apply_env_defaults(values: dict[str, str], environ: Any) -> None:
-    """``values`` を環境へ入れる。利用者が決めた値が勝つ。ただし空・空白だけは未設定として扱い、
-    生成した値を使う（空の鍵のままだと、全部の口が 503 になる）。"""
+    """``values`` を環境へ入れる。利用者が決めた値が勝つ（空も利用者の決めた値）。ただし鍵
+    （``ASTERISM_API_TOKEN``）だけは、空・空白だけなら未設定として生成した値を使う
+    （空の鍵のままだと、全部の口が 503 になる）。"""
     for key, value in values.items():
-        if not (environ.get(key) or "").strip():
+        if key in _EMPTY_MEANS_UNSET:
+            if not (environ.get(key) or "").strip():
+                environ[key] = value
+        elif key not in environ:
             environ[key] = value
 
 
