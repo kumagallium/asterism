@@ -27,7 +27,6 @@ from asterism.outer_mirror import (
     OUTER_BUILT_GRAPH,
     OUTER_TMP_BASE,
     DropUnconfirmed,
-    OuterMirrorError,
 )
 
 
