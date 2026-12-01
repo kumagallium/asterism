@@ -1237,7 +1237,8 @@ _COMPARE_HINT = re.compile(r"[<>]=?|ORDER|MAX|MIN|AVG|SUM|HAVING", re.IGNORECASE
 _AGG_WORDS = frozenset({"max", "min", "avg", "sum"})
 #: 助言の関数が読む字句の数の上限（超えたら何も言わない）
 _ADVICE_MAX_TOKENS = 50_000
-_NUMERIC_TEXT = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+# ``\d+\.?\d*`` は桁の切れ目が曖昧で 2 乗に遅くなりうるので、``\d+(?:\.\d*)?`` に（同じ言語）
+_NUMERIC_TEXT = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
 
 
 def _advice_tokens(query: str) -> list[tuple[str, str]] | None:

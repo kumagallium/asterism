@@ -827,3 +827,6 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | 26 | 符号化できない文字（孤立サロゲート）を含む `/api/sparql` | 500／502 | 400 | 番号なし |
 | 27 | 単体の MCP が戸口でない先につながっている | （前は直につなぐ） | 道具は区分（`outer_door.not_a_door`）と直し方（戸口の URL を渡す）の誤りを返す（URL は出さない） | C22 |
 | 28 | MCP の「準備中」の確認 | 道具 1 回ごとに問う | 出来ていると分かった結果を 2 秒覚える | 番号なし |
+| 29 | `/describe`・`/api/sparql`・`/api/auth/check`・`/outer/query` の返事のヘッダ | `Content-Type` のみ（Turtle は `text/turtle`） | 全部の返事（成功・誤り・503）に `X-Content-Type-Options: nosniff`。Turtle は `text/turtle; charset=utf-8`・HTML は `text/html; charset=utf-8`（CodeQL py/reflective-xss への対応。値の逃がしはテンプレートの関数で必ず通す） | 番号なし |
+| 30 | `/describe` の IRI の決まり | `<`・`>`・空白以外は通った | `"`・`{`・`}`・`|`・`^`・`` ` ``・バックスラッシュ・制御文字を含む IRI は 400（Turtle の `<…>` を抜けるため）。移った ID の HTML のリンクは `?iri=` を URL エンコードする（同じ先へ着く）。知らない言語は `ja` | 番号なし |
+| 31 | MCP `sparql_query` の「数を文字として並べ替える」警告の拾い方 | 正規表現（長い入力で 2 乗に遅い） | 字句分け（コメント・文字列・IRI を分ける）。警告は同じ（代表の問い 37 本で前の実装と同じ警告を固定）。読めない形は警告なし | 番号なし |
