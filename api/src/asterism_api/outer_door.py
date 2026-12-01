@@ -44,6 +44,7 @@ from urllib.parse import parse_qs
 
 import httpx
 from asterism import substrate
+from asterism.store_outer import OuterReadError
 from asterism.store_role import (
     ROLE_OUTER,
     STORE_ROLE_GRAPH,
@@ -577,6 +578,36 @@ class OuterDoor:
                 status=504,
             )
         return shape, body, ctype
+
+
+class DoorTransport:
+    """アプリの中の戸口への転送（``asterism.store_outer.QueryTransport``）。HTTP を挟まない。
+    ``OuterStore.over(DoorTransport(door))`` が、``/api/sparql``・``/describe``・アプリ内 ``/mcp`` の読み手。"""
+
+    def __init__(self, door: OuterDoor) -> None:
+        self._door = door
+
+    async def query(
+        self,
+        text: str,
+        *,
+        narrow_default: list[str] | None = None,
+        narrow_named: list[str] | None = None,
+        ntriples: bool = False,
+    ) -> tuple[str, str]:
+        try:
+            _shape, body, ctype = await self._door.execute(
+                text,
+                accept_ntriples=ntriples,
+                narrow_default=narrow_default,
+                narrow_named=narrow_named,
+            )
+        except DoorError as exc:
+            raise OuterReadError(exc.status, exc.code, exc.message) from exc
+        return body, ctype
+
+    async def aclose(self) -> None:
+        return None
 
 
 # ---------------------------------------------------------------------------

@@ -37,7 +37,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from asterism import substrate
-from asterism.oxigraph_client import OxigraphClient
 
 __all__ = [
     "ID_MOVED_PREDICATE",
@@ -161,6 +160,12 @@ _TEXT: dict[str, dict[str, str]] = {
         "err_title": "いま開けません",
         "err_heading": "いま一時的に読み込めませんでした",
         "err_body": "少し待ってから、もう一度開いてください。",
+        "np_title": "準備中です",
+        "np_heading": "公開データの準備をしています",
+        "np_body": (
+            "公開済みデータを読める状態にしている最中です。"
+            "少し待ってから、もう一度開いてください。"
+        ),
     },
     "en": {
         "brand": "Asterism",
@@ -220,6 +225,12 @@ _TEXT: dict[str, dict[str, str]] = {
         "err_title": "Cannot open right now",
         "err_heading": "This could not be loaded right now",
         "err_body": "Please wait a moment and open it again.",
+        "np_title": "Getting ready",
+        "np_heading": "The published data is being prepared",
+        "np_body": (
+            "The published data is being made readable. "
+            "Please wait a moment and open it again."
+        ),
     },
 }
 
@@ -263,31 +274,47 @@ def _named_clause(graphs: list[str]) -> str:
     return "\n".join(f"FROM NAMED <{g}>" for g in graphs)
 
 
-def description_queries(iri: str, graphs: list[str]) -> tuple[str, str]:
+#: 戸口越しのとき、``GRAPH ?g`` を「公開中の版・ontology」だけに絞る（戸口の名前つきの範囲は、
+#: meta・moved・語彙・目録も含むので、今までの答え＝版と ontology だけ、に合わせる）
+_SCOPED_FILTER = (
+    f'FILTER(STRSTARTS(STR(?g), "{substrate.CANONICAL_GRAPH_BASE}") '
+    f'|| STRSTARTS(STR(?g), "{substrate.ONTOLOGY_GRAPH_BASE}"))'
+)
+
+
+def _dataset(graphs: list[str] | None) -> tuple[str, str]:
+    """``(FROM NAMED の並び, GRAPH ?g の絞り)``。``graphs`` が ``None`` は戸口越し
+    （範囲は戸口が決める・問いに ``FROM`` は書けない）で、``GRAPH ?g`` を版・ontology に絞る。"""
+    if graphs is None:
+        return "", _SCOPED_FILTER + " "
+    return _named_clause(graphs), ""
+
+
+def description_queries(iri: str, graphs: list[str] | None) -> tuple[str, str]:
     """The two SELECTs backing the HTML view (outbound / inbound), each row
     carrying its source graph so provenance stays visible."""
-    named = _named_clause(graphs)
+    named, flt = _dataset(graphs)
     outbound = (
         f"SELECT ?p ?o ?g\n{named}\n"
-        f"WHERE {{ GRAPH ?g {{ {_ref(iri)} ?p ?o }} }}\n"
+        f"WHERE {{ GRAPH ?g {{ {_ref(iri)} ?p ?o }} {flt}}}\n"
         f"ORDER BY ?p ?o LIMIT {OUTBOUND_LIMIT + 1}"
     )
     inbound = (
         f"SELECT ?s ?p ?g\n{named}\n"
-        f"WHERE {{ GRAPH ?g {{ ?s ?p {_ref(iri)} }} }}\n"
+        f"WHERE {{ GRAPH ?g {{ ?s ?p {_ref(iri)} }} {flt}}}\n"
         f"ORDER BY ?s ?p LIMIT {INBOUND_LIMIT + 1}"
     )
     return outbound, inbound
 
 
-def label_query(terms: list[str], graphs: list[str]) -> str:
+def label_query(terms: list[str], graphs: list[str] | None) -> str:
     """One round-trip that pulls the human name of every IRI the page shows.
 
     The labels already exist in the merged scope (``ontology_projection`` writes
     ``rdfs:label`` for classes and properties), so showing them is deterministic
     — no model is asked to name anything.
     """
-    named = _named_clause(graphs)
+    named, flt = _dataset(graphs)
     values = " ".join(_ref(t) for t in terms)
     preds = " ".join(_ref(p) for p in _LABEL_PREDICATES)
     return (
@@ -295,23 +322,24 @@ def label_query(terms: list[str], graphs: list[str]) -> str:
         f"WHERE {{ VALUES ?t {{ {values} }}\n"
         f"VALUES ?lp {{ {preds} }}\n"
         f"GRAPH ?g {{ ?t ?lp ?l }}\n"
+        f"{flt}"
         f"FILTER(isLiteral(?l)) }}\n"
         f"LIMIT {len(terms) * len(_LABEL_PREDICATES)}"
     )
 
 
-def turtle_queries(iri: str, graphs: list[str]) -> tuple[str, str]:
+def turtle_queries(iri: str, graphs: list[str] | None) -> tuple[str, str]:
     """The two CONSTRUCTs backing the machine (Turtle) view. Concatenating the
     two documents is valid Turtle (re-declared prefixes and duplicate triples
     are both legal)."""
-    named = _named_clause(graphs)
+    named, flt = _dataset(graphs)
     outbound = (
         f"CONSTRUCT {{ {_ref(iri)} ?p ?o }}\n{named}\n"
-        f"WHERE {{ GRAPH ?g {{ {_ref(iri)} ?p ?o }} }} LIMIT {OUTBOUND_LIMIT}"
+        f"WHERE {{ GRAPH ?g {{ {_ref(iri)} ?p ?o }} {flt}}} LIMIT {OUTBOUND_LIMIT}"
     )
     inbound = (
         f"CONSTRUCT {{ ?s ?p {_ref(iri)} }}\n{named}\n"
-        f"WHERE {{ GRAPH ?g {{ ?s ?p {_ref(iri)} }} }} LIMIT {INBOUND_LIMIT}"
+        f"WHERE {{ GRAPH ?g {{ ?s ?p {_ref(iri)} }} {flt}}} LIMIT {INBOUND_LIMIT}"
     )
     return outbound, inbound
 
@@ -334,18 +362,26 @@ def _label_terms(iri: str, outbound: list[dict], inbound: list[dict]) -> list[st
     return list(seen)[:LABEL_TERM_LIMIT]
 
 
-async def fetch_description(
-    client: OxigraphClient, iri: str
-) -> dict[str, Any] | None:
-    """Everything the HTML view needs, or None when the published scope holds
-    nothing about the IRI (callers map that to 404)."""
-    graphs = sorted(
+async def describe_graphs(client: Any) -> list[str]:
+    """The graphs a description may cite: published canonical + ontology graphs. Through the
+    door (``client.scoped``) the door decides the scope and this is just the names it shows."""
+    return sorted(
         set(await substrate.canonical_graphs(client))
         | set(await substrate.ontology_graphs(client))
     )
+
+
+async def fetch_description(
+    client: Any, iri: str
+) -> dict[str, Any] | None:
+    """Everything the HTML view needs, or None when the published scope holds
+    nothing about the IRI (callers map that to 404)."""
+    graphs = await describe_graphs(client)
     if not graphs:
         return None
-    q_out, q_in = description_queries(iri, graphs)
+    # 戸口越しのときは、範囲は戸口が決める（問いに FROM NAMED は書けない）
+    q_graphs = None if getattr(client, "scoped", False) is True else graphs
+    q_out, q_in = description_queries(iri, q_graphs)
     outbound = _rows(await client.sparql_select(q_out))
     inbound = _rows(await client.sparql_select(q_in))
     if not outbound and not inbound:
@@ -369,7 +405,7 @@ async def fetch_description(
     terms = _label_terms(iri, outbound, inbound)
     labels: dict[str, list[dict[str, str]]] = {}
     if terms:
-        for row in _rows(await client.sparql_select(label_query(terms, graphs))):
+        for row in _rows(await client.sparql_select(label_query(terms, q_graphs))):
             entry = {
                 "value": row["l"]["value"],
                 "lang": row["l"].get("xml:lang", "") or "",
@@ -965,6 +1001,18 @@ def render_bad_request(iri: str | None, *, lang: str = "ja") -> str:
         heading=t["bad_heading"],
         body_text=t["bad_body"],
         iri=iri if iri and len(iri) <= 2048 else None,
+    )
+
+
+def render_not_ready(*, lang: str = "ja") -> str:
+    """503 body for a browser: the outer store is not built yet (準備中)."""
+    t = _t(lang)
+    return _message_page(
+        lang=lang,
+        page_title=t["np_title"],
+        heading=t["np_heading"],
+        body_text=t["np_body"],
+        iri=None,
     )
 
 

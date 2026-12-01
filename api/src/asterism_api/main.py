@@ -158,7 +158,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi import Path as PathParam
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from asterism_api import (
@@ -174,7 +174,6 @@ from asterism_api import (
     staging,
     togomcp_sync,
 )
-from asterism_api import describe as describe_mod
 from asterism_api import usage as usage_ledger
 from asterism_api.appdata_cards_routes import register_appdata_cards
 from asterism_api.cards_routes import register_cards
@@ -190,6 +189,8 @@ from asterism_api.knowledge_questions import register_knowledge_questions_routes
 from asterism_api.knowledge_relations import register_knowledge_relations_routes
 from asterism_api.knowledge_review import register_knowledge_review_routes
 from asterism_api.mcp_client_routes import register_mcp_client_routes
+from asterism_api.outer_door import DoorSettings, OuterDoor, register_outer_door
+from asterism_api.outer_routes import register_outer_routes
 from asterism_api.questions_routes import (
     apply_questions,
     build_question_sparql,
@@ -303,12 +304,6 @@ class MaterializeRequest(BaseModel):
     # write what the meaning screen was left without saving).
     column_meanings: list[dict] | None = None
     column_decisions: list[dict] | None = None
-
-
-class SparqlRequest(BaseModel):
-    """Body for POST /api/sparql: a read-only SPARQL query (escape hatch)."""
-
-    query: str
 
 
 class StagingSourcesBody(BaseModel):
@@ -1817,13 +1812,6 @@ def _record_llm_usage(
         logger.exception("failed to append LLM usage event (continuing)")
 
 
-# Update-form keywords. Oxigraph's /query endpoint is read-only regardless, but
-# we reject these up front so the escape hatch can never be mistaken for write
-# access and the user gets a clear message.
-_SPARQL_UPDATE = re.compile(
-    r"\b(insert|delete|load|clear|drop|create|add|move|copy)\b", re.IGNORECASE
-)
-
 logger = logging.getLogger(__name__)
 
 
@@ -2627,20 +2615,6 @@ def _plan_id_move(
     except Exception:
         logger.exception("could not plan the id move")
         return None
-
-
-async def _resolve_id_move(client: OxigraphClient, iri: str) -> substrate.IdMoveResolution:
-    """Where an old id leads today, over the published scope.
-
-    The single resolution both views use: a reader and a machine following the
-    same stale citation must not be told two different stories.
-    """
-    return await substrate.follow_id_move(
-        client,
-        iri,
-        ledger_graphs=await substrate.moved_graphs(client),
-        scope_graphs=await substrate.canonical_graphs(client),
-    )
 
 
 def _id_move_rml(plan, artifacts: dict[str, str]) -> str | None:
@@ -6117,6 +6091,7 @@ def build_app(
     start_watcher: bool = True,
     llm_factory: Callable[[str | None], LLMClient] | None = None,
     llm_resolver: Callable[..., LLMClient] | None = None,
+    outer_door: OuterDoor | None = None,
 ) -> FastAPI:
     """Build the FastAPI app.
 
@@ -6460,6 +6435,7 @@ def build_app(
                 await outer_reader_client.aclose()
             if outer_writer is not None:
                 await outer_writer.aclose()
+            await app.state.outer_door.aclose()
             if oxigraph_client is None:
                 await client.aclose()
 
@@ -6468,6 +6444,10 @@ def build_app(
         version="0.1.0",
         lifespan=lifespan,
     )
+    # 外側の読むだけの戸口（Step 4b）。外側の口（/outer/query・/api/sparql・/describe・
+    # アプリ内 /mcp）は、この戸口越しにだけ外側を読む。内側へは読みに行かない。
+    app.state.outer_door = outer_door or OuterDoor(DoorSettings.from_env(cfg.outer_store_url))
+    register_outer_door(app)
 
     @app.exception_handler(OuterWithdrawError)
     async def _outer_withdraw_failed(request: Request, exc: Exception) -> JSONResponse:
@@ -6642,10 +6622,9 @@ def build_app(
         # 外側のストアは別の鍵で足す（unset／ok／down）。状態コードには効かせない
         # （"oxigraph" の鍵と 200／503 は内側の生き死にだけで決める。
         # デスクトップの殻と CI が見る）。
-        outer_writer: OuterStoreWriter | None = getattr(app.state, "outer_writer", None)
-        outer = "unset"
-        if outer_writer is not None:
-            outer = "ok" if await outer_writer.ping() else "down"
+        # ok＝出来た印が在り読める／building＝届くが出来ていない（準備中）／down＝届かない・
+        # つないだ先の印が違う／unset＝外側の URL が無い。外側の口（戸口など）が答えるかの状態。
+        outer = (await app.state.outer_door.view()).state
         body: dict[str, Any] = {
             "status": "ok" if ok else "degraded",
             "oxigraph": ok,
@@ -6658,136 +6637,8 @@ def build_app(
             body["outer_sync_error"] = mirror.last_error
         return JSONResponse(body, status_code=200 if ok else 503)
 
-    def _graph_display(graphs: list[str], lang: str) -> dict[str, dict[str, str]]:
-        """Resolve source graph IRIs to something a reader recognises.
-
-        ``…/graph/canonical/<dataset_id>[/v<n>]`` → the dataset's own name (so
-        the 出どころ column never shows ``dataset-9422ba7c``), and
-        ``…/graph/ontology/<id>`` → 「ことば」. Unresolvable graphs are simply
-        omitted; the renderer then drops the column rather than showing an
-        internal id. Resolution lives here so ``describe.py`` stays free of any
-        registry dependency.
-        """
-        names = {
-            str(m.get("id")): str(m.get("name") or "")
-            for m in registry.list_datasets(cfg.registry_root)
-        }
-        info: dict[str, dict[str, str]] = {}
-        for graph in graphs:
-            base = re.sub(r"/v\d+$", "", graph)
-            if base.startswith(substrate.CANONICAL_GRAPH_BASE):
-                dataset_id = base[len(substrate.CANONICAL_GRAPH_BASE) :]
-                name = names.get(dataset_id)
-                if name:
-                    info[graph] = {"name": name, "dataset_id": dataset_id}
-            elif base.startswith(substrate.ONTOLOGY_GRAPH_BASE):
-                info[graph] = {"name": describe_mod.shared_terms_label(lang)}
-        return info
-
-    @app.get("/describe")
-    async def describe_iri(
-        iri: str,
-        format: str | None = None,
-        lang: str | None = None,
-        accept: str | None = Header(default=None),
-        accept_language: str | None = Header(default=None),
-    ) -> Response:
-        """Dereference one IRI against the PUBLISHED (canonical + ontology)
-        scope — ADR instance-iri-base.md phase 2. Content-negotiated: Turtle
-        for machines (Accept: text/turtle / ?format=ttl), HTML for browsers.
-        Tokenless by design: a bounded read of already-published data (same
-        exposure class as the typed tools, narrower than the raw-SPARQL
-        escape) — see the module docstring of :mod:`asterism_api.describe`.
-
-        For a browser every failure answers in HTML too: this is where someone
-        who was handed a citation lands, and a raw JSON ``detail`` is a dead end
-        for them (ADR kantan-mode-two-tier-ux.md K11)."""
-        iri = iri.strip()
-        page_lang = describe_mod.pick_language(lang, accept_language)
-        wants_turtle = format in ("ttl", "turtle", "nt") or (
-            format is None
-            and accept is not None
-            and ("text/turtle" in accept or "application/n-triples" in accept)
-        )
-        if not describe_mod.valid_iri(iri):
-            if wants_turtle:
-                raise HTTPException(400, "iri must be an absolute http(s) IRI")
-            return HTMLResponse(
-                describe_mod.render_bad_request(iri, lang=page_lang), status_code=400
-            )
-        client: OxigraphClient = app.state.client
-        try:
-            if wants_turtle:
-                graphs = sorted(
-                    set(await substrate.canonical_graphs(client))
-                    | set(await substrate.ontology_graphs(client))
-                )
-                if not graphs:
-                    raise HTTPException(404, "no published data on this instance")
-                q_out, q_in = describe_mod.turtle_queries(iri, graphs)
-                turtle = await client.sparql_construct(q_out)
-                inbound = await client.sparql_construct(q_in)
-                if inbound.strip():
-                    turtle = f"{turtle}\n{inbound}"
-                if not turtle.strip():
-                    # Nothing published under this id — but it may have MOVED
-                    # (ADR id-move-after-publish.md). Answering with the
-                    # forwarding is what lets a machine follow a stale citation
-                    # instead of recording a dead link.
-                    moved = await _resolve_id_move(client, iri)
-                    if moved.targets:
-                        return Response(
-                            describe_mod.moved_turtle(iri, list(moved.targets)),
-                            media_type="text/turtle",
-                        )
-                return Response(turtle, media_type="text/turtle")
-            data = await describe_mod.fetch_description(client, iri)
-        except HTTPException:
-            raise
-        except Exception as exc:
-            # Same posture as /api/sparql: never echo upstream details.
-            logger.exception("describe error")
-            if wants_turtle:
-                raise HTTPException(502, "upstream SPARQL error") from exc
-            return HTMLResponse(describe_mod.render_upstream_error(lang=page_lang), status_code=502)
-        moved_from: str | None = None
-        if data is None:
-            # The id is not published under this spelling. Before answering "not
-            # found", ask the forwarding ledger where it went: this is the whole
-            # point of letting a published design be re-counted (ADR
-            # id-move-after-publish.md).
-            moved = await _resolve_id_move(client, iri)
-            if len(moved.targets) == 1:
-                # One destination: show the data itself, saying which older id
-                # the reader followed to get here.
-                data = await describe_mod.fetch_description(client, moved.targets[0])
-                if data is not None:
-                    moved_from, iri = iri, moved.targets[0]
-            if data is None:
-                if moved.forwarded:
-                    return HTMLResponse(
-                        describe_mod.render_moved(
-                            iri,
-                            list(moved.targets),
-                            lang=page_lang,
-                            truncated=moved.truncated,
-                        )
-                    )
-                graphs = await substrate.canonical_graphs(client)
-                return HTMLResponse(
-                    describe_mod.render_not_found(iri, len(graphs), lang=page_lang),
-                    status_code=404,
-                )
-        return HTMLResponse(
-            describe_mod.render_html(
-                iri,
-                data,
-                lang=page_lang,
-                graph_info=_graph_display(list(data["graphs"]), page_lang),
-                iri_base=cfg.iri_base,
-                moved_from=moved_from,
-            )
-        )
+    # 外側の口（/describe・/api/sparql）は outer_routes.py（外側のストアを戸口と同じ読み手で読む）
+    register_outer_routes(app, cfg, write_auth=_write_auth)
 
     @app.get("/api/instance")
     async def instance_info(
@@ -12897,51 +12748,6 @@ def build_app(
                 "participants_added": added,
             }
         )
-
-    @app.post("/api/sparql", dependencies=_write_auth)
-    async def sparql(body: SparqlRequest) -> JSONResponse:
-        """Read-only SPARQL relay to Oxigraph (advanced escape hatch, ADR §5).
-
-        Forwards the query to Oxigraph's read-only ``/query`` endpoint and
-        returns the SPARQL-Results JSON. Update-form queries are rejected with a
-        clear message (the endpoint is read-only either way).
-
-        #20 FROM-merge: a query that does not declare its own dataset is rewritten
-        to read the canonical FROM-merge (every non-retracted canonical graph),
-        matching what Ask sees — so plain queries keep working after legacy data
-        moves out of the default graph. A power user can still target a specific
-        graph (e.g. a draft) by writing an explicit ``FROM`` / ``FROM NAMED``,
-        which is respected as-is.
-        """
-        if not cfg.expose_raw_sparql:
-            # Exposure profile = typed-only: the raw SPARQL escape is withheld.
-            raise HTTPException(
-                403,
-                "この配備では生 SPARQL は無効です (型付きツールのみ公開). "
-                "ASTERISM_EXPOSE_RAW_SPARQL=1 で有効化できます",
-            )
-        q = body.query.strip()
-        if not q:
-            raise HTTPException(400, "query is required")
-        # Strip line comments before the read-only check.
-        if _SPARQL_UPDATE.search(re.sub(r"#.*", "", q)):
-            raise HTTPException(
-                400, "読み取り専用です: UPDATE 系 (INSERT/DELETE 等) は実行できません"
-            )
-        client: OxigraphClient = app.state.client
-        try:
-            effective = await substrate.canonical_merge_query(client, q)
-        except ValueError as exc:
-            # A rejected query (SERVICE federation, FROM outside the canonical
-            # allowlist, GRAPH before any promote). The message is operator-safe.
-            raise HTTPException(400, str(exc)) from exc
-        try:
-            return JSONResponse(await client.sparql_select(effective))
-        except Exception as exc:
-            # Do NOT echo the raw exception: it embeds the internal Oxigraph URL /
-            # connection details (info disclosure). Log server-side, return generic.
-            logger.exception("sparql relay error")
-            raise HTTPException(502, "upstream SPARQL error") from exc
 
     @app.get("/api/jobs/{job_id}/stream")
     async def job_stream(job_id: str) -> StreamingResponse:

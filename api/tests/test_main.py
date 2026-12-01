@@ -1654,8 +1654,16 @@ def test_sparql_select_relays_results(tmp_path: Path) -> None:
             headers={"content-type": "application/sparql-results+json"},
         )
 
+    from asterism.substrate import canonical_graph_iri
+
+    from tests.outer_stub import scripted_door
+
+    # 外側の口は、外側のストアを戸口越しに読む（内側のクライアントは読まない）
     app = build_app(
-        _settings(tmp_path), oxigraph_client=_mock_client(handler), start_watcher=False
+        _settings(tmp_path),
+        oxigraph_client=_mock_client(handler),
+        start_watcher=False,
+        outer_door=scripted_door(handler, live=[canonical_graph_iri("a")]),
     )
     with TestClient(app, headers=_AUTH) as client:
         r = client.post("/api/sparql", json={"query": "SELECT ?s WHERE { ?s ?p ?o } LIMIT 1"})
@@ -1756,40 +1764,64 @@ def test_sparql_rejects_update_and_empty(
 
 
 def test_sparql_injects_from_merge_when_canonical_graphs_exist(tmp_path: Path) -> None:
-    """#20: a plain /api/sparql query is rewritten to read the canonical FROM-merge."""
+    """#20・Step 4b: a plain /api/sparql query is scoped by the door to the published
+    graphs (FROM = published versions, FROM NAMED = the readable scope)."""
     from asterism.substrate import canonical_graph_iri
+
+    from tests.outer_stub import scripted_door
 
     g = canonical_graph_iri("a")
     seen: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        q = request.content.decode()
-        if "SELECT DISTINCT ?g" in q and '"promoted"' in q:  # canonical enumeration
-            rows = [{"g": {"type": "uri", "value": g}}]
-        elif "COUNT" in q and "GRAPH" not in q:  # startup migration default-count
-            rows = [{"c": {"value": "0"}}]
-        elif q.strip().startswith("ASK"):  # startup legacy-has-data probe -> empty
-            return httpx.Response(
-                200,
-                text=json.dumps({"head": {}, "boolean": False}),
-                headers={"content-type": "application/sparql-results+json"},
-            )
-        else:
-            seen["relay"] = q  # the rewritten relay query
-            rows = []
+        seen["relay"] = request.content.decode()  # the rewritten relay query
         return httpx.Response(
             200,
-            text=json.dumps({"head": {"vars": ["g", "c"]}, "results": {"bindings": rows}}),
+            text=json.dumps({"head": {"vars": ["s"]}, "results": {"bindings": []}}),
             headers={"content-type": "application/sparql-results+json"},
         )
 
     app = build_app(
-        _settings(tmp_path), oxigraph_client=_mock_client(handler), start_watcher=False
+        _settings(tmp_path),
+        oxigraph_client=_mock_client(lambda r: httpx.Response(204)),
+        start_watcher=False,
+        outer_door=scripted_door(handler, live=[g]),
     )
     with TestClient(app, headers=_AUTH) as client:
         r = client.post("/api/sparql", json={"query": "SELECT ?s WHERE { ?s ?p ?o }"})
         assert r.status_code == 200
     assert f"FROM <{g}>" in seen["relay"]  # cross-dataset scope injected
+    assert f"FROM NAMED <{g}>" in seen["relay"]
+
+
+def test_sparql_answers_503_while_the_outer_store_is_not_ready(tmp_path: Path) -> None:
+    """外側の口は、外側が出来るまで 503「準備中」（内側のクライアントへは読みに行かない）。"""
+    from tests.outer_stub import scripted_door
+
+    inner_calls: list[str] = []
+
+    def inner(request: httpx.Request) -> httpx.Response:
+        inner_calls.append(request.content.decode()[:40])
+        return httpx.Response(
+            200,
+            text=json.dumps({"head": {}, "boolean": True}),
+            headers={"content-type": "application/sparql-results+json"},
+        )
+
+    app = build_app(
+        _settings(tmp_path),
+        oxigraph_client=_mock_client(inner),
+        start_watcher=False,
+        outer_door=scripted_door(lambda r: httpx.Response(500), built=False),
+    )
+    with TestClient(app, headers=_AUTH) as client:
+        calls_before = len(inner_calls)
+        r = client.post("/api/sparql", json={"query": "SELECT ?s WHERE { ?s ?p ?o }"})
+        assert r.status_code == 503
+        assert r.json()["detail"]["code"] == "outer_store.not_ready"
+        assert client.get("/describe", params={"iri": "https://x.example/a"}).status_code == 503
+        assert len(inner_calls) == calls_before  # 内側へ読みに行かない
+        assert client.get("/health").json()["outer_store"] == "building"
 
 
 def test_startup_migrates_default_into_canonical_legacy(tmp_path: Path) -> None:

@@ -16,6 +16,7 @@ from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from fastapi.testclient import TestClient
 
 from asterism_api.main import Settings, build_app
+from tests.outer_stub import scripted_door
 
 _CANONICAL = "https://kumagallium.github.io/asterism/graph/canonical/dataset-x/v1"
 _ONTOLOGY = "https://kumagallium.github.io/asterism/graph/ontology/dataset-x"
@@ -138,11 +139,23 @@ def _mock_client(*, promoted: bool = True) -> tuple[OxigraphClient, list[str]]:
         return _select_json([])  # unknown IRI: empty either way
 
     inner = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
-    return OxigraphClient(OxigraphConfig(base_url="http://test"), client=inner), queries
+    oxi = OxigraphClient(OxigraphConfig(base_url="http://test"), client=inner)
+    # 外側の口は戸口越しに読む（内側のクライアントは読まない）。台本の代役を添える
+    oxi._door = scripted_door(  # type: ignore[attr-defined]
+        handler,
+        live=[_CANONICAL] if promoted else [],
+        ontology=[_ONTOLOGY] if promoted else [],
+    )
+    return oxi, queries
 
 
 def _app_client(tmp: Path, oxi: OxigraphClient) -> TestClient:
-    app = build_app(_settings(tmp), oxigraph_client=oxi, start_watcher=False)
+    app = build_app(
+        _settings(tmp),
+        oxigraph_client=oxi,
+        start_watcher=False,
+        outer_door=getattr(oxi, "_door", None),
+    )
     return TestClient(app)
 
 
@@ -314,7 +327,12 @@ def test_describe_resolves_source_graphs_to_dataset_names(tmp_path: Path) -> Non
         transport=httpx.MockTransport(handler), base_url="http://test"
     )
     oxi = OxigraphClient(OxigraphConfig(base_url="http://test"), client=inner)
-    app = build_app(settings, oxigraph_client=oxi, start_watcher=False)
+    app = build_app(
+        settings,
+        oxigraph_client=oxi,
+        start_watcher=False,
+        outer_door=scripted_door(handler, live=[canonical]),
+    )
     with TestClient(app) as client:
         body = client.get("/describe", params={"iri": _ENTITY}).text
     assert "出どころ" in body  # the source column is back, named for a reader
@@ -394,6 +412,7 @@ def test_describe_upstream_failure_is_html_for_browsers(tmp_path: Path) -> None:
         transport=httpx.MockTransport(handler), base_url="http://test"
     )
     oxi = OxigraphClient(OxigraphConfig(base_url="http://test"), client=inner)
+    oxi._door = scripted_door(handler, live=[_CANONICAL], ontology=[_ONTOLOGY])  # type: ignore[attr-defined]
     with _app_client(tmp_path, oxi) as client:
         r = client.get("/describe", params={"iri": _ENTITY})
         ttl = client.get("/describe", params={"iri": _ENTITY, "format": "ttl"})
@@ -437,6 +456,7 @@ def test_describe_html_escapes_hostile_literals(tmp_path: Path) -> None:
 
     inner = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://test")
     oxi = OxigraphClient(OxigraphConfig(base_url="http://test"), client=inner)
+    oxi._door = scripted_door(handler, live=[_CANONICAL])  # type: ignore[attr-defined]
     with _app_client(tmp_path, oxi) as client:
         r = client.get("/describe", params={"iri": _ENTITY})
     assert r.status_code == 200

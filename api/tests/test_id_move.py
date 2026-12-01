@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 
 from asterism_api import registry
 from asterism_api.main import Settings, build_app
+from tests.outer_stub import scripted_door
 
 _CANONICAL = "https://kumagallium.github.io/asterism/graph/canonical/dataset-x/v2"
 _ONTOLOGY = "https://kumagallium.github.io/asterism/graph/ontology/dataset-x"
@@ -78,8 +79,6 @@ def _mock_client(
     def handler(request: httpx.Request) -> httpx.Response:
         q = request.content.decode()
         queries.append(q)
-        if "promoted" in q:  # canonical_graphs
-            return _select_json([{"g": _uri(_CANONICAL)}])
         # 台帳の 1 ホップは台帳グラフ名も含むので、グラフ列挙より先に判定する。
         if substrate.ID_MOVED_PREDICATE in q:  # one forwarding hop
             out: list[dict[str, dict[str, str]]] = []
@@ -87,10 +86,7 @@ def _mock_client(
                 if f"<{subject}>" in q:
                     out.extend({"new": _uri(t)} for t in targets)
             return _select_json(out)
-        if substrate.MOVED_GRAPH_BASE in q:  # moved_graphs
-            return _select_json([{"g": _uri(_LEDGER)}] if ledger else [])
-        if "GRAPH ?g {}" in q:  # ontology_graphs
-            return _select_json([{"g": _uri(_ONTOLOGY)}])
+        # 名前の列挙（moved_graphs 等）は台本の代役（scripted_door）が答える
         if "SELECT DISTINCT ?s" in q:  # presence of candidates in the published scope
             return _select_json(
                 [{"s": _uri(i)} for i in sorted(published) if f"<{i}>" in q]
@@ -122,11 +118,26 @@ def _mock_client(
     inner = httpx.AsyncClient(
         transport=httpx.MockTransport(handler), base_url="http://test"
     )
-    return OxigraphClient(OxigraphConfig(base_url="http://test"), client=inner), queries
+    oxi = OxigraphClient(OxigraphConfig(base_url="http://test"), client=inner)
+    # 外側の口（/describe）は戸口越しに外側を読む。台本の代役を添える
+    oxi._door = scripted_door(  # type: ignore[attr-defined]
+        handler,
+        live=[_CANONICAL],
+        ontology=[_ONTOLOGY],
+        extra_graphs=[_LEDGER] if ledger else [],
+    )
+    return oxi, queries
 
 
 def _app_client(tmp: Path, oxi: OxigraphClient) -> TestClient:
-    return TestClient(build_app(_settings(tmp), oxigraph_client=oxi, start_watcher=False))
+    return TestClient(
+        build_app(
+            _settings(tmp),
+            oxigraph_client=oxi,
+            start_watcher=False,
+            outer_door=getattr(oxi, "_door", None),
+        )
+    )
 
 
 # ---------------------------------------------------------------------------

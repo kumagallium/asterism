@@ -174,7 +174,8 @@ def test_loopback_request_passes_write_auth_without_pasting_token(
         "/api/sparql",
         json={"query": "SELECT * WHERE { ?s ?p ?o } LIMIT 1"},
     )
-    assert r.status_code == 200, r.text
+    # 鍵は通る。外側のストアが無い（このテストでは起こしていない）ので、答えは 503「準備中」
+    assert r.status_code == 503, r.text
     # A stray wrong Bearer header is replaced, not trusted (caddy semantics).
     r = _request_as(
         app,
@@ -184,7 +185,7 @@ def test_loopback_request_passes_write_auth_without_pasting_token(
         json={"query": "SELECT * WHERE { ?s ?p ?o } LIMIT 1"},
         headers={"Authorization": "Bearer wrong"},
     )
-    assert r.status_code == 200, r.text
+    assert r.status_code == 503, r.text
 
 
 # ---------------------------------------------------------------------------

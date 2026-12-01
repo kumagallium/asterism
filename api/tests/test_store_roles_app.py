@@ -171,13 +171,29 @@ def test_health_status_code_follows_the_inner_store_only(tmp_path: Path) -> None
     }
 
 
-def test_health_outer_ok_and_down_do_not_change_the_status_code(tmp_path: Path) -> None:
+def test_health_outer_state_does_not_change_the_status_code(tmp_path: Path) -> None:
+    """外側の状態は 4 つ（ok／building／down／unset）。200／503 は内側だけで決まる。"""
+    import httpx
+
+    from asterism_api.outer_door import DoorSettings, OuterDoor
+    from tests.outer_stub import scripted_door
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("no route", request=request)
+
+    down_door = OuterDoor(
+        DoorSettings(outer_url="http://outer-stub"),
+        client=httpx.AsyncClient(transport=httpx.MockTransport(refuse), base_url="http://outer-stub"),
+    )
     app = build_app(_settings(tmp_path), oxigraph_client=_healthy(), start_watcher=False)
     with TestClient(app) as client:
-        app.state.outer_writer = OuterStoreWriter.wrap(_healthy())
+        app.state.outer_door = scripted_door(lambda r: httpx.Response(500))
         ok = client.get("/health")
-        app.state.outer_writer = OuterStoreWriter.wrap(_unreachable())
+        app.state.outer_door = scripted_door(lambda r: httpx.Response(500), built=False)
+        building = client.get("/health")
+        app.state.outer_door = down_door
         down = client.get("/health")
     assert (ok.status_code, ok.json()["outer_store"]) == (200, "ok")
+    assert (building.status_code, building.json()["outer_store"]) == (200, "building")
     assert (down.status_code, down.json()["outer_store"]) == (200, "down")
     assert down.json()["oxigraph"] is True

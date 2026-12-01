@@ -1789,6 +1789,11 @@ async def canonical_graphs(client: SupportsSparql) -> list[str]:
     — so this is O(#datasets) with no triple scan, even with a multi-million-triple
     graph in the store (the property that made the old name-index scan slow).
     """
+    # 戸口越しの読み手（外側の部品）は、旗（control）を読めない。読み範囲を決めるのは戸口なので、
+    # 戸口が見せる範囲の中の公開中の版を返す（ADR proposal-confirmation-model.md §14）。
+    scoped = getattr(client, "canonical_graphs", None)
+    if getattr(client, "scoped", False) is True and callable(scoped):
+        return sorted(await scoped())
     q = (
         "SELECT DISTINCT ?g WHERE { "
         f"GRAPH <{CONTROL_GRAPH_IRI}> {{ "
