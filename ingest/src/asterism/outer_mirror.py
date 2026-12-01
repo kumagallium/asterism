@@ -371,6 +371,7 @@ class SyncResult:
     seconds: float = 0.0
     skipped: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
+    hub_error: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -381,6 +382,7 @@ class SyncResult:
             "deferred_hub": self.deferred_hub,
             "skipped": list(self.skipped),
             "failed": list(self.failed),
+            "hub_error": self.hub_error,
             "seconds": round(self.seconds, 3),
         }
 
@@ -416,6 +418,9 @@ class OuterMirror:
         self._hub_again = False
         self._bg_tasks: set[asyncio.Task[None]] = set()
         self._known_built = False
+        #: 全部を作る試みが失敗したら、次の試みまで空ける秒（試験で変えられる）
+        self.build_retry_s = 60.0
+        self._build_failed_at: float | None = None
         self.last_error: str | None = None
         self.last_sync: dict[str, Any] | None = None
 
@@ -764,7 +769,9 @@ class OuterMirror:
     async def rebuild(self, *, defer_hub: bool = False) -> SyncResult:
         """全部を作り直す。外側を空にしてから、ではなく、在るべき姿へ合わせる。"""
         res = await self.sync(deep=True, full=True, defer_hub=defer_hub)
-        await self._set_built("rebuild")
+        # 出来た印は、ハブ以外の全部が合ったら立てる（ハブの失敗は遅れとして出す）
+        if not res.failed:
+            await self._set_built("rebuild")
         return res
 
     async def ensure_built(self) -> SyncResult:
@@ -818,14 +825,24 @@ class OuterMirror:
     def _schedule_build(self) -> None:
         if any(t.get_name() == "asterism-outer-build" and not t.done() for t in self._bg_tasks):
             return
+        if (
+            self._build_failed_at is not None
+            and time.monotonic() - self._build_failed_at < self.build_retry_s
+        ):
+            return  # 失敗した直後は間を空ける（書き込みのたびに全部を作り直さない）
 
         async def _build() -> None:
             try:
-                await self.rebuild()
-                self.last_error = None
+                res = await self.rebuild()
+                if res.failed:
+                    self._build_failed_at = time.monotonic()
+                else:
+                    self._build_failed_at = None
+                    self.last_error = None
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                self._build_failed_at = time.monotonic()
                 self.last_error = f"{type(exc).__name__}: {exc}"
                 logger.warning("outer build (late) failed", exc_info=True)
 
@@ -873,6 +890,15 @@ class OuterMirror:
             if not self._hub_again:
                 await self._release_pending()
                 return
+
+    async def aclose(self) -> None:
+        """裏の仕事（ハブ・追い付き・遅れて作る全部）を止めて待つ。クライアントを閉じる前に呼ぶ。"""
+        tasks = [t for t in [self._hub_task, *self._bg_tasks] if t is not None and not t.done()]
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._bg_tasks.clear()
 
     async def drain(self) -> None:
         """裏の仕事（ハブの作り直し・飛ばした合わせの消化）が終わるのを待つ（試験・停止のため）。"""
@@ -952,7 +978,15 @@ class OuterMirror:
             if defer_hub:
                 res.deferred_hub = True
             else:
-                await self._rebuild_hubs(plan, res, only=None)
+                # ハブは「遅れてよい物」: 失敗しても、ほかの合わせ・出来た印を止めない。
+                # 遅れとして ``check`` と ``/health`` に出る（次の合わせが作り直す）
+                try:
+                    await self._rebuild_hubs(plan, res, only=None)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    res.hub_error = f"{type(exc).__name__}"
+                    logger.warning("outer hub rebuild failed (a lag)", exc_info=True)
         else:
             out_ctl = await self._outer_control()
             missing = [h for h in plan.hubs if h not in out_ctl]
@@ -978,6 +1012,8 @@ class OuterMirror:
         await self._prune_synced(plan)
         if res.failed:
             self.last_error = "; ".join(res.failed)[:300]
+        elif res.hub_error:
+            self.last_error = f"hub: {res.hub_error}"
         res.seconds = time.monotonic() - t0
         self.last_sync = res.as_dict()
         return res

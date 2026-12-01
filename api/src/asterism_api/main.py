@@ -6454,6 +6454,8 @@ def build_app(
                     await outer_task
             if outer_mirror is not None:
                 outer_marks.attach_mirror(client, None)
+                # 写す役の裏の仕事を止めて待ってから、クライアントを閉じる
+                await outer_mirror.aclose()
             if outer_reader_client is not None:
                 await outer_reader_client.aclose()
             if outer_writer is not None:

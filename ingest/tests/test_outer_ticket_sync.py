@@ -472,3 +472,76 @@ async def test_a_hub_rebuild_that_died_midway_is_a_lag_and_the_next_sync_fixes_i
     await st.mirror.drain()
     assert await triples_of(st.outer, hub) == 1
     await _clean(st)
+
+
+async def test_built_mark_is_set_even_if_only_the_hub_fails_and_the_hub_failure_is_visible(
+    oxi_pair: tuple[_Proc, _Proc],
+) -> None:
+    async def bad_hub(io, pid, ticket):  # type: ignore[no-untyped-def]
+        raise ConnectionError("hub builder failed")
+
+    s = await make_stores(oxi_pair[0].url, oxi_pair[1].url, hub_builder=bad_hub)
+    try:
+        hub = substrate.CANONICAL_GRAPH_BASE + "crosswalk"
+        await put(s.inner_client, hub, f"<{EX}hub/x> <{EX}fromGraph> <{EX}x> .")
+        await substrate.mark_graph_promoted(
+            s.inner_client, hub, ticket=rt.RecordTicket(kind=rt.TICKET_MACHINE, entry=rt.ENTRY_TEST)
+        )
+        await publish(s.inner_client, "ds-bh", 1, triples=f"<{EX}b/1> <{EX}p> {lit('x')} .")
+        res = await s.mirror.rebuild()
+        assert res.hub_error and not res.failed
+        assert await s.mirror.built_info() is not None  # ハブ以外は合ったので、印は立つ
+        assert (await s.mirror.check(deep=False))["lag"] >= 1  # ハブは遅れとして出る
+        assert s.mirror.last_error and "hub" in s.mirror.last_error
+    finally:
+        await s.aclose()
+
+
+async def test_a_failing_full_build_waits_before_the_next_attempt(
+    oxi_pair: tuple[_Proc, _Proc],
+) -> None:
+    s = await make_stores(oxi_pair[0].url, oxi_pair[1].url, hub_builder=toy_hub_builder)
+    try:
+        outer_marks.attach_mirror(s.inner_client, s.mirror)
+        await publish(s.inner_client, "ds-bl", 1, triples=f"<{EX}b/1> <{EX}p> {lit('x')} .")
+        attempts = 0
+
+        async def short(graph: str, offset: int, limit: int):  # type: ignore[no-untyped-def]
+            nonlocal attempts
+            attempts += 1
+            return []
+
+        s.mirror._page = short  # type: ignore[method-assign]
+        s.mirror.build_retry_s = 3600.0
+        for _ in range(5):
+            await s.mirror.sync_after()
+            await s.mirror.drain()
+        assert attempts == 1  # 失敗した直後は、書き込みのたびに全部を作り直さない
+        assert await s.mirror.built_info() is None  # 版が写せていないので、印は立たない
+        s.mirror.build_retry_s = 0.0
+        await s.mirror.sync_after()
+        await s.mirror.drain()
+        assert attempts >= 2
+    finally:
+        await s.aclose()
+
+
+async def test_aclose_stops_and_waits_for_the_background_work(st: Stores) -> None:
+    import asyncio
+
+    started = asyncio.Event()
+
+    async def slow(io, pid, ticket):  # type: ignore[no-untyped-def]
+        started.set()
+        await asyncio.sleep(30)
+
+    hub = substrate.CANONICAL_GRAPH_BASE + "crosswalk"
+    await put(st.inner_client, hub, f"<{EX}hub/x> <{EX}fromGraph> <{EX}x> .")
+    async with _machine(st) as t:
+        await substrate.mark_graph_promoted(st.inner_client, hub, ticket=t)
+    st.mirror.hub_builder = slow
+    st.mirror.schedule_hub()
+    await asyncio.wait_for(started.wait(), 5)
+    await st.mirror.aclose()  # 止めて待つ（終わっていない仕事を残さない）
+    assert st.mirror._hub_task is not None and st.mirror._hub_task.done()
+    assert not st.mirror._bg_tasks
