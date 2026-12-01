@@ -9,11 +9,17 @@
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests.outer_real import nohttp_binary, oxigraph_binary
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "0.5.13"
@@ -130,6 +136,7 @@ def test_ci_smoke_boots_the_bundle_with_the_outer_binary_and_requires_it_to_open
     # 新しい Action を足していない（既存の物だけ）
     uses = set(re.findall(r"uses:\s*(\S+)", wf))
     assert {u.split("@")[0] for u in uses} == {
+        "actions/cache",
         "actions/checkout",
         "dtolnay/rust-toolchain",
         "actions/setup-node",
@@ -164,3 +171,99 @@ def test_every_oxigraph_version_is_the_same_everywhere() -> None:
     allv = {v for vs in found.values() for v in vs}
     assert all(len(vs) == 1 for vs in found.values()), found
     assert allv == {VERSION}, found
+
+
+# -- cache（actions/cache・SHA 固定・完全一致だけ）と、cache から出す経路 ---------------------
+
+WORKFLOWS = ("desktop-build.yml", "desktop-release.yml", "ci.yml")
+
+
+@pytest.mark.parametrize("name", WORKFLOWS)
+def test_actions_cache_is_pinned_by_sha_exact_key_with_five_components(name: str) -> None:
+    text = _read(f".github/workflows/{name}")
+    steps = [s for s in re.findall(r"- name: Cache the outer-store Oxigraph build\n(.*?)\n\n", text, re.S)]
+    assert len(steps) == 1, name
+    step = steps[0]
+    # SHA（40 桁）で固定・版をコメントに書く
+    assert re.search(r"uses: actions/cache@[0-9a-f]{40} # v\d+\.\d+\.\d+", step), step
+    # 完全一致だけ（古い物を拾わない）
+    assert not re.search(r"^\s*restore-keys:", text, re.M), name
+    # 鍵の 5 つの成分: Oxigraph の版・Rust の版・ターゲット・features・スクリプトのハッシュ
+    key = re.search(r"key: (.+)", step)
+    assert key is not None
+    k = key.group(1)
+    assert f"oxigraph-{VERSION}" in k
+    assert "rust-1.94.1" in k
+    assert "runner.os" in k and "runner.arch" in k
+    assert "features-geosparql,rdf-12" in k
+    assert "hashFiles('desktop/scripts/build-outer-oxigraph.sh')" in k
+    # 組み側へ置き場を渡す
+    assert "OUTER_OXIGRAPH_CACHE_DIR: ${{ runner.temp }}/outer-oxigraph-cache" in text
+    # permissions は広げない（contents の読み／リリースだけ書き）
+    assert "actions: write" not in text and "id-token" not in text
+
+
+def test_workflow_cache_key_matches_the_script_constants() -> None:
+    script = _read("desktop/scripts/build-outer-oxigraph.sh")
+    rust = re.search(r'^OUTER_RUST_VERSION="([\d.]+)"', script, re.M)
+    assert rust is not None
+    for name in WORKFLOWS:
+        assert f"rust-{rust.group(1)}" in _read(f".github/workflows/{name}")
+        assert f"toolchain: {rust.group(1)}" in _read(f".github/workflows/{name}")
+
+
+needs_both = pytest.mark.skipif(
+    oxigraph_binary() is None or nohttp_binary() is None,
+    reason="公式の物と HTTP クライアントなしの物の両方が要る（ASTERISM_OXIGRAPH_BIN・ASTERISM_OXIGRAPH_OUTER_BIN）",
+)
+
+
+@needs_both
+def test_cache_path_uses_a_good_cached_build_and_discards_an_official_one(tmp_path: Path) -> None:
+    """組みの所（cargo・rustc）を差し替えて、cache から出す経路を確かめる。(1) 1 回目は組んで cache に置く
+    (2) 2 回目は組まずに cache から使い、確かめを通す (3) cache の中身を公式の物に替えたら、確かめで捨てて
+    組み直す（公式の物は置かない）。"""
+    good, official = nohttp_binary(), oxigraph_binary()
+    assert good and official
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    count = tmp_path / "cargo-calls"
+    (fake / "rustc").write_text(
+        "#!/bin/sh\n"
+        'case "$1" in --version) echo "rustc 1.94.1 (test 2026-01-01)";; -vV) echo "host: test-triple";; esac\n'
+    )
+    (fake / "cargo").write_text(
+        "#!/bin/sh\n"
+        f'echo x >> "{count}"\n'
+        'while [ $# -gt 0 ]; do [ "$1" = "--root" ] && root="$2"; shift; done\n'
+        f'mkdir -p "$root/bin" && cp "{good}" "$root/bin/oxigraph"\n'
+    )
+    for f in ("rustc", "cargo"):
+        (fake / f).chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "OUTER_OXIGRAPH_CACHE_DIR": str(tmp_path / "cache")}
+    script = ROOT / "desktop/scripts/build-outer-oxigraph.sh"
+
+    def run(out: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["bash", str(script), str(out)], env=env, capture_output=True, text=True, timeout=180)
+
+    def calls() -> int:
+        return len(count.read_text().splitlines()) if count.exists() else 0
+
+    def sha(p: Path) -> str:
+        return hashlib.sha256(p.read_bytes()).hexdigest()
+
+    r1 = run(tmp_path / "out1")
+    assert r1.returncode == 0, r1.stderr
+    assert calls() == 1
+    cached = list((tmp_path / "cache").glob("*/oxigraph"))
+    assert len(cached) == 1  # 鍵ごとの置き場に 1 つ
+    r2 = run(tmp_path / "out2")
+    assert r2.returncode == 0, r2.stderr
+    assert calls() == 1 and "restored from cache and verified" in r2.stdout  # 組まずに使い、確かめを通した
+    assert sha(tmp_path / "out2") == sha(Path(good))
+    shutil.copy(official, cached[0])  # 公式の物を cache に置く（版は同じ。外へつなげる）
+    r3 = run(tmp_path / "out3")
+    assert r3.returncode == 0, r3.stderr
+    assert "failed verification" in r3.stderr  # 確かめで捨てた
+    assert calls() == 2  # 組み直した
+    assert sha(tmp_path / "out3") == sha(Path(good)) != sha(Path(official))

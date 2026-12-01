@@ -188,6 +188,12 @@ jobs:
           "$RUNNER_TEMP/oxigraph-bin/oxigraph" --version
           echo "ASTERISM_OXIGRAPH_BIN=$RUNNER_TEMP/oxigraph-bin/oxigraph" >> "$GITHUB_ENV"
 
+      # demo-agent（Ask）の検査。今まで CI に入っておらず、Step 2 の変更で期待が古くなっても気づけな
+      # かった。api の venv（ingest・step0・mcp・api が入っている）で走る。
+      - name: demo-agent tests
+        working-directory: api
+        run: uv run pytest ../demo-agent/test_app.py -v
+
       - name: Pytest
         working-directory: api
         run: uv run pytest tests/ -v
@@ -234,8 +240,19 @@ jobs:
           chmod +x "$RUNNER_TEMP/oxigraph-bin/oxigraph"
           echo "ASTERISM_OXIGRAPH_BIN=$RUNNER_TEMP/oxigraph-bin/oxigraph" >> "$GITHUB_ENV"
 
-      # 組んだ後、スクリプトが実際に起こして LOAD／SERVICE が届かない事を確かめてから置く。
+      # 外側用の Oxigraph（HTTP クライアントなし）の組みの cache。鍵が**完全に一致**したときだけ使う
+      # （restore-keys は付けない＝古い物を拾わない）。cache から出した物も、置く前に必ず
+      # build-outer-oxigraph.sh が verify_no_http を通す。cache が無くても組める。
+      - name: Cache the outer-store Oxigraph build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/outer-oxigraph-cache
+          key: outer-oxigraph-${{ runner.os }}-${{ runner.arch }}-oxigraph-0.5.13-rust-1.94.1-features-geosparql,rdf-12-${{ hashFiles('desktop/scripts/build-outer-oxigraph.sh') }}
+
+      # 組んだ後（cache から出した物も）、スクリプトが実際に起こして LOAD／SERVICE が届かない事を確かめてから置く。
       - name: Build Oxigraph without the HTTP client
+        env:
+          OUTER_OXIGRAPH_CACHE_DIR: ${{ runner.temp }}/outer-oxigraph-cache
         run: |
           bash desktop/scripts/build-outer-oxigraph.sh "$RUNNER_TEMP/oxigraph-outer-bin/oxigraph"
           echo "ASTERISM_OXIGRAPH_OUTER_BIN=$RUNNER_TEMP/oxigraph-outer-bin/oxigraph" >> "$GITHUB_ENV"
