@@ -640,3 +640,97 @@ def test_a_union_default_graph_outer_would_ignore_the_door_scope(tmp_path: Path)
         assert any("secret" in s for s in subjects)
     finally:
         union.stop()
+
+
+# ---------------------------------------------------------------------------
+# 設計側の条件: 読めない・範囲を足せない問いは、外側の Oxigraph へ 1 回も送らない（素通しに落ちない）
+
+
+def _counting_door() -> tuple[FastAPI, list[str]]:
+    sent: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = request.content.decode()
+        if "SELECT ?k ?a ?b" in body:
+            return httpx.Response(
+                200,
+                json={"results": {"bindings": [_b("r", "outer"), _b("b", "t"), _b("g", VG), _b("c", KEY, VG)]}},
+            )
+        sent.append(body)
+        return httpx.Response(200, json={"head": {"vars": []}, "results": {"bindings": []}})
+
+    client = httpx.AsyncClient(base_url="http://stub", transport=httpx.MockTransport(handler))
+    app = FastAPI()
+    app.state.outer_door = OuterDoor(DoorSettings(outer_url="http://stub"), client=client)
+    register_outer_door(app)
+    return app, sent
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["", "garbage", "SELECT * WHERE { ?s ?p ?o", "INSERT DATA { <a:b> <a:c> <a:d> }",
+     "SELECT * WHERE { ?s ?p ?o }; DROP ALL", "SELECT * FROM <https://x/g> WHERE { ?s ?p ?o }",
+     "SELECT * WHERE { SERVICE <https://x/e> { ?s ?p ?o } }"],
+)
+def test_unreadable_queries_are_never_sent_upstream(text: str) -> None:
+    app, sent = _counting_door()
+    with TestClient(app) as c:
+        assert q(c, text).status_code in (400, 413)
+    assert sent == []  # 送った回数 0
+
+
+def test_a_scope_that_cannot_be_placed_or_reread_is_refused_not_passed_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    app, sent = _counting_door()
+    with TestClient(app) as c:
+        # 足す位置を決められない（位置が壊れる）→ 足したあとの読み直しで合わず、断る
+        monkeypatch.setattr(outer_door, "dataset_clause_position", lambda query, kind: len(query))
+        r = q(c, "SELECT * WHERE { ?s ?p ?o } LIMIT 1")
+        assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.scope_failed"
+        # 足す位置の処理が例外を出す → 元の問いを流す fallback は無い（500・送らない）
+        def boom(query: str, kind: str) -> int:
+            raise RuntimeError("boom")
+
+        monkeypatch.setattr(outer_door, "dataset_clause_position", boom)
+        r = q(c, "SELECT * WHERE { ?s ?p ?o }")
+        assert r.status_code == 500
+        # 足したあとの文が読み手で読み直せない → 断る
+        monkeypatch.undo()
+        real_parse = outer_door.parseQuery
+        calls = {"n": 0}
+
+        def flaky(text: str):  # type: ignore[no-untyped-def]
+            calls["n"] += 1
+            if calls["n"] >= 2:  # 1 回目＝入口の検査・2 回目＝足したあとの読み直し
+                raise ValueError("cannot reread")
+            return real_parse(text)
+
+        monkeypatch.setattr(outer_door, "parseQuery", flaky)
+        r = q(c, "SELECT * WHERE { ?s ?p ?o }")
+        assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.scope_failed"
+    assert sent == []
+
+
+def test_the_scope_is_present_on_every_query_that_is_sent() -> None:
+    """送られた問いを読み直すと、範囲の FROM／FROM NAMED が実際に付いている。"""
+    from rdflib.plugins.sparql.parser import parseQuery
+
+    app, sent = _counting_door()
+    with TestClient(app) as c:
+        for text in ("SELECT * WHERE { ?s ?p ?o }", "ASK { ?s ?p ?o }", "CONSTRUCT WHERE { ?s ?p ?o }", f"DESCRIBE <{PUBLIC}>"):
+            q(c, text)
+    assert len(sent) == 4
+    for body in sent:
+        form = parseQuery(body)[1]
+        assert "datasetClause" in form
+        got = [str(x["default"]) for x in form["datasetClause"] if "default" in x]
+        assert got == [VG]
+
+
+def test_a_query_whose_scope_did_not_actually_attach_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """足したつもりの範囲が、読み直すと付いていない（読み手には読める）→ 送らずに断る。"""
+    app, sent = _counting_door()
+    monkeypatch.setattr(outer_door, "dataset_clause_text", lambda d, n: "")
+    with TestClient(app) as c:
+        r = q(c, "SELECT * WHERE { ?s ?p ?o }")
+        assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.scope_failed"
+    assert sent == []
