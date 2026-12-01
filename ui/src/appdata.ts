@@ -14,6 +14,7 @@
 import { authHeaders } from './authToken'
 import type { AskThread } from './askThreads'
 
+import { apiFetch } from './apiFetch'
 export interface AppDataInfo {
   singleUser: boolean
   home: string | null
@@ -44,7 +45,7 @@ export function initAppData(): Promise<AppDataInfo> {
 
 async function fetchInfo(): Promise<AppDataInfo> {
   try {
-    const res = await fetch('/api/appdata/info')
+    const res = await apiFetch('/api/appdata/info')
     if (!res.ok) return FALLBACK
     const data = (await res.json()) as {
       single_user?: unknown
@@ -76,7 +77,7 @@ export function getAppDataInfo(): AppDataInfo | null {
 export type ThreadNamespace = 'ask' | 'consult' | 'pagechat'
 
 export async function fetchAppDataThreadsNS<T>(namespace: ThreadNamespace): Promise<T[]> {
-  const res = await fetch(`/api/appdata/${namespace}/threads`, { headers: authHeaders() })
+  const res = await apiFetch(`/api/appdata/${namespace}/threads`, { headers: authHeaders() })
   if (!res.ok) throw new Error(`GET /api/appdata/${namespace}/threads: ${res.status}`)
   const data = (await res.json()) as { threads?: unknown }
   return Array.isArray(data.threads) ? (data.threads as T[]) : []
@@ -86,7 +87,7 @@ export async function putAppDataThreadNS(
   namespace: ThreadNamespace,
   thread: { id: string },
 ): Promise<void> {
-  const res = await fetch(`/api/appdata/${namespace}/threads/${encodeURIComponent(thread.id)}`, {
+  const res = await apiFetch(`/api/appdata/${namespace}/threads/${encodeURIComponent(thread.id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(thread),
@@ -100,7 +101,7 @@ export async function deleteAppDataThreadNS(
   namespace: ThreadNamespace,
   id: string,
 ): Promise<void> {
-  const res = await fetch(`/api/appdata/${namespace}/threads/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/appdata/${namespace}/threads/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   })
@@ -126,7 +127,7 @@ export async function deleteAppDataThread(id: string): Promise<void> {
 // ---- settings (single-user server storage) ----------------------------------
 
 export async function fetchAppDataSettings(): Promise<Record<string, unknown>> {
-  const res = await fetch('/api/appdata/settings', { headers: authHeaders() })
+  const res = await apiFetch('/api/appdata/settings', { headers: authHeaders() })
   if (!res.ok) throw new Error(`GET /api/appdata/settings: ${res.status}`)
   const data = (await res.json()) as { settings?: unknown }
   return data.settings && typeof data.settings === 'object'
@@ -135,7 +136,7 @@ export async function fetchAppDataSettings(): Promise<Record<string, unknown>> {
 }
 
 export async function putAppDataSettings(settings: Record<string, unknown>): Promise<void> {
-  const res = await fetch('/api/appdata/settings', {
+  const res = await apiFetch('/api/appdata/settings', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(settings),

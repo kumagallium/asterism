@@ -1,3 +1,4 @@
+import { apiFetch } from '../apiFetch'
 // What this server can run, beyond the keys it holds: GET /api/llm/capabilities.
 // Today that is one thing — whether GitHub Copilot (the signed-in `copilot` CLI
 // on this computer) can be used. True only on the desktop app / a local
@@ -12,7 +13,7 @@ export interface LlmCapabilities {
 
 export async function fetchLlmCapabilities(): Promise<LlmCapabilities> {
   try {
-    const res = await fetch(`${API_BASE}/api/llm/capabilities`)
+    const res = await apiFetch(`${API_BASE}/api/llm/capabilities`)
     if (!res.ok) return { copilotSubscription: false }
     const body = (await res.json()) as { copilot_subscription?: boolean }
     return { copilotSubscription: body.copilot_subscription === true }

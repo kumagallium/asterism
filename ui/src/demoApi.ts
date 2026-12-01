@@ -7,7 +7,8 @@
 // While the demo agent is built, a front-end mock returns fixtures so the UI
 // can be developed against the contract. Those fixtures are OPT-IN
 // (VITE_DEMO_MODE=mock); by default this calls the real agent at
-// VITE_DEMO_AGENT_URL (default http://localhost:8090).
+// VITE_DEMO_AGENT_URL (default: the page's own origin — the api's /demo relay, which
+// checks the key; the demo agent's own port is not reachable from outside, P0 Step 4c).
 //
 //   POST {AGENT}/demo/ask        { question }            -> AskResponse
 //   GET  {AGENT}/demo/provenance?iri=<iri>               -> ProvenanceChain
@@ -21,6 +22,7 @@
 import i18n from './i18n'
 import { answerCredentials, type LlmCredentials, llmHeaders } from './settings/store'
 
+import { apiFetch } from './apiFetch'
 // ---- contract types (§3) -------------------------------------------------
 
 // Field values come from real RDF rows: a missing composition/title/DOI arrives
@@ -100,11 +102,11 @@ export interface ProvenanceChain {
 const MODE = (import.meta.env.VITE_DEMO_MODE as string | undefined) ?? 'live'
 const IS_MOCK = MODE === 'mock'
 
-// Absolute base URL of the demo agent (:8090 by default). Trailing slash
-// trimmed so `${AGENT_BASE}/demo/ask` is well-formed. Deliberately NOT a
-// same-origin path: the agent is a separate backend from the workbench API.
+// Base URL of the demo calls. Default '' = same origin: the api's /demo relay checks
+// the key and passes the call to the demo agent (a separate backend that checks no
+// key itself). Trailing slash trimmed so `${AGENT_BASE}/demo/ask` is well-formed.
 const AGENT_BASE = (
-  (import.meta.env.VITE_DEMO_AGENT_URL as string | undefined) ?? 'http://localhost:8090'
+  (import.meta.env.VITE_DEMO_AGENT_URL as string | undefined) ?? ''
 ).replace(/\/+$/, '')
 
 // ---- fixtures (the 3 canonical demo questions) ----------------------------
@@ -352,7 +354,7 @@ export async function ask(
     return hit ? hit.build() : askFallback()
   }
   const language = i18n.language.startsWith('en') ? 'en' : 'ja'
-  const res = await fetch(`${AGENT_BASE}/demo/ask`, {
+  const res = await apiFetch(`${AGENT_BASE}/demo/ask`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -378,7 +380,7 @@ export async function provenance(iri: string): Promise<ProvenanceChain> {
     // The mock returns the canonical chain regardless of iri; live mode keys on it.
     return { ...provenanceFixture(), iri }
   }
-  const res = await fetch(`${AGENT_BASE}/demo/provenance?iri=${encodeURIComponent(iri)}`)
+  const res = await apiFetch(`${AGENT_BASE}/demo/provenance?iri=${encodeURIComponent(iri)}`)
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
     throw new Error(`provenance failed (HTTP ${res.status})${detail ? `: ${detail}` : ''}`)
@@ -441,7 +443,7 @@ export async function getSchema(): Promise<SchemaSummary | null> {
     return SCHEMA_FIXTURE
   }
   try {
-    const res = await fetch(`${AGENT_BASE}/demo/schema`)
+    const res = await apiFetch(`${AGENT_BASE}/demo/schema`)
     if (!res.ok) return null
     const data = (await res.json()) as Record<string, unknown>
     return {

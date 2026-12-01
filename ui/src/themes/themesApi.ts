@@ -16,6 +16,7 @@ import {
   validateDraftResponse,
 } from './themeDraft'
 
+import { apiFetch } from '../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 export class ThemesApiError extends Error {
@@ -116,7 +117,7 @@ export function themeLabel(theme: { id: string; label: string }, t: (key: string
 }
 
 export async function listThemes(lang: string): Promise<ThemesListing> {
-  const res = await fetch(`${API_BASE}/api/themes?lang=${encodeURIComponent(lang)}`)
+  const res = await apiFetch(`${API_BASE}/api/themes?lang=${encodeURIComponent(lang)}`)
   if (!res.ok) throw await asError(res, i18n.t('themes:error.ops.list'))
   return (await res.json()) as ThemesListing
 }
@@ -128,7 +129,7 @@ export async function draftWithAi(
   lang: string,
   creds: LlmCredentials | null,
 ): Promise<DraftResponse> {
-  const res = await fetch(`${API_BASE}/api/themes/draft`, {
+  const res = await apiFetch(`${API_BASE}/api/themes/draft`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...llmHeaders(creds), ...authHeaders() },
     body: JSON.stringify({ questions, label, lang }),
@@ -148,7 +149,7 @@ export async function matchTerms(
   /** 同じ下書きで既に使っている ID（仮置きの `t<n>` を重ねないため）。 */
   taken: string[] = [],
 ): Promise<MatchResult[]> {
-  const res = await fetch(`${API_BASE}/api/themes/match`, {
+  const res = await apiFetch(`${API_BASE}/api/themes/match`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ terms, taken }),
@@ -162,7 +163,7 @@ export async function describeSelections(
   selections: { op: string; kind: string; property: string; value: string }[],
   lang: string,
 ): Promise<string[]> {
-  const res = await fetch(`${API_BASE}/api/themes/describe`, {
+  const res = await apiFetch(`${API_BASE}/api/themes/describe`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ selections, lang }),
@@ -176,7 +177,7 @@ export async function createDraft(
   questions: string[],
   extend?: string,
 ): Promise<ThemeDraft> {
-  const res = await fetch(`${API_BASE}/api/themes/drafts`, {
+  const res = await apiFetch(`${API_BASE}/api/themes/drafts`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ label, questions, ...(extend ? { extend } : {}) }),
@@ -188,7 +189,7 @@ export async function createDraft(
 }
 
 export async function getDraft(id: string): Promise<ThemeDraft> {
-  const res = await fetch(`${API_BASE}/api/themes/drafts/${encodeURIComponent(id)}`, { headers: authHeaders() })
+  const res = await apiFetch(`${API_BASE}/api/themes/drafts/${encodeURIComponent(id)}`, { headers: authHeaders() })
   if (!res.ok) throw await asError(res, i18n.t('themes:error.ops.openDraft'))
   const d = normalizeDraft(await res.json())
   if (!d) throw new ThemesApiError(i18n.t('themes:read.badShape'), 502, '')
@@ -204,7 +205,7 @@ export async function saveDraft(
   extra: { pending?: DraftPending; resetChat?: boolean } = {},
 ): Promise<ThemeDraft> {
   const { id, label, step, extend, questions, concepts, relations, answers, suggested_questions, standards } = draft
-  const res = await fetch(`${API_BASE}/api/themes/drafts/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`${API_BASE}/api/themes/drafts/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({
@@ -228,7 +229,7 @@ export async function saveDraft(
 }
 
 export async function deleteDraft(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/themes/drafts/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`${API_BASE}/api/themes/drafts/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   })
@@ -249,7 +250,7 @@ export interface CommitResult {
 
 /** 概念・関係・問い・テーマを 1 操作で置く。409＝ID が重なる・422＝置けない組み合わせ（問いにつながらない概念など）。 */
 export async function commitTheme(id: string, body: CommitBody): Promise<CommitResult> {
-  const res = await fetch(`${API_BASE}/api/themes/${encodeURIComponent(id)}/commit`, {
+  const res = await apiFetch(`${API_BASE}/api/themes/${encodeURIComponent(id)}/commit`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
@@ -264,7 +265,7 @@ export async function addQuestionsToTheme(
   toolNames: string[],
   selections: Record<string, { op: string; kind?: string; property?: string; value?: string }> = {},
 ): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/themes/${encodeURIComponent(themeId)}/questions`, {
+  const res = await apiFetch(`${API_BASE}/api/themes/${encodeURIComponent(themeId)}/questions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ tool_names: toolNames, selections }),
@@ -282,7 +283,7 @@ export interface RemovedTheme {
 
 /** テーマを外す。ほかのテーマの問い・データの線に使われていない概念と関係も消える。 */
 export async function deleteTheme(id: string): Promise<RemovedTheme | null> {
-  const res = await fetch(`${API_BASE}/api/themes/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`${API_BASE}/api/themes/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   })
@@ -320,14 +321,16 @@ export interface QuestionAnswer {
 }
 
 export async function getThemeAnswers(themeId: string, lang: string): Promise<QuestionAnswer[]> {
-  const res = await fetch(
+  const res = await apiFetch(
     `${API_BASE}/api/themes/${encodeURIComponent(themeId)}/answers?lang=${encodeURIComponent(lang)}`,
   )
   if (!res.ok) throw await asError(res, i18n.t('themes:error.ops.answers'))
   return ((await res.json()) as { answers?: QuestionAnswer[] }).answers ?? []
 }
 
-/** 型紙（CSV の見出し行だけ）の取得先。 */
-export function templateUrl(id: string): string {
-  return `${API_BASE}/api/themes/${encodeURIComponent(id)}/template.csv.zip`
+/** 型紙（CSV の見出し行だけ）の zip。鍵の要る口なので、`<a href>` でなく鍵つきの fetch で取る。 */
+export async function getTemplateZip(id: string): Promise<Blob> {
+  const res = await apiFetch(`${API_BASE}/api/themes/${encodeURIComponent(id)}/template.csv.zip`)
+  if (!res.ok) throw await asError(res, i18n.t('themes:error.ops.answers'))
+  return res.blob()
 }

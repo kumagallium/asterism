@@ -4,6 +4,7 @@ import { throwApiError } from '../api'
 import { authHeaders } from '../authToken'
 import type { KnowledgePredicateName } from '../relations/catalog'
 
+import { apiFetch } from '../apiFetch'
 /** 種類（星）。`links` は同じデータセットの中の別の種類（星座の線）。 */
 export interface SkyKind {
   iri: string
@@ -153,7 +154,7 @@ export function isAnswerable(q: Pick<SkyQuestion, 'answering' | 'knowledge'>): b
 }
 
 export async function getSky(): Promise<SkyData> {
-  const res = await fetch('/api/sky')
+  const res = await apiFetch('/api/sky')
   if (!res.ok) await throwApiError(res, 'sky')
   const body = (await res.json()) as Partial<SkyData>
   // 古いサーバ・欠けた欄に強く: 無い欄は空にする。
@@ -217,7 +218,7 @@ export interface DraftSkyRemovals {
  */
 export async function fetchDraftSky(lang: 'ja' | 'en'): Promise<DraftSky[]> {
   try {
-    const res = await fetch(`/api/themes/drafts/sky?lang=${lang}`, { headers: authHeaders() })
+    const res = await apiFetch(`/api/themes/drafts/sky?lang=${lang}`, { headers: authHeaders() })
     if (!res.ok) return []
     const body = (await res.json()) as { drafts?: DraftSky[] }
     return (body.drafts ?? [])

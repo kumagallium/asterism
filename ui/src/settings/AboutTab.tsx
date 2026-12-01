@@ -15,6 +15,7 @@ import { PdfRuntimeSection } from './PdfRuntimeSection'
 import { StorageSection } from './StorageSection'
 import { type InstanceInfo, fetchInstanceInfo } from './instanceApi'
 
+import { apiFetch } from '../apiFetch'
 // 他のクライアントと同じ API ベース（既定は同一オリジン /api・別ホスト配備は VITE_API_URL）
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
@@ -42,7 +43,7 @@ type CheckState = { status: 'idle' } | { status: 'checking' } | CheckResult
 
 async function checkViaApi(): Promise<CheckResult> {
   try {
-    const res = await fetch(`${API_BASE}/api/desktop/update-check`)
+    const res = await apiFetch(`${API_BASE}/api/desktop/update-check`)
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const data: HttpUpdateCheck = await res.json()
     return data.update_available

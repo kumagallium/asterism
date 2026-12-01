@@ -4,6 +4,7 @@
 // 認証は authHeaders()。共通の apiFetch は無いので chatApi.ts と同じ作法で書く。
 import { authHeaders } from '../../authToken'
 
+import { apiFetch } from '../../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 /** 取り込み元 1 件（`GET /api/knowledge-imports`）。 */
@@ -113,13 +114,13 @@ async function failure(res: Response): Promise<KnowledgeApiError> {
 }
 
 async function get(path: string, timeoutMs?: number): Promise<unknown> {
-  const res = await fetch(`${API_BASE}${path}`, { headers: authHeaders(), ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) })
+  const res = await apiFetch(`${API_BASE}${path}`, { headers: authHeaders(), ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) })
   if (!res.ok) throw await failure(res)
   return res.json()
 }
 
 async function post(path: string, body: unknown): Promise<unknown> {
-  const res = await fetch(`${API_BASE}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(body) })
+  const res = await apiFetch(`${API_BASE}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(body) })
   if (!res.ok) throw await failure(res)
   return res.json()
 }

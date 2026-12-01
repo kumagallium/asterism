@@ -6,6 +6,7 @@ import { llmHeaders, type LlmCredentials } from '../../settings/store'
 import { KnowledgeApiError } from './knowledgeRelationsApi'
 import { send } from './relationAddApi'
 
+import { apiFetch } from '../../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 type Obj = Record<string, unknown>
@@ -69,7 +70,7 @@ async function detailOf(res: Response): Promise<string> {
 
 /** 始める。202 のジョブ id と、始めから飛ばした取り込み元（理由の符号つき）。 */
 export async function startReask(name: string, lang: 'ja' | 'en', creds: LlmCredentials | null): Promise<ReaskStart> {
-  const res = await fetch(`${API_BASE}/api/relations/${encodeURIComponent(name)}/reask`, {
+  const res = await apiFetch(`${API_BASE}/api/relations/${encodeURIComponent(name)}/reask`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders(), ...llmHeaders(creds) },
     body: JSON.stringify({ lang }),

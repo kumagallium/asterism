@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { authHeaders, getApiToken, setApiToken } from '../authToken'
 import { fetchInstanceInfo, invalidateInstanceInfo } from './instanceApi'
 
+import { apiFetch } from '../apiFetch'
 // 他のクライアントと同じ API ベース（既定は同一オリジン /api・別ホスト配備は VITE_API_URL）
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
@@ -61,7 +62,7 @@ export function WriteTokenSection() {
     setCheck('checking')
     try {
       // 鍵だけを見る軽い口（外側のストアが準備中でも、鍵の合否だけが分かる）
-      const res = await fetch(`${API_BASE}/api/auth/check`, {
+      const res = await apiFetch(`${API_BASE}/api/auth/check`, {
         headers: { ...authHeaders() },
       })
       if (res.status === 401) setCheck('mismatch')

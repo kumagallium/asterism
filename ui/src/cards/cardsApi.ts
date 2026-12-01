@@ -20,6 +20,7 @@ import { authHeaders } from '../authToken'
 import { llmHeaders, type LlmCredentials } from '../settings/store'
 import type { ItemSpec, OutputKind, Row } from './viewSpec'
 
+import { apiFetch } from '../apiFetch'
 // ---------------------------------------------------------------------------
 // §1 主語の鍵（SubjectKey）／§5.5 絞り込み仕様（SetSpec）
 // ---------------------------------------------------------------------------
@@ -138,7 +139,7 @@ export async function runCard(
   tool: string,
   params?: Record<string, unknown>,
 ): Promise<CardToolResult> {
-  const res = await fetch('/api/cards/run', {
+  const res = await apiFetch('/api/cards/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ subject, tool, params: params ?? {} }),
@@ -198,7 +199,7 @@ export interface SubjectResolveResult {
 }
 
 export async function resolveSubject(iri: string): Promise<SubjectResolveResult> {
-  const res = await fetch(`/api/subjects/resolve?iri=${encodeURIComponent(iri)}`)
+  const res = await apiFetch(`/api/subjects/resolve?iri=${encodeURIComponent(iri)}`)
   if (!res.ok) await throwApiError(res, 'subject resolve')
   return (await res.json()) as SubjectResolveResult
 }
@@ -225,7 +226,7 @@ export async function searchSubjects(
   const params = new URLSearchParams({ q, limit: String(limit) })
   if (datasetId) params.set('dataset_id', datasetId)
   if (classIri) params.set('class_iri', classIri)
-  const res = await fetch(`/api/subjects/search?${params.toString()}`)
+  const res = await apiFetch(`/api/subjects/search?${params.toString()}`)
   if (!res.ok) await throwApiError(res, 'subject search')
   const data = (await res.json()) as { items?: SubjectSearchItem[] }
   return data.items ?? []
@@ -255,7 +256,7 @@ export async function searchSubjectsPage(
   const params = new URLSearchParams({ q, limit: String(limit), offset: String(offset) })
   if (datasetId) params.set('dataset_id', datasetId)
   if (classIri) params.set('class_iri', classIri)
-  const res = await fetch(`/api/subjects/search?${params.toString()}`)
+  const res = await apiFetch(`/api/subjects/search?${params.toString()}`)
   if (!res.ok) await throwApiError(res, 'subject search')
   const data = (await res.json()) as {
     items?: SubjectSearchItem[]
@@ -297,7 +298,7 @@ export interface ClassEntry {
 
 /** 件数の多い順→名前順（api 側で確定した並びをそのまま返す）。 */
 export async function listClasses(): Promise<ClassEntry[]> {
-  const res = await fetch('/api/classes')
+  const res = await apiFetch('/api/classes')
   if (!res.ok) await throwApiError(res, 'classes list')
   const body = (await res.json()) as { classes?: ClassEntry[] }
   return body.classes ?? []
@@ -323,7 +324,7 @@ export interface CardRef {
 
 /** `GET /api/subjects/default-cards?iri=…` → 既定カードの並び（裸の配列）。 */
 export async function defaultCardsForSubject(iri: string): Promise<CardRef[]> {
-  const res = await fetch(`/api/subjects/default-cards?iri=${encodeURIComponent(iri)}`)
+  const res = await apiFetch(`/api/subjects/default-cards?iri=${encodeURIComponent(iri)}`)
   if (!res.ok) await throwApiError(res, 'subject default cards')
   return (await res.json()) as CardRef[]
 }
@@ -331,7 +332,7 @@ export async function defaultCardsForSubject(iri: string): Promise<CardRef[]> {
 /** `GET /api/sets/default-cards?spec=<JSON>` → 絞り込みの既定カード（裸の配列）。 */
 export async function defaultCardsForSet(spec: SetSpec): Promise<CardRef[]> {
   const url = `/api/sets/default-cards?spec=${encodeURIComponent(JSON.stringify(spec))}`
-  const res = await fetch(url)
+  const res = await apiFetch(url)
   if (!res.ok) await throwApiError(res, 'set default cards')
   return (await res.json()) as CardRef[]
 }
@@ -360,7 +361,7 @@ export interface SetResolveResult {
 }
 
 export async function resolveSet(spec: SetSpec): Promise<SetResolveResult> {
-  const res = await fetch('/api/sets/resolve', {
+  const res = await apiFetch('/api/sets/resolve', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ spec }),
@@ -405,7 +406,7 @@ export interface ClassSchema {
 /** `GET /api/classes/schema?class_iri=…`。無ければ 404 → null（例外にしない —
  *  「まだ形が無い」は正常系）。 */
 export async function classSchema(classIri: string): Promise<ClassSchema | null> {
-  const res = await fetch(`/api/classes/schema?class_iri=${encodeURIComponent(classIri)}`)
+  const res = await apiFetch(`/api/classes/schema?class_iri=${encodeURIComponent(classIri)}`)
   if (res.status === 404) return null
   if (!res.ok) await throwApiError(res, 'class schema')
   return (await res.json()) as ClassSchema
@@ -448,14 +449,14 @@ export async function createStaging(
 ): Promise<{ stagingId: string; sourceNames: string[] }> {
   const form = new FormData()
   for (const file of files) form.append('files', file)
-  const res = await fetch('/api/staging', { method: 'POST', headers: authHeaders(), body: form })
+  const res = await apiFetch('/api/staging', { method: 'POST', headers: authHeaders(), body: form })
   if (!res.ok) await throwApiError(res, 'staging')
   const body = (await res.json()) as { staging_id: string; sources?: string[] }
   return { stagingId: body.staging_id, sourceNames: body.sources ?? [] }
 }
 
 export async function inspectPlace(body: PlaceSource): Promise<PlaceInspectResult> {
-  const res = await fetch('/api/place/inspect', {
+  const res = await apiFetch('/api/place/inspect', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
@@ -484,7 +485,7 @@ export interface PlaceSubjectRow {
 export async function placeSubjects(
   body: PlaceSource & { type_id: string },
 ): Promise<{ items: PlaceSubjectRow[] }> {
-  const res = await fetch('/api/place/subjects', {
+  const res = await apiFetch('/api/place/subjects', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
@@ -544,7 +545,7 @@ export async function commitPlace(body: {
   choices: Record<string, string | null>
   name: string
 }): Promise<PlaceCommitResult> {
-  const res = await fetch('/api/place/commit', {
+  const res = await apiFetch('/api/place/commit', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
@@ -561,14 +562,14 @@ export async function commitPlace(body: {
 // ---------------------------------------------------------------------------
 
 export async function fetchAppDataSubjects(): Promise<SubjectItem[]> {
-  const res = await fetch('/api/appdata/subjects', { headers: authHeaders() })
+  const res = await apiFetch('/api/appdata/subjects', { headers: authHeaders() })
   if (!res.ok) await throwApiError(res, 'appdata subjects')
   const data = (await res.json()) as { subjects?: SubjectItem[] }
   return data.subjects ?? []
 }
 
 export async function putAppDataSubject(id: string, item: SubjectItem): Promise<void> {
-  const res = await fetch(`/api/appdata/subjects/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/appdata/subjects/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(item),
@@ -577,7 +578,7 @@ export async function putAppDataSubject(id: string, item: SubjectItem): Promise<
 }
 
 export async function deleteAppDataSubject(id: string): Promise<void> {
-  const res = await fetch(`/api/appdata/subjects/${encodeURIComponent(id)}`, {
+  const res = await apiFetch(`/api/appdata/subjects/${encodeURIComponent(id)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   })
@@ -626,7 +627,7 @@ export async function putDatasetLicense(
   datasetId: string,
   license: string | null,
 ): Promise<DatasetLicenseResult> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/license`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/license`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ license }),
@@ -666,7 +667,7 @@ function toDatasetStage(raw: Record<string, unknown>): 'design' | 'ingested' | '
 }
 
 export async function listDatasets(): Promise<CardsDatasetSummary[]> {
-  const res = await fetch('/api/datasets')
+  const res = await apiFetch('/api/datasets')
   if (!res.ok) await throwApiError(res, 'datasets list')
   const body = (await res.json()) as { datasets?: Record<string, unknown>[] }
   const list = Array.isArray(body.datasets) ? body.datasets : []
@@ -724,7 +725,7 @@ export interface SampleNotice {
 }
 
 export async function datasetSummary(datasetId: string): Promise<DatasetSummary> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/summary`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/summary`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'dataset summary')
@@ -736,7 +737,7 @@ export async function datasetSummary(datasetId: string): Promise<DatasetSummary>
  *  ページからの単純な POST を通さない）。失敗は `ApiError.code` の固定コードで返る
  *  （画面は `message` を出さず、コードから固定の文にする）。 */
 async function postSample(datasetId: string, action: 'refresh' | 'restore', body: unknown) {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/sample/${action}`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/sample/${action}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -811,7 +812,7 @@ export async function exportSubjectAgent(
   share: ExportShareMode,
   lang: ExportLang,
 ): Promise<ExportedAgentBundle> {
-  const res = await fetch('/api/subjects/export', {
+  const res = await apiFetch('/api/subjects/export', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ subject, cards, share, lang }),
@@ -1038,7 +1039,7 @@ export interface LinkingKind {
 }
 
 export async function linkingKinds(iri: string): Promise<LinkingKind[]> {
-  const res = await fetch(`/api/subjects/linking-kinds?iri=${encodeURIComponent(iri)}`)
+  const res = await apiFetch(`/api/subjects/linking-kinds?iri=${encodeURIComponent(iri)}`)
   if (!res.ok) await throwApiError(res, 'linking kinds')
   const data = (await res.json()) as { kinds?: LinkingKind[] }
   return data.kinds ?? []
@@ -1085,7 +1086,7 @@ export interface NeighborsResult {
 }
 
 export async function getNeighbors(iri: string): Promise<NeighborsResult> {
-  const res = await fetch(`/api/subjects/neighbors?iri=${encodeURIComponent(iri)}`)
+  const res = await apiFetch(`/api/subjects/neighbors?iri=${encodeURIComponent(iri)}`)
   if (!res.ok) await throwApiError(res, 'subject neighbors')
   return (await res.json()) as NeighborsResult
 }
@@ -1095,14 +1096,14 @@ export async function getNeighbors(iri: string): Promise<NeighborsResult> {
 // フォールバックする） ---------------------------------------------------------
 
 export async function fetchAppDataCards(): Promise<CardSpec[]> {
-  const res = await fetch('/api/appdata/cards', { headers: authHeaders() })
+  const res = await apiFetch('/api/appdata/cards', { headers: authHeaders() })
   if (!res.ok) await throwApiError(res, 'appdata cards')
   const data = (await res.json()) as { cards?: CardSpec[] }
   return data.cards ?? []
 }
 
 export async function putAppDataCard(cardId: string, item: CardSpec): Promise<void> {
-  const res = await fetch(`/api/appdata/cards/${encodeURIComponent(cardId)}`, {
+  const res = await apiFetch(`/api/appdata/cards/${encodeURIComponent(cardId)}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(item),
@@ -1111,7 +1112,7 @@ export async function putAppDataCard(cardId: string, item: CardSpec): Promise<vo
 }
 
 export async function deleteAppDataCard(cardId: string): Promise<void> {
-  const res = await fetch(`/api/appdata/cards/${encodeURIComponent(cardId)}`, {
+  const res = await apiFetch(`/api/appdata/cards/${encodeURIComponent(cardId)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   })
@@ -1265,7 +1266,7 @@ export async function converse(
   creds: LlmCredentials | null,
   signal?: AbortSignal,
 ): Promise<ConverseResponse> {
-  const res = await fetch('/api/cards/converse', {
+  const res = await apiFetch('/api/cards/converse', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...llmHeaders(creds) },
     body: JSON.stringify(body),

@@ -13,6 +13,7 @@ import i18n from '../i18n'
 import type { AlignRelation } from '../lineChoice'
 import type { DecidePreview } from './decide'
 
+import { apiFetch } from '../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 export class DecideApiError extends Error {
@@ -46,7 +47,7 @@ export async function previewDecision(
   relation: AlignRelation,
   opts: { remove?: boolean } = {},
 ): Promise<DecidePreview> {
-  const res = await fetch(`${API_BASE}/api/vocab/decide/preview`, {
+  const res = await apiFetch(`${API_BASE}/api/vocab/decide/preview`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ source, target, relation, ...(opts.remove ? { remove: true } : {}) }),
@@ -69,7 +70,7 @@ export async function decide(source: string, target: string, relation: AlignRela
  * `relation`（述語名）を付けると関係の却下（下書きの線の ✕）、概念の却下は `subject="concept:<名前>"`・
  * `term="concept"`。 */
 export async function dismiss(subject: string, term: string, relation?: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/vocab/dismiss`, {
+  const res = await apiFetch(`${API_BASE}/api/vocab/dismiss`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ subject, term, ...(relation ? { relation } : {}) }),
@@ -79,7 +80,7 @@ export async function dismiss(subject: string, term: string, relation?: string):
 
 /** 外した提案を戻す。冪等。 */
 export async function undismiss(subject: string, term: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/vocab/dismiss`, {
+  const res = await apiFetch(`${API_BASE}/api/vocab/dismiss`, {
     method: 'DELETE',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ subject, term }),

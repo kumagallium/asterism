@@ -3,6 +3,7 @@
 // （ADR proposal-confirmation-model.md §14）。画面は先に動くので、待つ理由をここで言えるようにする。
 import { useEffect, useState } from 'react'
 
+import { apiFetch } from './apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 export type OuterStatus = 'ok' | 'building' | 'down' | 'unset' | 'unknown'
@@ -20,7 +21,7 @@ export function isPreparing(s: OuterStatus): boolean {
 
 export async function fetchOuterStatus(): Promise<OuterStatus> {
   try {
-    const res = await fetch(`${API_BASE}/health`)
+    const res = await apiFetch(`${API_BASE}/health`)
     // /health は内側が落ちていると 503 でも本文を返す
     return parseOuterStatus(await res.json())
   } catch {

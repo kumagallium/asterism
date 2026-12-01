@@ -10,6 +10,7 @@ import { type LlmCredentials, llmHeaders } from '../settings/store'
 import { type ThemeDraft, normalizeDraft } from './themeDraft'
 import { ThemesApiError } from './themesApi'
 
+import { apiFetch } from '../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 /** 閉じた差分 1 操作（AI も人も同じ形）。`op` 以外の欄は api が検査する。 */
@@ -122,7 +123,7 @@ export async function proposeGraph(
   lang: string,
   creds: LlmCredentials | null,
 ): Promise<GraphProposal> {
-  const res = await fetch(`${API_BASE}/api/consult/graph`, {
+  const res = await apiFetch(`${API_BASE}/api/consult/graph`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...llmHeaders(creds), ...authHeaders() },
     body: JSON.stringify({ screen, context, messages: messages.slice(-12), lang }),
@@ -145,7 +146,7 @@ export interface ApplyArgs {
 
 /** 「そう」。選んだ ops（と対応する sentences）だけを送れる。 */
 export async function applyGraph(a: ApplyArgs): Promise<GraphApplyResult> {
-  const res = await fetch(`${API_BASE}/api/consult/graph/apply`, {
+  const res = await apiFetch(`${API_BASE}/api/consult/graph/apply`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({
@@ -168,7 +169,7 @@ export async function applyGraph(a: ApplyArgs): Promise<GraphApplyResult> {
 
 /** 「違う」「✕」。同じ ops をそのまま送る。返りは却下した件数。 */
 export async function dismissGraph(context: GraphContext, ops: GraphOp[]): Promise<number> {
-  const res = await fetch(`${API_BASE}/api/consult/graph/dismiss`, {
+  const res = await apiFetch(`${API_BASE}/api/consult/graph/dismiss`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ screen: 'theme', context, ops }),

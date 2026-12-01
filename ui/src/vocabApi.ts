@@ -8,6 +8,7 @@
 import { authHeaders } from './authToken'
 import i18n from './i18n'
 
+import { apiFetch } from './apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 /** 語の種類: 種類（class）か項目（property）。 */
@@ -140,14 +141,14 @@ async function asError(res: Response, op: string): Promise<VocabApiError> {
 
 /** 鋳造済みの共有語の一覧。 */
 export async function listTerms(): Promise<SharedTerm[]> {
-  const res = await fetch(`${API_BASE}/api/vocab/shared`)
+  const res = await apiFetch(`${API_BASE}/api/vocab/shared`)
   if (!res.ok) throw await asError(res, i18n.t('vocab:error.ops.list'))
   return ((await res.json()) as { terms?: SharedTerm[] }).terms ?? []
 }
 
 /** 語を 1 つ作る（問いを添えて 1 操作）。409＝同じ slug・422＝問いが空／形が不正。 */
 export async function mintTerm(input: MintTermInput): Promise<SharedTerm> {
-  const res = await fetch(`${API_BASE}/api/vocab/shared`, {
+  const res = await apiFetch(`${API_BASE}/api/vocab/shared`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(input),
@@ -158,7 +159,7 @@ export async function mintTerm(input: MintTermInput): Promise<SharedTerm> {
 
 /** 語を外す。409＝線が残っている（先に線を外す）。 */
 export async function removeTerm(slug: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/vocab/shared/${encodeURIComponent(slug)}`, {
+  const res = await apiFetch(`${API_BASE}/api/vocab/shared/${encodeURIComponent(slug)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   })
@@ -170,7 +171,7 @@ export async function addCq(
   slug: string,
   cq: CqInput,
 ): Promise<{ term: string; cq: { tool_name: string; title: string } }> {
-  const res = await fetch(`${API_BASE}/api/vocab/shared/${encodeURIComponent(slug)}/cq`, {
+  const res = await apiFetch(`${API_BASE}/api/vocab/shared/${encodeURIComponent(slug)}/cq`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(cq),
@@ -181,7 +182,7 @@ export async function addCq(
 
 /** 上位の対応表（全体グラフが読む）。 */
 export async function getUpper(): Promise<UpperMap> {
-  const res = await fetch(`${API_BASE}/api/vocab/upper`)
+  const res = await apiFetch(`${API_BASE}/api/vocab/upper`)
   if (!res.ok) throw await asError(res, i18n.t('vocab:error.ops.upper'))
   return (await res.json()) as UpperMap
 }
@@ -191,7 +192,7 @@ export async function getUpper(): Promise<UpperMap> {
 export async function fit(label: string, column = '', subject = ''): Promise<FitCandidate[]> {
   // `subject` を付けると、その主語に「当てはまるものは無い」と外した提案は除かれる。
   const qs = new URLSearchParams({ label, column, ...(subject ? { subject } : {}) })
-  const res = await fetch(`${API_BASE}/api/vocab/fit?${qs.toString()}`)
+  const res = await apiFetch(`${API_BASE}/api/vocab/fit?${qs.toString()}`)
   if (!res.ok) throw await asError(res, i18n.t('vocab:error.ops.fit'))
   return ((await res.json()) as { candidates?: FitCandidate[] }).candidates ?? []
 }
@@ -205,7 +206,7 @@ export async function copyCqFromDataset(
   datasetId: string,
   questionId: string,
 ): Promise<{ term: string; cq: { tool_name: string; title: string }; existed: boolean }> {
-  const res = await fetch(`${API_BASE}/api/vocab/shared/${encodeURIComponent(slug)}/cq`, {
+  const res = await apiFetch(`${API_BASE}/api/vocab/shared/${encodeURIComponent(slug)}/cq`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ from_dataset: datasetId, question_id: questionId }),

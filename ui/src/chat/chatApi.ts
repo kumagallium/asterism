@@ -9,6 +9,7 @@ import { EMPTY_SKY, type DraftSky, type SkyData, type SkyDataset } from '../sky/
 import { ThemesApiError } from '../themes/themesApi'
 import { ledgerOf, type LedgerAnswer } from './ledgerAnswer/types'
 
+import { apiFetch } from '../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 // ── 形（契約 §A） ───────────────────────────────────────────────
@@ -576,7 +577,7 @@ async function asError(res: Response, op: string): Promise<ThemesApiError> {
 }
 
 async function call(path: string, init: RequestInit, op: string): Promise<Response> {
-  const res = await fetch(`${API_BASE}${path}`, init)
+  const res = await apiFetch(`${API_BASE}${path}`, init)
   if (!res.ok) throw await asError(res, i18n.t(`chat:error.ops.${op}`))
   return res
 }
@@ -825,7 +826,7 @@ export function undoneOf(v: unknown): Undone | undefined {
 }
 
 export async function revertTurn(id: string, turnId: string, lang: 'ja' | 'en' = 'ja'): Promise<RevertResponse> {
-  const res = await fetch(`${API_BASE}/api/chat/sessions/${encodeURIComponent(id)}/turns/${encodeURIComponent(turnId)}/revert?lang=${lang}`, {
+  const res = await apiFetch(`${API_BASE}/api/chat/sessions/${encodeURIComponent(id)}/turns/${encodeURIComponent(turnId)}/revert?lang=${lang}`, {
     method: 'POST',
     headers: json(),
     body: '{}',
@@ -854,7 +855,7 @@ export async function revertTurn(id: string, turnId: string, lang: 'ja' | 'en' =
 export async function getSkyWithProposed(
   lang: 'ja' | 'en',
 ): Promise<{ sky: SkyData; proposed: SkyDraft[]; proposedDatasets: SkyDataset[] }> {
-  const res = await fetch(`${API_BASE}/api/sky?lang=${lang}`, { headers: authHeaders() })
+  const res = await apiFetch(`${API_BASE}/api/sky?lang=${lang}`, { headers: authHeaders() })
   if (!res.ok) throw await asError(res, i18n.t('chat:error.ops.sky'))
   const body = (await res.json()) as Partial<SkyData> & { proposed?: unknown }
   const proposed = Array.isArray(body.proposed)
