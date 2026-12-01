@@ -81,6 +81,9 @@ _STATE_OF: Final[dict[str, str]] = {OPEN: STATE_OPEN, UNKNOWN: STATE_UNKNOWN}
 #: HTTP クライアントの機能が在る物が、接続に失敗したときの文に含む語（小文字で照合）
 _ATTEMPT_MARKERS: Final[tuple[str, ...]] = (
     "connection refused",
+    "connection reset",
+    "connection closed",
+    "broken pipe",
     "error sending request",
     "os error",
     "not allowed for http",
@@ -155,6 +158,8 @@ class Verdict:
     service: str
     load_reply: ProbeReply
     service_reply: ProbeReply
+    #: 確かめの間 api が握った受け口（loopback の外側のとき）に、つながれた回数。1 回でもあれば ``open``
+    sink_hits: int = 0
     checked_at: float = field(default_factory=time.time)
 
     @property
@@ -164,23 +169,29 @@ class Verdict:
         def head(r: ProbeReply) -> str:
             return f"{r.status if r.status is not None else r.error}: {r.body.strip()[:160]}"
 
-        return f"LOAD={self.load} ({head(self.load_reply)}) / SERVICE={self.service} ({head(self.service_reply)})"
+        return (
+            f"LOAD={self.load} ({head(self.load_reply)}) / "
+            f"SERVICE={self.service} ({head(self.service_reply)}) / sink_hits={self.sink_hits}"
+        )
 
 
-def verdict_of(load_reply: ProbeReply, service_reply: ProbeReply) -> Verdict:
+def verdict_of(load_reply: ProbeReply, service_reply: ProbeReply, sink_hits: int = 0) -> Verdict:
     """2 つの返事から 3 つの結果を決める（純粋。固定の返事で検査できる）。
 
     どちらかが「つなげる」なら ``open``。両方が「つなげない」のときだけ ``sealed``。残りは ``unknown``。
     """
     load = judge_load(load_reply)
     service = judge_service(service_reply)
-    if OPEN in (load, service):
+    if sink_hits > 0:
+        # 受け口につながれた＝外へ出る機能が在る（返事の文言には依らない・文言を偽られても騙されない）
+        kind = OPEN
+    elif OPEN in (load, service):
         kind = OPEN
     elif load == SEALED and service == SEALED:
         kind = SEALED
     else:
         kind = UNKNOWN
-    return Verdict(kind, load, service, load_reply, service_reply)
+    return Verdict(kind, load, service, load_reply, service_reply, sink_hits)
 
 
 def closed_loopback_port() -> int:
@@ -212,8 +223,60 @@ async def _post(client: httpx.AsyncClient, path: str, ctype: str, text: str) -> 
     return ProbeReply(r.status_code, r.text)
 
 
+_LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]"})
+
+
+def is_loopback_url(url: str) -> bool:
+    try:
+        host = httpx.URL(url).host
+    except Exception:
+        return False
+    return host in _LOOPBACK_HOSTS
+
+
+class _Sink:
+    """確かめの間、api 自身が握る loopback の受け口。つながれた回数を数え、何も返さずに閉じる。
+
+    外側の Oxigraph が loopback（デスクトップ・手元）にいるとき、宛先のポートを他の物に
+    先取りさせない（先に握っているので）。何も返さないので、``LOAD`` が何かを書く事も無い。"""
+
+    def __init__(self) -> None:
+        self.hits = 0
+        self.port = 0
+        self._server: asyncio.AbstractServer | None = None
+
+    async def _on_connect(self, _r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        self.hits += 1
+        w.close()
+
+    async def __aenter__(self) -> _Sink:
+        self._server = await asyncio.start_server(self._on_connect, "127.0.0.1", 0)
+        self.port = int(self._server.sockets[0].getsockname()[1])
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        assert self._server is not None
+        self._server.close()
+        await self._server.wait_closed()
+
+
 async def run_probe(base_url: str, *, port: int | None = None) -> Verdict:
-    """外側の Oxigraph へ ``LOAD`` と ``SERVICE`` を 1 回ずつ投げ、返事から結果を決める。"""
+    """外側の Oxigraph へ ``LOAD`` と ``SERVICE`` を 1 回ずつ投げ、返事から結果を決める。
+
+    * 外側の URL が loopback: 確かめの間 api が loopback の空きポートに受け口を握り、そこを宛先に
+      する。**受け口に 1 回でもつながれたら ``open``**（文言に依らない）。
+    * loopback でない（compose。外側は別のコンテナで、宛先の loopback は外側のコンテナの中＝
+      Oxigraph しか居ない）: 今までどおり、いま閉じているポート。先取りする物が居ない前提。
+    * ``port`` を渡すと、受け口なしでそのポートを宛先にする（検査用）。
+    """
+    if port is None and is_loopback_url(base_url):
+        async with _Sink() as sink:
+            load, service = probe_statements(sink.port)
+            async with httpx.AsyncClient(base_url=base_url, timeout=PROBE_TIMEOUT_S) as client:
+                load_reply = await _post(client, "/update", "application/sparql-update", load)
+                service_reply = await _post(client, "/query", "application/sparql-query", service)
+            await asyncio.sleep(0.05)  # 受け口の接続の処理が済むのを待つ
+            return verdict_of(load_reply, service_reply, sink.hits)
     load, service = probe_statements(port if port is not None else closed_loopback_port())
     async with httpx.AsyncClient(base_url=base_url, timeout=PROBE_TIMEOUT_S) as client:
         load_reply = await _post(client, "/update", "application/sparql-update", load)
@@ -253,6 +316,7 @@ class OuterNetGuard:
         self._lock = asyncio.Lock()
         self._warned: str | None = None
         self.runs = 0
+        self._task: asyncio.Task[Verdict] | None = None
 
     @property
     def verdict(self) -> Verdict | None:
@@ -274,7 +338,12 @@ class OuterNetGuard:
                 assert self._verdict is not None
                 return self._verdict
             epoch = current_epoch()
-            v = await self._probe(self.url)
+            try:
+                v = await self._probe(self.url)
+            except Exception as exc:  # 確かめそのものが失敗したら、分からない（閉じる側）
+                logger.warning("outer store: net check failed to run (%s)", type(exc).__name__)
+                err = ProbeReply(None, error=type(exc).__name__)
+                v = verdict_of(err, err)
             self.runs += 1
             self._verdict, self._at, self._epoch = v, self._clock(), epoch
             self._log(v)
@@ -297,12 +366,38 @@ class OuterNetGuard:
                 v.detail,
             )
 
-    async def state(self) -> str | None:
-        """戸口が外側を読んでよいか。開けてよければ None、閉じるなら印の語。"""
-        v = await self.check()
+    def _decide(self, v: Verdict) -> str | None:
         if self.policy == POLICY_WARN or v.kind == SEALED:
             return None
         return _STATE_OF.get(v.kind, STATE_UNKNOWN)
+
+    async def state(self) -> str | None:
+        """確かめが済むのを待って、開けてよければ None・閉じるなら印の語（起動・検査用）。"""
+        return self._decide(await self.check())
+
+    def peek(self) -> str | None:
+        """**待たない**版（戸口と ``/health`` が使う）。覚えている結果で答える。
+
+        結果が無い（起動直後・取り直しの印・``reset`` のあと）なら ``net_pending``（閉じる）を返し、
+        確かめは裏で走らせる。時間が過ぎただけなら、前の結果で答えつつ裏で取り直す。"""
+        v = self._verdict
+        usable = v is not None and self._epoch == current_epoch()
+        if not usable or self._clock() - self._at >= self._ttl:
+            self._kick()
+        if not usable:
+            return STATE_PENDING if self.policy == POLICY_REQUIRE else None
+        assert v is not None
+        return self._decide(v)
+
+    def _kick(self) -> None:
+        t = self._task
+        if t is not None and not t.done():
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._task = loop.create_task(self.check(force=True), name="asterism-net-check")
 
     def describe(self) -> dict[str, object]:
         """鍵つきの ``/api/outer/check`` に出す詳しい姿。"""
@@ -315,6 +410,7 @@ class OuterNetGuard:
             "load": v.load,
             "service": v.service,
             "detail": v.detail,
+            "sink_hits": v.sink_hits,
             "checked_at": v.checked_at,
             "opens_door": self.policy == POLICY_WARN or v.kind == SEALED,
         }

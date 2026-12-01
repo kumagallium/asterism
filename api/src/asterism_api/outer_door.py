@@ -454,8 +454,8 @@ def apply_scope(query: str, shape: QueryShape, default: list[str], named: list[s
 class OuterGate(Protocol):
     """外側の口を開けてよいかを答える物（外側のストアが外へつなげないかの確かめ・写す役の側）。"""
 
-    async def state(self) -> str | None:
-        """開けてよければ None、閉じるなら印の語。"""
+    def peek(self) -> str | None:
+        """開けてよければ None、閉じるなら印の語。**待たない**（覚えた結果で答える）。"""
         ...
 
     def reset(self) -> None:
@@ -784,7 +784,7 @@ class OuterDoor:
         # 外側が出来ていても、「外へつなげない」と確かめられるまでは開けない（製品の形）。
         # 区分の語（net_pending／net_open／net_unknown）は ``/health`` の ``outer_store`` に出る。
         try:
-            blocked = await self._gate.state()
+            blocked = self._gate.peek()
         except Exception:
             blocked = "net_unknown"
         if blocked is not None:

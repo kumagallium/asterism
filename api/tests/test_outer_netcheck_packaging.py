@@ -66,10 +66,12 @@ def test_tauri_shell_demands_the_policy_and_passes_the_binary() -> None:
 def test_compose_pins_the_inner_store_and_builds_the_outer_one(name: str) -> None:
     data = yaml.safe_load(_read(name))
     svc = data["services"]
-    assert svc["oxigraph-inner"]["image"] == f"ghcr.io/oxigraph/oxigraph:{VERSION}"
+    var = "${OXIGRAPH_VERSION:-" + VERSION + "}"  # 版は 1 か所（変数）で決まる
+    assert svc["oxigraph-inner"]["image"] == f"ghcr.io/oxigraph/oxigraph:{var}"
     outer = svc["oxigraph-outer"]
     assert outer["build"]["context"] == "infra/oxigraph-outer"
-    assert outer["image"] == f"asterism-oxigraph-outer:{VERSION}"
+    assert outer["build"]["args"]["OXIGRAPH_CLI_VERSION"] == var
+    assert outer["image"] == f"asterism-oxigraph-outer:{var}"
     assert "ghcr.io/oxigraph" not in outer["image"]
     # 外側は内部の網だけ（api 以外の道が無い）
     nets = outer.get("networks")
@@ -86,7 +88,7 @@ def test_no_compose_uses_a_floating_oxigraph_tag_or_warn() -> None:
         for line in text.splitlines():
             code = line.split("#", 1)[0]
             if "ghcr.io/oxigraph/oxigraph" in code:
-                assert re.search(r"oxigraph:\d+\.\d+\.\d+$", code.strip()), (p.name, line)
+                assert re.search(r"oxigraph:\$\{OXIGRAPH_VERSION:-\d+\.\d+\.\d+\}$", code.strip()), (p.name, line)
             assert not re.search(r"ASTERISM_OUTER_NET_POLICY\S*\s*[:=]\s*[\"']?warn", code), (p.name, line)
     env_example = _read("asterism.env.example")
     assert not re.search(r"^ASTERISM_OUTER_NET_POLICY=warn", env_example, re.M)
@@ -141,3 +143,24 @@ def test_signing_script_signs_every_executable_under_resources() -> None:
     """oxigraph-outer は実行できる Mach-O なので、既存の深い署名の走査（`-perm +111`）に載る。"""
     src = _read("desktop/scripts/sign-notarize-macos.sh")
     assert '-perm +111' in src and 'find "$APP/Contents/Resources"' in src
+
+
+def test_every_oxigraph_version_is_the_same_everywhere() -> None:
+    """内側（compose）・外側（Dockerfile・compose の引数）・デスクトップの束ね・外側用の組みの版は同じ。
+    上げるときにそろえ忘れると、ここで落ちる（docs/architecture/oxigraph-upgrade.md）。"""
+    found: dict[str, set[str]] = {}
+    for name in ("compose.yaml", "compose.prod.yaml"):
+        found[name] = set(re.findall(r"\$\{OXIGRAPH_VERSION:-([\d.]+)\}", _read(name)))
+        # 変数の外に、版の数字を直に書いていない
+        for line in _read(name).splitlines():
+            code = line.split("#", 1)[0]
+            if "oxigraph" in code and "image:" in code:
+                assert "OXIGRAPH_VERSION" in code, (name, line)
+    found["Dockerfile"] = set(re.findall(r"^ARG OXIGRAPH_CLI_VERSION=([\d.]+)", _read("infra/oxigraph-outer/Dockerfile"), re.M))
+    found["build-outer"] = set(re.findall(r'^OXI_CRATE_VERSION="([\d.]+)"', _read("desktop/scripts/build-outer-oxigraph.sh"), re.M))
+    found["bundle"] = set(re.findall(r'^OXI_VERSION="v([\d.]+)"', _read("desktop/scripts/bundle-backend.sh"), re.M))
+    ci = set(re.findall(r'OXI_VERSION="v([\d.]+)"', _read(".github/workflows/ci.yml")))
+    found["ci"] = ci
+    allv = {v for vs in found.values() for v in vs}
+    assert all(len(vs) == 1 for vs in found.values()), found
+    assert allv == {VERSION}, found

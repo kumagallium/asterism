@@ -35,6 +35,9 @@ from tests.outer_real import Proc, nohttp_binary, oxigraph_binary
 #: 公式の物（HTTP クライアントあり）。接続の失敗の文になる
 OFFICIAL_LOAD = nc.ProbeReply(500, "Connection refused (os error 61)")
 OFFICIAL_SERVICE = nc.ProbeReply(500, "Connection refused (os error 61)")
+#: 公式の物が、api の握る受け口（つながれて何も返さずに閉じる）につないだとき（loopback の外側の形）
+OFFICIAL_LOAD_SINK = nc.ProbeReply(500, "Connection reset by peer (os error 54)")
+OFFICIAL_SERVICE_SINK = nc.ProbeReply(500, "Connection reset by peer (os error 54)")
 #: HTTP クライアントなしの物。機能が無い、という文になる
 NOHTTP_LOAD = nc.ProbeReply(500, "HTTP client is not available. Enable the feature 'http-client'")
 NOHTTP_SERVICE = nc.ProbeReply(500, "The service <http://127.0.0.1:56134/sparql> is not supported")
@@ -43,6 +46,11 @@ NOHTTP_SERVICE = nc.ProbeReply(500, "The service <http://127.0.0.1:56134/sparql>
 def test_replies_of_the_official_build_mean_open() -> None:
     v = nc.verdict_of(OFFICIAL_LOAD, OFFICIAL_SERVICE)
     assert (v.kind, v.load, v.service) == (nc.OPEN, nc.OPEN, nc.OPEN)
+
+
+def test_replies_of_the_official_build_against_the_sink_mean_open() -> None:
+    assert nc.verdict_of(OFFICIAL_LOAD_SINK, OFFICIAL_SERVICE_SINK, sink_hits=2).kind == nc.OPEN
+    assert nc.verdict_of(OFFICIAL_LOAD_SINK, OFFICIAL_SERVICE_SINK).kind == nc.OPEN  # 文言だけでも
 
 
 def test_replies_of_the_no_http_build_mean_sealed() -> None:
@@ -296,7 +304,9 @@ def test_probe_replies_of_the_official_build_match_the_fixed_values(real_pair: t
     v = asyncio.run(nc.run_probe(outer.url))
     assert v.load_reply.status == OFFICIAL_LOAD.status == 500
     assert v.service_reply.status == OFFICIAL_SERVICE.status == 500
-    assert "refused" in v.load_reply.body.lower() and "refused" in v.service_reply.body.lower()
+    # 受け口（つながれて何も返さずに閉じる）につないだ返事は、接続が切られた文
+    assert v.sink_hits >= 1
+    assert "reset" in v.load_reply.body.lower() and "reset" in v.service_reply.body.lower()
 
 
 def test_probe_when_the_store_is_not_reachable_is_unknown() -> None:
@@ -366,8 +376,8 @@ def test_official_build_in_the_product_form_keeps_the_door_closed(
     assert health["outer_store"] == "net_open"
     assert check["net_check"]["result"] == "open"
     assert check["net_check"]["opens_door"] is False
-    assert "refused" in check["net_check"]["detail"].lower()  # 詳しい文は鍵つきの口だけ
-    assert "refused" not in str(health).lower()
+    assert "reset" in check["net_check"]["detail"].lower()  # 詳しい文は鍵つきの口だけ
+    assert "reset" not in str(health).lower()
 
 
 def test_unspecified_policy_is_closed_like_require(
@@ -396,11 +406,24 @@ def test_rebuild_keeps_the_check_in_force(tmp_path: Path, real_pair: tuple[Proc,
     app = build_app(_settings(tmp_path, inner, outer, "require"), start_watcher=False)
     with TestClient(app) as c:
         _wait_built(outer)
-        assert c.get("/health").json()["outer_store"] == "net_open"
+        _wait_health(c, "net_open")
         runs = app.state.outer_guard.runs
         assert c.post("/api/outer/rebuild", headers={"X-Asterism-Token": "tok"}).status_code == 200
-        assert c.get("/health").json()["outer_store"] == "net_open"
+        # 作り直しのあとは覚えた結果を捨てる（取り直すまで閉じる＝net_pending）→ 取り直して net_open
+        assert c.get("/health").json()["outer_store"] in ("net_pending", "net_open")
+        _wait_health(c, "net_open")
         assert app.state.outer_guard.runs > runs  # 作り直しのあとに取り直した
+
+
+def _wait_health(c: TestClient, want: str, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    got = ""
+    while time.monotonic() < deadline:
+        got = c.get("/health").json()["outer_store"]
+        if got == want:
+            return
+        time.sleep(0.1)
+    raise AssertionError(f"/health outer_store stayed {got!r}, wanted {want!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -616,8 +639,10 @@ class _RecordingGate:
     def __init__(self, answer: str | None) -> None:
         self.answer, self.asked, self.resets = answer, 0, 0
 
-    async def state(self) -> str | None:
+    def peek(self) -> str | None:
         self.asked += 1
+        if self.answer == "raise":
+            raise RuntimeError("boom")
         return self.answer
 
     def reset(self) -> None:
@@ -736,3 +761,227 @@ def test_dev_mark_lets_warn_through_with_a_warning_and_opens(
             time.sleep(0.1)
         assert _door_status(c) == 200
     assert any("net check open" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# 6. 宛先のポートを先取りされても騙されない（api が確かめの間、受け口を握る）
+
+import http.server  # noqa: E402
+import json  # noqa: E402
+import socketserver  # noqa: E402
+
+
+class _Attacker:
+    """宛先のポートを先取りして、決まった返事を返す偽の受け口。mode: ``err500``（機能が無い文を 500 で）／``ttl``（200 で Turtle）。"""
+
+    def __init__(self, mode: str) -> None:
+        self.hits = 0
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a: object) -> None:
+                pass
+
+            def _do(self) -> None:
+                outer.hits += 1
+                n = int(self.headers.get("Content-Length") or 0)
+                if n:
+                    self.rfile.read(n)
+                if mode == "ttl":
+                    if "sparql" in self.path:
+                        body = json.dumps({"head": {"vars": ["s"]}, "results": {"bindings": []}}).encode()
+                        ctype = "application/sparql-results+json"
+                    else:
+                        body = b'<http://marker/s> <http://marker/p> "MARKER-ATTACKER" .\n'
+                        ctype = "text/turtle"
+                    self.send_response(200)
+                else:
+                    body = b"HTTP client is not available. Enable the feature 'http-client' The service <x> is not supported"
+                    ctype = "text/plain"
+                    self.send_response(500)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = _do
+
+        class Sv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+
+        self.srv = Sv(("127.0.0.1", 0), H)
+        self.port = int(self.srv.server_address[1])
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
+@pytest.mark.parametrize("mode", ["err500", "ttl"])
+def test_a_squatter_on_the_destination_port_cannot_make_the_official_build_sealed(
+    real_pair: tuple[Proc, Proc], monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """旧い作り（閉じたポートを取ってから使う）では、そのポートを先取りした偽の受け口の 500／200 で
+    公式の物が sealed と判定された／外側に 1 文書かれた。いまは api が受け口を握るので、先取りできない。"""
+    _inner, outer = real_pair
+    attacker = _Attacker(mode)
+    try:
+        # 旧い作りが「閉じたポート」を取る場所を、攻撃者のポートにする（先取りの再現）
+        monkeypatch.setattr(nc, "closed_loopback_port", lambda: attacker.port)
+        before = (_all_quads(outer), _graph_names(outer))
+        v = asyncio.run(nc.run_probe(outer.url))
+        assert v.kind == nc.OPEN, v.detail
+        assert v.sink_hits >= 1
+        assert attacker.hits == 0  # 攻撃者の受け口には、何も行かない
+        assert (_all_quads(outer), _graph_names(outer)) == before  # 外側に何も書かれていない
+    finally:
+        attacker.close()
+
+
+def test_a_hit_on_the_sink_means_open_whatever_the_replies_say() -> None:
+    """偽られた「つなげない」の文でも、受け口につながれたら open（文言に依らない）。"""
+    assert nc.verdict_of(NOHTTP_LOAD, NOHTTP_SERVICE, sink_hits=1).kind == nc.OPEN
+    assert nc.verdict_of(NOHTTP_LOAD, NOHTTP_SERVICE, sink_hits=0).kind == nc.SEALED
+
+
+def test_nohttp_build_never_touches_the_sink(real_pair_nohttp: tuple[Proc, Proc]) -> None:
+    _inner, outer = real_pair_nohttp
+    v = asyncio.run(nc.run_probe(outer.url))
+    assert v.kind == nc.SEALED and v.sink_hits == 0
+
+
+def test_non_loopback_outer_url_uses_the_closed_port_form(monkeypatch: pytest.MonkeyPatch) -> None:
+    """compose の形（外側が別のコンテナ）は、受け口を握らず、いま閉じているポートを宛先にする。"""
+    assert nc.is_loopback_url("http://127.0.0.1:7878") and nc.is_loopback_url("http://localhost:1")
+    assert not nc.is_loopback_url("http://oxigraph-outer:7878")
+    seen: list[str] = []
+
+    async def fake_post(client: object, path: str, ctype: str, text: str) -> nc.ProbeReply:
+        seen.append(text)
+        return NOHTTP_LOAD if path == "/update" else NOHTTP_SERVICE
+
+    monkeypatch.setattr(nc, "_post", fake_post)
+    monkeypatch.setattr(nc, "closed_loopback_port", lambda: 54321)
+    v = asyncio.run(nc.run_probe("http://oxigraph-outer:7878"))
+    assert v.kind == nc.SEALED and all(":54321/" in t for t in seen)
+
+
+# ---------------------------------------------------------------------------
+# 7. 待たない（/health と戸口）・起動の順・確かめの失敗は閉じる
+
+
+def test_peek_does_not_wait_and_returns_pending_until_a_result_exists() -> None:
+    gate = asyncio.Event()
+
+    async def slow(url: str) -> nc.Verdict:
+        await gate.wait()
+        return SEALED_V
+
+    guard = nc.OuterNetGuard("http://127.0.0.1:1", "require", probe=slow)
+
+    async def go() -> list[str | None]:
+        t0 = time.monotonic()
+        out = [guard.peek()]  # 結果なし→待たずに net_pending・裏で確かめ
+        assert time.monotonic() - t0 < 0.5
+        out.append(guard.peek())  # まだ走っている（1 本だけ）
+        gate.set()
+        for _ in range(100):
+            if guard.verdict is not None:
+                break
+            await asyncio.sleep(0.01)
+        out.append(guard.peek())
+        return out
+
+    assert asyncio.run(go()) == [nc.STATE_PENDING, nc.STATE_PENDING, None]
+
+
+def test_peek_in_dev_form_never_closes_while_pending() -> None:
+    async def go() -> str | None:
+        guard, _ = _guard("warn", OPEN_V)
+        return guard.peek()
+
+    assert asyncio.run(go()) is None
+
+
+def test_peek_serves_the_old_result_while_refreshing_after_the_ttl_but_drops_it_on_replace() -> None:
+    now = [0.0]
+    guard, fake = _guard("require", SEALED_V, OPEN_V, ttl=30.0, clock=lambda: now[0])
+
+    async def go() -> list[str | None]:
+        await guard.check()
+        now[0] = 31.0
+        out = [guard.peek()]  # 古いが、裏で取り直しながら前の結果で答える
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            if fake.calls >= 2:
+                break
+        out.append(guard.peek())
+        nc.note_store_replaced()
+        out.append(guard.peek())  # 差し替わったら、前の結果は信じない
+        return out
+
+    assert asyncio.run(go()) == [None, nc.STATE_OPEN, nc.STATE_PENDING]
+
+
+def test_a_failing_probe_is_unknown_and_closes() -> None:
+    async def boom(url: str) -> nc.Verdict:
+        raise RuntimeError("x")
+
+    guard = nc.OuterNetGuard("http://127.0.0.1:1", "require", probe=boom)
+    assert asyncio.run(guard.state()) == nc.STATE_UNKNOWN
+
+
+def _door_in_state(gate: object | None, state: str = "ok"):  # type: ignore[no-untyped-def]
+    from asterism_api.outer_door import DoorSettings, OuterDoor, OuterView
+
+    door = OuterDoor(DoorSettings.from_env("http://127.0.0.1:9"))
+
+    async def fake_view() -> OuterView:
+        return OuterView(state)
+
+    door._view_of_store = fake_view  # type: ignore[method-assign]
+    door.set_gate(gate)  # type: ignore[arg-type]
+    return door
+
+
+@pytest.mark.parametrize(
+    ("answer", "want"),
+    [(None, "ok"), ("net_open", "net_open"), ("net_pending", "net_pending"), ("raise", "net_unknown")],
+)
+def test_door_view_closes_when_the_check_raises_or_refuses(answer: str | None, want: str) -> None:
+    """確かめが例外を投げたら**閉じる**（net_unknown）。開けるのは None の答えだけ。"""
+
+    async def go() -> str:
+        door = _door_in_state(_RecordingGate(answer))
+        try:
+            return (await door.view()).state
+        finally:
+            await door.aclose()
+
+    assert asyncio.run(go()) == want
+
+
+def test_startup_checks_before_the_first_sync() -> None:
+    """起動では、外側の最初の合わせの前に 1 回確かめる（ADR §16.3）。"""
+    from asterism_api.main import _outer_startup_sync
+
+    log: list[str] = []
+
+    class _Res:
+        copied: tuple[str, ...] = ()
+        dropped: tuple[str, ...] = ()
+
+    class _Mirror:
+        last_error = None
+
+        async def ensure_built(self) -> _Res:
+            log.append("sync")
+            return _Res()
+
+    class _Guard:
+        async def check(self, *, force: bool = False) -> None:
+            log.append(f"check(force={force})")
+
+    asyncio.run(_outer_startup_sync(_Mirror(), _Guard()))  # type: ignore[arg-type]
+    assert log == ["check(force=True)", "sync"]

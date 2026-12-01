@@ -46,10 +46,19 @@ Oxigraph の版を上げると、この 3 枚の前提が変わりうる。**下
 
 - `Desktop Build`・`Desktop Release` は `bundle-backend.sh` を通して外側用を毎回組む（約 3 分・キャッシュ無し）。
   スモークが「束ねた形（`require`）で外側の口が開く」ところまで確かめる。
-- 標準の `api` ジョブ（`ci.yml`）には、HTTP クライアントなしの物を組むジョブを**足していない**。理由: ビルド約 3 分に加え、
-  キャッシュ（`actions/cache` 等の新しい Action）を足さない方針で毎回組む事になり、api ジョブ（実測 31〜45 分）の外に
-  もう 1 本の長いジョブが要る。確かめの見分けそのもの（返事 → 3 つの結果）は固定の返事で `api` ジョブでも必ず走り、
-  束ねた物の実機の確かめは `Desktop Build` のスモークが担う。
+- `ci.yml` の `outer-nohttp` ジョブが、外側用を組み（`build-outer-oxigraph.sh`）、公式の物と組んだ物の 2 種類で
+  `test_outer_netcheck*`・`test_outer_launch` を走らせる（`-rs` で飛ばされた検査を出す。組んだ物があるので 0 のはず）。
+  新しい Action は足していない（ランナー同梱の cargo・clang）。標準の `api` ジョブでは、組んだ物が要る検査は
+  理由つきで飛ばされるが、確かめの見分け（返事 → 結果）は固定の返事で必ず走る。**ビルド時間は未実測**（初回の結果を見てここに書く）。
+
+## 版は 1 か所で決める
+
+`compose.yaml`・`compose.prod.yaml` は変数 `OXIGRAPH_VERSION`（既定 `0.5.9`）で、内側の image のタグ・外側の image のタグ・
+外側の組みの引数を同時に決める。デスクトップは `bundle-backend.sh` の `OXI_VERSION`・`build-outer-oxigraph.sh` の
+`OXI_CRATE_VERSION`、外側の Dockerfile の `ARG OXIGRAPH_CLI_VERSION`、`ci.yml` の `OXI_VERSION`。
+`test_every_oxigraph_version_is_the_same_everywhere`（`test_outer_netcheck_packaging.py`）が、これらが全部同じである事を固定する。
+**既に動いている本番の内側が `0.5.9` より新しい版なら、固定は版を下げる事になる**（保存の形式が下がっても開けるかは未確認）。
+手順は [`production-deployment.md`](production-deployment.md) の「Oxigraph の版の固定（最初に）」。
 
 ## ライセンス・署名（確かめた物・確かめていない物）
 

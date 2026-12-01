@@ -28,9 +28,9 @@ services:
   #                    upload-api の戸口（/outer/query）へ流す。外の部品（togomcp・MCP）は今までの
   #                    名前のまま、読むだけになる。
   oxigraph-inner:
-    # 版を固定する（`latest` にしない）。外側と同じ版（0.5.9）。上げるときは
+    # 版を固定する（`latest` にしない）。外側と同じ版（変数 OXIGRAPH_VERSION・1 か所で決まる）。上げるときは
     # docs/architecture/oxigraph-upgrade.md の手順に従う。
-    image: ghcr.io/oxigraph/oxigraph:0.5.9
+    image: ghcr.io/oxigraph/oxigraph:${OXIGRAPH_VERSION:-0.5.9}
     container_name: asterism_oxigraph_inner
     command: >
       serve
@@ -55,7 +55,9 @@ services:
     # サーバへ届かない・infra/oxigraph-outer/Dockerfile）。公式の image にしない。
     build:
       context: infra/oxigraph-outer
-    image: asterism-oxigraph-outer:0.5.9
+      args:
+        OXIGRAPH_CLI_VERSION: ${OXIGRAPH_VERSION:-0.5.9}
+    image: asterism-oxigraph-outer:${OXIGRAPH_VERSION:-0.5.9}
     container_name: asterism_oxigraph_outer
     # 外側: 重い問いは呼び手が諦めても走り続けるので、時間の上限を付ける。
     # `--union-default-graph` は**付けない**（問いの FROM が無視され、全部のグラフが見える）。
