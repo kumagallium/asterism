@@ -114,6 +114,12 @@ DOOR_HEADER: Final[str] = "X-Asterism-Door"
 DOOR_HEADERS: Final[dict[str, str]] = {DOOR_HEADER: "1", "X-Content-Type-Options": "nosniff"}
 
 
+#: 範囲の外の名前を ``FROM``／``FROM NAMED`` に書いたときの文。名前の種類（取り下げた・未公開・無い）で変えない
+OUTSIDE_SCOPE_MESSAGE: Final[str] = (
+    "指定した範囲は、いま読める範囲にありません。データセットの一覧を取り直してください"
+)
+
+
 class DoorError(Exception):
     """戸口が断る・返せない。``code`` と ``message`` は決まった形で返す（上流の文字列は返さない）。"""
 
@@ -813,7 +819,8 @@ class OuterDoor:
                 if any(g not in allowed for g in asked):
                     raise _bad(
                         "outside_scope",
-                        "FROM／FROM NAMED に、読める範囲の外の名前が含まれています",
+                        # 取り下げた・未公開・下書き・もともと無い名前のどれでも同じ文（在った事を漏らさない）
+                        OUTSIDE_SCOPE_MESSAGE,
                     )
                 default = list(dict.fromkeys(shape.user_default or ()))
                 named = list(dict.fromkeys(shape.user_named or ()))
