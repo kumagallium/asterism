@@ -341,6 +341,7 @@ async def test_outer_first_removal_drops_the_synced_record_so_an_inner_failure_i
     assert (await st.mirror.check(deep=False))[
         "lag"
     ] >= 1  # 控えが消えたので、遅れとして必ず見つかる
+    await outer_marks.settle_stale_writing(st.inner_client)  # 失敗した書き込みの w- は起動で落ち着かせる
     await st.mirror.sync()
     assert await triples_of(st.outer, align) == 1
     await _clean(st)
