@@ -412,6 +412,7 @@ class OuterMirror:
         self.hub_inline_limit_s = 2.0
         self._hub_task: asyncio.Task[None] | None = None
         self._hub_again = False
+        self._bg_tasks: set[asyncio.Task[None]] = set()
         self.last_error: str | None = None
         self.last_sync: dict[str, Any] | None = None
 
@@ -421,7 +422,10 @@ class OuterMirror:
 
     # -- 内側を読んで在るべき姿を作る ---------------------------------------------------
 
-    async def plan(self) -> Plan:
+    async def plan(self, *, exclude: Iterable[str] = ()) -> Plan:
+        """内側から在るべき姿を作る。``exclude`` は、公開中の一覧から除くデータセットの ID
+        （取り下げ・削除の「外側が先」で、その ID を除いた姿を作る）。"""
+        skip = set(exclude)
         inner = self.inner
         p = Plan()
         data = await inner.sparql_select(
@@ -439,6 +443,8 @@ class OuterMirror:
             did = substrate.dataset_id_of_key(c)
             if did is None and not substrate.is_alignment_graph(c):
                 continue  # 知らない形の鍵は写さない
+            if did is not None and did in skip:
+                continue
             vg = lg or c
             if did is not None:
                 # 版のグラフは、中身が在る物だけ（鍵が公開でも空の鍵のグラフは置かない）
@@ -737,9 +743,7 @@ class OuterMirror:
         """遅れている分だけ合わせる。``full`` は全部（在るべき姿へ合わせる＝``rebuild``）。"""
         async with self._lock:
             res = await self._sync_locked(deep=deep, full=full, defer_hub=defer_hub)
-        if self._pending:  # 合わせている間に書き込みが在った（錠が塞がっていて飛ばした分）
-            self._pending = False
-            await self.sync(deep=False)
+        await self._release_pending()  # 合わせている間に書き込みが在った分（錠が塞がっていて飛ばした分）
         return res
 
     async def rebuild(self, *, defer_hub: bool = False) -> SyncResult:
@@ -789,6 +793,23 @@ class OuterMirror:
             self.last_error = f"{type(exc).__name__}: {exc}"
             raise
 
+    async def _release_pending(self) -> None:
+        """錠を放した道のあと、飛ばした合わせ（``_pending``）が在れば、裏の仕事で消化する。"""
+        if self._pending and not self._lock.locked():
+            self._pending = False
+            task = asyncio.create_task(self._catch_up(), name="asterism-outer-catchup")
+            self._bg_tasks.add(task)
+            task.add_done_callback(self._bg_tasks.discard)
+
+    async def _catch_up(self) -> None:
+        try:
+            await self.sync(deep=False)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.last_error = f"{type(exc).__name__}: {exc}"
+            logger.warning("outer catch-up failed (will be caught up)", exc_info=True)
+
     def schedule_hub(self) -> None:
         """外側のハブを、裏で作り直す（重いとき）。すでに走っていれば、それが終わってから 1 回追いつく。"""
         if self._hub_task is not None and not self._hub_task.done():
@@ -810,13 +831,16 @@ class OuterMirror:
                 logger.warning("outer hub rebuild failed (will be caught up)", exc_info=True)
                 return
             if not self._hub_again:
+                await self._release_pending()
                 return
 
     async def drain(self) -> None:
-        """裏のハブの作り直しが終わるのを待つ（試験・停止のため）。"""
-        task = self._hub_task
-        if task is not None:
-            await asyncio.shield(task)
+        """裏の仕事（ハブの作り直し・飛ばした合わせの消化）が終わるのを待つ（試験・停止のため）。"""
+        for _ in range(5):
+            tasks = [t for t in [self._hub_task, *self._bg_tasks] if t is not None and not t.done()]
+            if not tasks:
+                return
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _set_built(self, by: str) -> None:
         async with self._lock:
@@ -826,6 +850,7 @@ class OuterMirror:
                 f'<{BUILT_AT}> "{time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}" ; '
                 f'<{BUILT_BY}> "{by}" }} }}'
             )
+        await self._release_pending()
 
     async def _record_synced(
         self, graph: str, mark: str | None, count: int, prt: str, scope: str = ""
@@ -1135,25 +1160,49 @@ class OuterMirror:
     # -- 外す向き（外側が先） ----------------------------------------------------------------
 
     async def withdraw_dataset(self, dataset_id: str) -> None:
-        """取り下げ・削除の先に呼ぶ: 外側の旗を外し（1 回の更新）、ハブからその版の寄与を抜く。
-        版の本体・``ontology``・``meta`` は、そのあとの合わせが消す（旗が無いので読み範囲に入らない）。
-        外側へ届かなければ :class:`OuterWithdrawError`（呼び手は操作を失敗にする）。"""
+        """取り下げ・削除の先に呼ぶ（外側が先）。順に:
+
+        1. 外側の旗を外す（1 回の更新）
+        2. そのデータセットの ``ontology``・``meta``・``moved`` を外側から落とす（控えも同じ更新で消す）
+        3. 線のグラフを「その ID を公開中の一覧から除いた在るべき姿」へ仮経由で差し替える
+        4. 外側のハブからその版の寄与を抜く
+
+        どれかが失敗したら :class:`OuterWithdrawError`（呼び手は操作を失敗にする）。版の本体だけ、
+        あとの合わせが消す（旗が無いので読み範囲に入らない）。内側が失敗したときは、次の合わせが
+        外側へ戻す（線のグラフ・控えが遅れとして見つかる）。"""
         key = substrate.canonical_graph_iri(dataset_id)
+        names = [
+            substrate.ontology_graph_iri(dataset_id),
+            substrate.meta_graph_iri(dataset_id),
+            substrate.moved_graph_iri(dataset_id),
+        ]
         try:
             async with self._lock:
-                await self.outer.sparql_update(
-                    f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{key}> ?p ?o }} }}"
-                )
+                plan = await self.plan(exclude={dataset_id})
+                stmts = [f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{key}> ?p ?o }} }}"]
+                for g in names:
+                    stmts.append(f"DROP SILENT GRAPH <{g}>")
+                    stmts.append(f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{g}> ?p ?o }} }}")
+                await self.outer.sparql_update(" ;\n".join(stmts))
                 self._cp("after-withdraw-flag")
-                plan = Plan()
+                spec = plan.smalls.get(substrate.ALIGNMENT_GRAPH)
+                if spec is not None:
+                    await self._copy_small(spec)
+                else:
+                    await self.outer.sparql_update(
+                        f"DROP SILENT GRAPH <{substrate.ALIGNMENT_GRAPH}> ;\n"
+                        f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ "
+                        f"<{substrate.ALIGNMENT_GRAPH}> ?p ?o }} }}"
+                    )
+                hub_plan = Plan()
                 out_ctl = await self._outer_control()
-                plan.hubs = sorted(k for k in out_ctl if substrate.is_hub_graph(k))
-                res = SyncResult()
-                await self._rebuild_hubs(plan, res, only=plan.hubs)
+                hub_plan.hubs = sorted(k for k in out_ctl if substrate.is_hub_graph(k))
+                await self._rebuild_hubs(hub_plan, SyncResult(), only=hub_plan.hubs)
         except Exception as exc:
             raise OuterWithdrawError(
-                f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}: {exc}"
+                f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}"
             ) from exc
+        await self._release_pending()
 
     async def ensure_reachable(self) -> None:
         """外す向きを含む操作の最初に呼ぶ。外側に届かなければ、何も変える前に失敗にする。"""
@@ -1166,15 +1215,23 @@ class OuterMirror:
                 "外側のストアに届きません（外す向きの操作は行いません）。外側が戻ってから、もう一度押してください"
             )
 
-    async def apply_removal(self, update: str) -> None:
-        """内側で行う削除と同じ更新を、外側で先に行う（線を外す・用語を消す・目録から消す）。"""
+    async def apply_removal(self, update: str, graphs: Iterable[str] = ()) -> None:
+        """内側で行う**消す文**と同じ更新を、外側で先に行う（線を外す・用語を消す・目録から消す）。
+
+        同じ 1 回の更新の中で、対象のグラフの控え（``outer-synced``）も消す。内側があとで失敗して
+        も、そのグラフは「まだ写していない」＝遅れとして必ず見つかり、次の合わせが外側へ戻す。"""
+        stmts = [update]
+        for g in sorted(set(graphs)):
+            stmts.append(f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{g}> ?p ?o }} }}")
         try:
             async with self._lock:
-                await self.outer.sparql_update(update)
+                await self.outer.sparql_update(" ;\n".join(stmts))
         except Exception as exc:
             raise OuterWithdrawError(
-                f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}: {exc}"
+                f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}"
             ) from exc
+        await self._release_pending()
+
 
 
 class _AppendTee:

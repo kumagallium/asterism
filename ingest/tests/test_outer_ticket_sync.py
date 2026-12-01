@@ -276,3 +276,112 @@ async def test_a_writing_mark_is_never_recorded_and_startup_settles_it(st: Store
     await st.mirror.sync()
     await _clean(st)
     assert await triples_of(st.outer, og) == 1
+
+
+async def test_pure_add_update_is_not_sent_to_the_outer_store_first(st: Stores) -> None:
+    """外側へ先に流すのは消す文だけ。純粋な足す更新（INSERT DATA）は外側が先にしない。"""
+    sent: list[str] = []
+    real = st.outer.sparql_update
+
+    async def spy(q: str) -> None:
+        sent.append(q)
+        await real(q)
+
+    st.outer.sparql_update = spy  # type: ignore[method-assign]
+    g = substrate.SHARED_VOCAB_GRAPH
+    await outer_marks.write_update(
+        st.inner_client, f"INSERT DATA {{ GRAPH <{g}> {{ <{EX}a> <{EX}b> <{EX}c> }} }}", [g]
+    )
+    assert sent == []
+    # 消すと足すが混ざる更新は、消す部分だけを外側が先に
+    await outer_marks.write_update(
+        st.inner_client,
+        f"DELETE WHERE {{ GRAPH <{g}> {{ <{EX}a> ?p ?o }} }} ; "
+        f"INSERT DATA {{ GRAPH <{g}> {{ <{EX}a> <{EX}b> <{EX}d> }} }}",
+        [g],
+        outer_removal=f"DELETE WHERE {{ GRAPH <{g}> {{ <{EX}a> ?p ?o }} }}",
+    )
+    # 外側には消す文の 1 回だけ（足す文は入っていない）
+    assert len(sent) == 1 and "INSERT" not in sent[0] and "DELETE WHERE" in sent[0]
+
+
+async def test_outer_first_removal_drops_the_synced_record_so_an_inner_failure_is_a_lag(
+    st: Stores,
+) -> None:
+    from asterism import crosswalk_runtime as cr
+    from asterism import relation_catalog
+
+    rel = sorted(relation_catalog.align_relations())[0]
+    src, tgt = cr.canonical_ends(rel, f"{EX}term/q-a", f"{EX}term/q-b")
+    rel_iri = relation_catalog.align_relations()[rel]
+    align = substrate.ALIGNMENT_GRAPH
+    await put(st.inner_client, align, f"<{src}> <{rel_iri}> <{tgt}> .")
+    async with _machine(st) as t:
+        await substrate.mark_graph_promoted(st.inner_client, align, ticket=t)
+    await st.mirror.sync(deep=True)
+    assert await triples_of(st.outer, align) == 1
+    real = st.inner_client.sparql_update
+
+    async def inner_fails(q: str) -> None:
+        if "DELETE DATA" in q and align in q:
+            raise ConnectionError("inner failed after the outer step")
+        await real(q)
+
+    st.inner_client.sparql_update = inner_fails  # type: ignore[method-assign]
+    with pytest.raises(ConnectionError):  # 札を閉じる合わせが走らない形（直の書き込み）
+        await outer_marks.write_update(
+            st.inner_client,
+            f"DELETE DATA {{ GRAPH <{align}> {{ <{src}> <{rel_iri}> <{tgt}> }} }}",
+            [align],
+            outer_first=True,
+        )
+    st.inner_client.sparql_update = real  # type: ignore[method-assign]
+    assert await triples_of(st.outer, align) == 0  # 外側は先に外れた
+    assert await triples_of(st.inner_client, align) == 1  # 内側は残っている
+    assert (await st.mirror.check(deep=False))[
+        "lag"
+    ] >= 1  # 控えが消えたので、遅れとして必ず見つかる
+    await st.mirror.sync()
+    assert await triples_of(st.outer, align) == 1
+    await _clean(st)
+
+
+async def test_withdraw_drops_ontology_meta_moved_and_lines_before_any_sync(
+    st: Stores,
+) -> None:
+    from outer_world import build_world
+
+    n = await build_world(st.inner_client)
+    await st.mirror.rebuild()
+    alg = substrate.ALIGNMENT_GRAPH
+    reasons = f"SELECT ?r WHERE {{ GRAPH <{alg}> {{ ?a <https://kumagallium.github.io/asterism/crosswalk/vocab#reason> ?r }} }}"
+    before = {
+        b["r"]["value"] for b in (await st.outer.sparql_select(reasons))["results"]["bindings"]
+    }  # type: ignore[index]
+    assert "l_ok" in before
+    await st.mirror.withdraw_dataset("ds-b")  # 合わせは走らせない
+    names = await graph_names(st.outer)
+    for g in (
+        substrate.ontology_graph_iri("ds-b"),
+        substrate.meta_graph_iri("ds-b"),
+        substrate.moved_graph_iri("ds-b"),
+    ):
+        assert g not in names
+    after = {
+        b["r"]["value"] for b in (await st.outer.sparql_select(reasons))["results"]["bindings"]
+    }  # type: ignore[index]
+    assert "l_ok" not in after and "l_std" in after  # ds-b の語に掛かる線だけ外れた
+    assert n["b_v1"] not in await substrate.canonical_graphs(st.outer)
+
+
+async def test_a_skipped_sync_is_caught_up_in_the_background_after_every_lock_release(
+    st: Stores,
+) -> None:
+    await publish(st.inner_client, "ds-pd", 1, triples=f"<{EX}pd/1> <{EX}p/name> {lit('x')} .")
+    async with st.mirror._lock:  # 錠が塞がっている間に来た合わせは飛ばされる
+        assert await st.mirror.sync_after() is None
+    assert st.mirror._pending
+    await st.mirror.apply_removal("DROP SILENT GRAPH <https://example.org/nothing>")
+    await st.mirror.drain()
+    assert not st.mirror._pending
+    await _clean(st)

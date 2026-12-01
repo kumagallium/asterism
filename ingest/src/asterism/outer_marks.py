@@ -119,15 +119,21 @@ async def write_update(
     graphs: Iterable[str],
     *,
     outer_first: bool = False,
+    outer_removal: str | None = None,
     sync: bool = False,
 ) -> None:
-    """1 つの更新を、印で挟んで内側へ流す。``outer_first`` なら、外側へ同じ更新を**先に**流す
-    （外側の答えが変わる向き。外側へ届かなければ ``OuterWithdrawError`` で、内側は変えない）。"""
-    if outer_first:
+    """1 つの更新を、印で挟んで内側へ流す。
+
+    外側へ先に流すのは**消す文だけ**（外側の答えが変わる向き）。``outer_first`` は、``update`` が
+    消すだけの文であるとき（そのまま先に流す）。消すと足すが混ざる更新は、呼び手が消す部分だけの文を
+    ``outer_removal`` で渡す（足す部分は、内側のあとの合わせで外側へ届く）。純粋な足す更新は、
+    外側が先にしない。外側へ届かなければ ``OuterWithdrawError``（内側は変えない）。"""
+    gs = list(graphs)
+    first = update if outer_first else outer_removal
+    if first:
         mirror = mirror_of(client)
         if mirror is not None:
-            await mirror.apply_removal(update)
-    gs = list(graphs)
+            await mirror.apply_removal(first, gs)
     async with marking(client, *gs):
         await client.sparql_update(update)
     if sync:  # 札を通らない書き込み（札を閉じるときの合わせが無い）

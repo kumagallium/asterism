@@ -1365,8 +1365,7 @@ async def add_evidence(
         client,
         f"INSERT DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ {triples} }} }}",
         [ALIGNMENT_GRAPH],
-        outer_first=True,
-    )
+    )  # 純粋な足す更新: 外側が先にしない（内側のあとの合わせで届く）
     return len(fresh)
 
 
@@ -1455,10 +1454,13 @@ async def move_provenance(
         f"WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} "
         f"VALUES ?p {{ {' '.join(meta)} }} }}"
     )
+    removal = update  # 外側へ先に流すのは、消す部分だけ
     if ins:
         joined = " ; ".join(ins)
         update += f" ; INSERT DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> {joined} }} }}"
-    await outer_marks.write_update(client, update, [ALIGNMENT_GRAPH], outer_first=True)
+    await outer_marks.write_update(
+        client, update, [ALIGNMENT_GRAPH], outer_removal=removal
+    )
     return True
 
 

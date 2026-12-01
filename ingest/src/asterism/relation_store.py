@@ -707,7 +707,10 @@ async def _write(
     parts.append(f"INSERT DATA {{ GRAPH <{CATALOG_GRAPH}> {{\n{_nt(g_rel)}\n{_nt(g_pred)}\n}} }}")
     # 直す（先に同じ項目を消す）更新は、外側の答えが変わる向きなので外側が先
     await outer_marks.write_update(
-        client, " ;\n".join(parts), [CATALOG_GRAPH], outer_first=replace
+        client,
+        " ;\n".join(parts),
+        [CATALOG_GRAPH],
+        outer_removal=" ;\n".join(parts[:-1]) if replace else None,  # 消す部分だけ
     )
 
 

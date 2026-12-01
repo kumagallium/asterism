@@ -173,7 +173,7 @@ async def replace(client: Any, rows: list[dict[str, Any]], *, at: str) -> bool:
         client,
         f"CLEAR SILENT GRAPH <{CATALOG_GRAPH}>{insert}",
         [CATALOG_GRAPH],
-        outer_first=True,  # 目録から消す向きを含む: 外側が先
+        outer_removal=f"CLEAR SILENT GRAPH <{CATALOG_GRAPH}>",  # 消す部分だけ外側が先
         sync=True,
     )
     return True

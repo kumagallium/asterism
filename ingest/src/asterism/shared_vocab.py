@@ -956,7 +956,7 @@ async def set_term_role(
             f"<{iri}> <{XW}role> {_lit(role)} . <{iri}> <{XW}roleBy> {_lit(by)} . "
             f'<{iri}> <{XW}roleAt> "{at}"^^<{_XSD}dateTime> }} }}',
             [SHARED_VOCAB_GRAPH],
-            outer_first=True,
+            outer_removal=clear,  # 先に流すのは消す部分だけ
         )
     now = next(t for t in await _read_terms(client) if t.iri == iri)
     out = asdict(now)
