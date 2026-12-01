@@ -11,7 +11,6 @@ load path and is skipped when no ``oxigraph`` binary is on ``PATH``.
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
 
 import httpx
@@ -306,7 +305,10 @@ def test_serve_reports_failure_when_oxigraph_never_becomes_ready(
 # ----------------------------------------------------------------------------
 
 
-@pytest.mark.skipif(shutil.which("oxigraph") is None, reason="oxigraph binary not on PATH")
+@pytest.mark.skipif(
+    agent_cli.find_oxigraph_binary() is None,
+    reason="oxigraph binary not found (PATH・ASTERISM_OXIGRAPH_BIN・束ねた場所のどれにも無い)",
+)
 def test_serve_with_real_oxigraph_loads_facts_and_terminates(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -320,10 +322,26 @@ def test_serve_with_real_oxigraph_loads_facts_and_terminates(
         return proc
 
     monkeypatch.setattr(agent_cli, "spawn_oxigraph", _spy_spawn)
-    urls: dict[str, str] = {}
+    seen: dict[str, object] = {}
 
     def _fake_server_main(argv: list[str]) -> int:
-        urls["url"] = os.environ["ASTERISM_OUTER_LOCAL_URL"]
+        # MCP のサーバが動いている間（＝Oxigraph が起きている間）に問う。``serve`` は、サーバが
+        # 終わると Oxigraph も止めるので、終わったあとに問うと必ず「つながらない」になる
+        # （前の版の検査は、終わったあとに問うていて、PATH に oxigraph が在ると必ず落ちていた）。
+        url = os.environ["ASTERISM_OUTER_LOCAL_URL"]
+        seen["url"] = url
+        seen["alive"] = bool(processes) and processes[0].poll() is None
+        response = httpx.post(
+            url + "/query",
+            content="ASK { GRAPH <http://example.org/g1> { ?s ?p ?o } }",
+            headers={
+                "Content-Type": "application/sparql-query",
+                "Accept": "application/sparql-results+json",
+            },
+            timeout=5.0,
+        )
+        seen["status"] = response.status_code
+        seen["loaded"] = response.json()["boolean"]
         return 0
 
     monkeypatch.setattr(agent_cli, "_server_main", _fake_server_main)
@@ -332,14 +350,10 @@ def test_serve_with_real_oxigraph_loads_facts_and_terminates(
 
     assert code == agent_cli.EXIT_OK
     assert (tmp_path / ".store" / ".loaded").is_file()
-    response = httpx.post(
-        urls["url"] + "/query",
-        content="ASK { GRAPH <http://example.org/g1> { ?s ?p ?o } }",
-        headers={
-            "Content-Type": "application/sparql-query",
-            "Accept": "application/sparql-results+json",
-        },
-        timeout=5.0,
-    )
-    assert response.json()["boolean"] is True
+    # サーバが動いている間: Oxigraph は起きていて、束の事実が読める
+    assert seen["alive"] is True
+    assert (seen["status"], seen["loaded"]) == (200, True)
+    # サーバが終わったあと: Oxigraph は止まっている（もう、つながらない）
     assert processes and processes[0].poll() is not None
+    with pytest.raises(httpx.TransportError):
+        httpx.get(str(seen["url"]) + "/query?query=ASK%7B%7D", timeout=2.0)
