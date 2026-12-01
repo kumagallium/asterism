@@ -205,3 +205,67 @@ def test_retract_then_delete_rewrites_the_kind_and_time(booted) -> None:  # type
     assert set(_runs(inner)) == before and len(_runs(outer)) == 1
     # 取り下げのあとの削除で、旗が外れても、成り立ったのまま（書きかけに戻らない）
     assert list(_runs(outer).values()) == ["settled"]
+
+
+def _seed_second(tmp: Path, inner: Proc) -> tuple[str, str]:
+    """同じ ID（p/1）を持つ 2 つ目の公開済みデータセット（p/3 だけ自分の物）を置く。"""
+    import asyncio
+
+    from asterism import record_ticket as rt
+    from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+
+    from asterism_api import registry
+
+    did = registry.save_dataset(
+        tmp / "registry",
+        "demo2",
+        {"diagram.md": "classDiagram\n  class Paper", "model.yaml": "- Paper:", "mie.yaml": "schema_info:\n  title: y", "mapping.rml.ttl": ""},
+        complete=True, warnings=[], traps=[], exit_code=0, created_at="2026-06-03T00:00:01+00:00",
+    )["id"]
+    key = substrate.canonical_graph_iri(did)
+    vg = substrate.versioned_graph_iri(did, 1)
+
+    async def go() -> None:
+        c = OxigraphClient(OxigraphConfig(base_url=inner.url))
+        try:
+            await c.sparql_update(
+                f'INSERT DATA {{ GRAPH <{vg}> {{ <{EX}p/1> <{EX}p/name> "a" . <{EX}p/3> <{EX}p/name> "c" }} }}'
+            )
+            await substrate.promote_to_canonical(
+                c, key, vg, ticket=rt.RecordTicket(kind=rt.TICKET_MACHINE, entry=rt.ENTRY_TEST)
+            )
+        finally:
+            await c.aclose()
+
+    asyncio.run(go())
+    registry.mark_promoted(
+        tmp / "registry", did, triples_promoted=2, alignment={}, promoted_at="2026-06-03T01:00:00+00:00",
+        canonical_graph=key, live_graph=vg,
+    )
+    return did, key
+
+
+def test_two_datasets_sharing_an_id_make_a_run_only_when_the_last_goes(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    """達成条件 4: 片方だけの取り下げでは、共有の ID（p/1）に控えを作らない。2 つ目で作る。
+    取り下げ → 戻す → 取り下げでも、控えは 1 つ（最後の回）。"""
+    inner, outer = real_pair
+    did1, _k1, _vg1 = _seed(tmp_path, inner, store="promoted")
+    did2, _k2 = _seed_second(tmp_path, inner)
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        _wait_outer_built(outer)
+        assert _status(client, P1) == 200 and _status(client, f"{EX}p/3") == 200
+        assert client.post(f"/api/datasets/{did1}/retract", headers=_AUTH).status_code == 200
+        assert _status(client, P2) == 410  # 1 つ目だけの ID
+        assert _status(client, P1) == 200  # 共有の ID は 2 つ目に在るので、まだ引ける
+        assert client.post(f"/api/datasets/{did2}/retract", headers=_AUTH).status_code == 200
+        assert _status(client, P1) == 410 and _status(client, f"{EX}p/3") == 410
+        # 取り下げ → 戻す → 取り下げ: 同じ ID の回は 1 つ（最後の回が勝つ）
+        assert client.post(f"/api/datasets/{did2}/reinstate", headers=_AUTH).status_code == 200
+        assert _status(client, P1) == 200 and _status(client, f"{EX}p/3") == 200
+        assert client.post(f"/api/datasets/{did2}/retract", headers=_AUTH).status_code == 200
+        assert _status(client, P1) == 410
+        # p/3 を持つ回は 1 つだけ（戻したとき外れた）
+        runs = _runs(outer)
+        assert len(runs) == 2 and set(runs.values()) == {"settled"}

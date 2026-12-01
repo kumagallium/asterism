@@ -63,6 +63,10 @@ ALLOWED_WITHOUT_TICKET: dict[tuple[str, str], str] = {
         "ingest/src/asterism/outer_mirror.py",
         "withdraw_dataset",
     ): "外側の旗を外す（外す向きの先行）。内側の旗は札を持つ低い関数が変える",
+    (
+        "ingest/src/asterism/outer_mirror.py",
+        "_retire_begin",
+    ): "取り下げ・削除の外側の旗を外す（①〜④。消えた ID の控えを添える）。外側へ書くのは写す役だけ。内側の旗は札を持つ低い関数が変える",
 }
 
 
