@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
@@ -174,6 +175,7 @@ from asterism_api import (
     staging,
     togomcp_sync,
 )
+from asterism_api import read_keys as read_keys_mod
 from asterism_api import usage as usage_ledger
 from asterism_api.appdata_cards_routes import register_appdata_cards
 from asterism_api.cards_routes import register_cards
@@ -181,6 +183,7 @@ from asterism_api.class_schema_routes import register_class_schema
 from asterism_api.classes_routes import register_classes
 from asterism_api.converse_routes import register_converse
 from asterism_api.dataset_summary_routes import register_dataset_summary
+from asterism_api.demo_relay import create_demo_relay
 from asterism_api.export_routes import register_export
 from asterism_api.inbox_routes import register_inbox
 from asterism_api.jobs import JobManager
@@ -3253,6 +3256,10 @@ class Settings:
         # puts the child it spawned on ``app.state.demo_agent_url`` instead; this is for a
         # hosted install whose demo-agent runs beside the api. Unset → the chat says so.
         self.demo_agent_url = (e.get("ASTERISM_DEMO_AGENT_URL") or "").strip().rstrip("/") or None
+        # 同じ入口の ``/demo/*`` の中継の行き先（P0 Step 4c・C17）。サーバの形・デモの compose・
+        # 開発で、画面が demo-agent のポートへ直に行かず、api の入口（鍵を確かめる）を通すため。
+        # demo-agent へは鍵を渡さない。未設定なら中継は付かない。
+        self.demo_relay_url = (e.get("ASTERISM_DEMO_RELAY_URL") or "").strip().rstrip("/") or None
 
 
 # ----------------------------------------------------------------------------
@@ -6182,6 +6189,12 @@ def build_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         startup_fixes.clear()
+        # 本物の起動（URL からストアのクライアントを作る形）で、サーバの形なのに鍵が未設定なら、
+        # 起動を失敗にする（P0 Step 4c・C16）。`asterism-api` を通らない起こし方
+        # （uvicorn の factory 指定）も同じ。決まった文だけ（パス・秘密を出さない）。
+        # 差し込まれたクライアント（テスト・埋め込み）は対象外。
+        if oxigraph_client is None:
+            read_keys_mod.ensure_server_key(cfg.api_token, single_user=cfg.single_user)
         watcher_cfg.ensure_dirs()
         # つないだ先の印（内側／外側）は、URL からクライアントを作ったときだけ確かめる。
         # 差し込まれたクライアント（テスト）は内側として包むだけ。本番の起動は必ず URL から作る。
@@ -6441,15 +6454,29 @@ def build_app(
             if oxigraph_client is None:
                 await client.aclose()
 
+    # 読み口の門（P0 Step 4c）。アプリ全体の依存として 1 か所で掛ける（口ごとに付けない）。
+    # 鍵なしで残る口は read_keys.KEYLESS_ROUTES の許可リストだけ。
+    read_gate = read_keys_mod.make_read_gate(
+        lambda: cfg.api_token,
+        lambda authorization, x_asterism_token: _write_credential_ok(
+            cfg, authorization, x_asterism_token
+        ),
+    )
     app = FastAPI(
         title="Asterism upload API",
         version="0.1.0",
         lifespan=lifespan,
+        dependencies=[Depends(read_gate)],
     )
     # 外側の読むだけの戸口（Step 4b）。外側の口（/outer/query・/api/sparql・/describe・
     # アプリ内 /mcp）は、この戸口越しにだけ外側を読む。内側へは読みに行かない。
     app.state.outer_door = outer_door or OuterDoor(DoorSettings.from_env(cfg.outer_store_url))
     register_outer_door(app)
+    # デモ（Ask）の中継。鍵は上の門が入口で確かめる。demo-agent へは鍵を渡さず、
+    # demo-agent のポートへ直に届く形は残さない（C17）。
+    if cfg.demo_relay_url:
+        app.include_router(create_demo_relay(cfg.demo_relay_url))
+        app.state.demo_relay_attached = True
 
     @app.exception_handler(OuterWithdrawError)
     async def _outer_withdraw_failed(request: Request, exc: Exception) -> JSONResponse:
@@ -12883,6 +12910,14 @@ def _main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(message)s")
+    # サーバの形で鍵が未設定なら起動を失敗にする（P0 Step 4c・C16）。決まった文だけを出す
+    # （パス・秘密は出さない）。デスクトップ（asterism-local）はこの入口を通らない。
+    _boot = Settings()
+    try:
+        read_keys_mod.ensure_server_key(_boot.api_token, single_user=_boot.single_user)
+    except read_keys_mod.ServerKeyMissing as exc:
+        print(f"asterism-api: {exc}", file=sys.stderr)
+        return 2
     # Private-by-default at-rest: every durable artifact this process (and its
     # in-process watcher) creates — registry source CSVs, meta.json, materialized
     # bundles, *.ttl, jobs.jsonl — is made 0600 / dirs 0700, so a shared host or a

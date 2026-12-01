@@ -59,7 +59,6 @@ from asterism.dataset_summary import DEMO_DATASET_ID
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from asterism.record_ticket import RecordTicket
 from asterism.store_role import verify_stores
-from fastapi import APIRouter, Request
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 from starlette.staticfiles import StaticFiles
@@ -67,7 +66,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
 from asterism_api import appdata, demo_sample, exchange, registry
-from asterism_api.llm_roles import PLAIN_HEADERS, answer_headers
+from asterism_api.demo_relay import create_demo_relay
 from asterism_api.mcp_mount import MCP_PATH, attach_mcp
 
 if TYPE_CHECKING:
@@ -589,17 +588,6 @@ def _terminate(process: subprocess.Popen[bytes]) -> None:
 # ---------------------------------------------------------------------------
 # demo-agent (Ask) child + same-origin /demo relay
 
-_DEMO_FORWARD_HEADERS = frozenset(
-    {
-        "accept",
-        "content-type",
-        "x-api-key",
-        "x-llm-provider",
-        "x-llm-model",
-        "x-llm-api-base",
-        "x-llm-max-tokens",
-    }
-)
 
 
 def find_demo_agent_dir() -> Path | None:
@@ -680,50 +668,6 @@ def wait_demo_agent_ready(
     return False
 
 
-def create_demo_relay(demo_base_url: str, client: httpx.AsyncClient | None = None) -> APIRouter:
-    """Same-origin ``/demo/*`` relay — the in-process equivalent of prod caddy's
-    ``reverse_proxy /demo/* demo-agent:8090`` (no prefix strip).
-
-    The prod SPA is built with ``VITE_DEMO_AGENT_URL='/'`` and fetches
-    ``/demo/*`` on its own origin; this router forwards those calls to the
-    demo-agent child. Only the Ask contract headers are forwarded — notably
-    NOT the injected ``X-Asterism-Token`` (the child must never receive the
-    write token). ``/demo/ask`` may run several blocking LLM calls with no
-    internal timeout, so the read timeout is unlimited.
-    """
-    http = client or httpx.AsyncClient(
-        base_url=demo_base_url,
-        timeout=httpx.Timeout(connect=5.0, read=None, write=30.0, pool=None),
-    )
-    router = APIRouter()
-
-    @router.api_route("/demo/{path:path}", methods=["GET", "POST"])
-    async def relay(path: str, request: Request) -> Response:
-        headers = {
-            name: value
-            for name, value in request.headers.items()
-            if name.lower() in _DEMO_FORWARD_HEADERS and name.lower() not in PLAIN_HEADERS
-        }
-        # Ask は「答える AI」（design §21）。その組を X-LLM-* に畳んで渡す
-        headers.update(answer_headers(request.headers))
-        body = await request.body()
-        try:
-            upstream = await http.request(
-                request.method,
-                f"/demo/{path}",
-                params=request.url.query or None,
-                content=body or None,
-                headers=headers,
-            )
-        except httpx.HTTPError as exc:
-            return JSONResponse({"error": f"demo-agent unreachable: {exc}"}, status_code=502)
-        return Response(
-            content=upstream.content,
-            status_code=upstream.status_code,
-            media_type=upstream.headers.get("content-type"),
-        )
-
-    return router
 
 
 # ---------------------------------------------------------------------------
@@ -1352,7 +1296,9 @@ def build_local_app(
     app = build_app(settings, oxigraph_client=oxigraph_client, start_watcher=start_watcher)
     if demo_agent_url is not None:
         app.state.demo_agent_url = demo_agent_url  # チャットの「答えて」の行き先
-        app.include_router(create_demo_relay(demo_agent_url, demo_relay_client))
+        # 環境変数で build_app がもう中継を付けていたら、二重に付けない
+        if not getattr(app.state, "demo_relay_attached", False):
+            app.include_router(create_demo_relay(demo_agent_url, demo_relay_client))
     if pdf_runtime is not None:
         from asterism_api.pdf_runtime.routes import create_pdf_runtime_router
 
