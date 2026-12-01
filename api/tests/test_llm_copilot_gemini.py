@@ -32,7 +32,7 @@ def _app(tmp_path: Path, *, single_user: bool, **kw):
 
 @pytest.mark.parametrize("single_user", [True, False])
 def test_capabilities_follow_single_user(tmp_path: Path, single_user: bool) -> None:
-    with TestClient(_app(tmp_path, single_user=single_user)) as client:
+    with TestClient(_app(tmp_path, single_user=single_user), headers=_AUTH) as client:
         r = client.get("/api/llm/capabilities")  # 認証ヘッダなし
     assert r.status_code == 200
     assert r.json() == {"copilot_subscription": single_user}
@@ -51,7 +51,7 @@ def test_models_available_copilot_without_key(
         return [{"id": "auto", "display_name": "Auto"}]
 
     monkeypatch.setattr(main_mod, "list_available_models", fake)
-    with TestClient(_app(tmp_path, single_user=True)) as client:
+    with TestClient(_app(tmp_path, single_user=True), headers=_AUTH) as client:
         r = client.post("/api/models/available", json={"provider": COPILOT})
     assert r.status_code == 200
     assert r.json()["models"] == [{"id": "auto", "display_name": "Auto"}]
@@ -64,7 +64,7 @@ def test_models_available_copilot_rejected_when_not_single_user(
     monkeypatch.setattr(
         main_mod, "list_available_models", lambda *a, **k: pytest.fail("must not run")
     )
-    with TestClient(_app(tmp_path, single_user=False)) as client:
+    with TestClient(_app(tmp_path, single_user=False), headers=_AUTH) as client:
         r = client.post("/api/models/available", json={"provider": COPILOT})
     assert r.status_code == 400
     assert r.json()["detail"]["code"] == "copilot_unavailable"
@@ -81,7 +81,7 @@ def test_models_available_copilot_error_codes(
         raise exc
 
     monkeypatch.setattr(main_mod, "list_available_models", boom)
-    with TestClient(_app(tmp_path, single_user=True)) as client:
+    with TestClient(_app(tmp_path, single_user=True), headers=_AUTH) as client:
         r = client.post("/api/models/available", json={"provider": COPILOT})
     assert r.status_code == 400
     assert r.json()["detail"] == {"code": exc.code, "message": str(exc)}
@@ -97,7 +97,7 @@ def test_models_available_gemini_ignores_user_base(
         return []
 
     monkeypatch.setattr(main_mod, "list_available_models", fake)
-    with TestClient(_app(tmp_path, single_user=False)) as client:
+    with TestClient(_app(tmp_path, single_user=False), headers=_AUTH) as client:
         r = client.post(
             "/api/models/available",
             json={"provider": "gemini", "api_key": "k", "api_base": "http://169.254.169.254/v1"},
@@ -113,7 +113,7 @@ def test_models_available_gemini_ignores_user_base(
 def test_server_keys_cover_gemini_not_copilot(tmp_path: Path) -> None:
     assert "gemini" in server_keys.PROVIDERS
     assert COPILOT not in server_keys.PROVIDERS
-    with TestClient(_app(tmp_path, single_user=False)) as client:
+    with TestClient(_app(tmp_path, single_user=False), headers=_AUTH) as client:
         body = client.get("/api/llm/server-keys").json()
     assert body["providers"]["gemini"] is False
     assert body["default_models"]["gemini"].startswith("gemini-")

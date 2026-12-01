@@ -189,7 +189,7 @@ def _tool_names(client: TestClient) -> set[str]:
 
 
 def test_append_rows_only_on_the_app_mcp(tmp_path: Path) -> None:
-    with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as client:
+    with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=("127.0.0.1", 50000)) as client:
         assert "append_rows" in _tool_names(client)
 
     import asyncio

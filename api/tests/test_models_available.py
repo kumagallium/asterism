@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 from asterism_api import main as main_mod
 from asterism_api.main import build_app
-from tests.test_main import _mock_client, _settings
+from tests.test_main import _AUTH, _mock_client, _settings
 
 
 def _healthy(_tmp: Path) -> object:
@@ -82,7 +82,7 @@ def test_models_available_anthropic(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         ],
     )
     app = build_app(_settings(tmp_path), oxigraph_client=_healthy(tmp_path), start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         r = client.post("/api/models/available", json={"provider": "anthropic", "api_key": "sk"})
         assert r.status_code == 200
         assert r.json()["models"][0]["id"] == "claude-opus-4-8"
@@ -100,7 +100,7 @@ def test_models_available_ssrf_blocked(tmp_path: Path, monkeypatch: pytest.Monke
 
     monkeypatch.setattr(main_mod, "list_available_models", spy)
     app = build_app(_settings(tmp_path), oxigraph_client=_healthy(tmp_path), start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         r = client.post(
             "/api/models/available",
             json={"provider": "openai", "api_key": "sk", "api_base": "http://169.254.169.254/v1"},
@@ -117,7 +117,7 @@ def test_models_available_provider_error_maps_502(
 
     monkeypatch.setattr(main_mod, "list_available_models", boom)
     app = build_app(_settings(tmp_path), oxigraph_client=_healthy(tmp_path), start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         r = client.post("/api/models/available", json={"provider": "anthropic", "api_key": "bad"})
         assert r.status_code == 502
 
@@ -145,7 +145,7 @@ def test_models_available_omitted_base_adopts_pinned_server_key(
 
     monkeypatch.setattr(main_mod, "list_available_models", spy)
     app = build_app(_settings(tmp_path), oxigraph_client=_healthy(tmp_path), start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         r = client.post("/api/models/available", json={"provider": "openai-compatible"})
         assert r.status_code == 200
     assert seen == {
@@ -177,7 +177,7 @@ def test_models_available_different_base_does_not_borrow_server_key(
 
     monkeypatch.setattr(main_mod, "list_available_models", spy)
     app = build_app(_settings(tmp_path), oxigraph_client=_healthy(tmp_path), start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         r = client.post(
             "/api/models/available",
             json={"provider": "openai-compatible", "api_base": "http://localhost:1234/v1"},
