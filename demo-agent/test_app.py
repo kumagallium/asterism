@@ -693,15 +693,10 @@ def test_openai_compatible_ask_routes_executes_and_answers(monkeypatch) -> None:
     assert "alpha" in fed_back
 
 
-def test_ask_records_usage_to_ledger(monkeypatch) -> None:
-    # Accumulated token usage is reported to the api ledger (here captured instead
-    # of POSTed). The Anthropic path's usage fields map to the ledger event.
-    captured: dict = {}
-
-    async def fake_post(provider, model, usage):
-        captured.update({"provider": provider, "model": model, "usage": usage})
-
-    monkeypatch.setattr(demo, "_post_usage", fake_post)
+def test_ask_puts_usage_on_the_reply_header(monkeypatch) -> None:
+    # Accumulated token usage rides on the reply as a header (the api's /demo relay reads
+    # it and records it; this agent calls no api route). The Anthropic path's usage
+    # fields map to the ledger event.
     fake = _FakeAnthropic(
         [
             _block(
@@ -723,14 +718,15 @@ def test_ask_records_usage_to_ledger(monkeypatch) -> None:
         ]
     )
     client = _custom_schema_client(monkeypatch, fake)
-    client.post(
+    r = client.post(
         "/demo/ask", json={"question": "Widget は何件？"}, headers={"X-API-Key": "sk-test"}
     )
-    assert captured["provider"] == "anthropic"
-    assert captured["usage"]["input_tokens"] == 200
-    assert captured["usage"]["output_tokens"] == 40
-    assert captured["usage"]["cache_read_tokens"] == 10
-    assert captured["usage"]["cache_write_tokens"] == 5
+    ev = json.loads(r.headers[demo.USAGE_HEADER])
+    assert ev["provider"] == "anthropic"
+    assert ev["input_tokens"] == 200
+    assert ev["output_tokens"] == 40
+    assert ev["cache_read_tokens"] == 10
+    assert ev["cache_write_tokens"] == 5
 
 
 # --- chat: earlier turns of the thread precede the question (ADR ask-chat-threads)
@@ -1182,18 +1178,14 @@ def test_copilot_loop_routes_tools_to_execute_tool_and_blocks_builtins(monkeypat
     _copilot_setup(monkeypatch, script, sessions)
     monkeypatch.setattr(demo, "_EXPOSE_RAW_SPARQL", True)
     monkeypatch.setenv("ASTERISM_SINGLE_USER", "1")
-    posted: list = []
-
-    async def fake_post(provider, model, usage):
-        posted.append((provider, model, dict(usage)))
-
-    monkeypatch.setattr(demo, "_post_usage", fake_post)
-
-    body = TestClient(demo.app).post(
+    resp = TestClient(demo.app).post(
         "/demo/ask",
         json={"question": "Widget は何件？"},
         headers={"X-LLM-Provider": "copilot-subscription"},  # キー無し
-    ).json()
+    )
+    body = resp.json()
+    ev = json.loads(resp.headers[demo.USAGE_HEADER])
+    posted = [(ev.pop("provider"), ev.pop("model_id"), ev)]
 
     assert body["answer"] == "Widget は 2 件です。"
     assert body["citations"][0]["iri"] == f"{_EX}w1"
@@ -1215,8 +1207,8 @@ def test_copilot_loop_routes_tools_to_execute_tool_and_blocks_builtins(monkeypat
 
 def test_the_knowledge_tool_is_wired_through_the_loop(monkeypatch, tmp_path) -> None:
     """知識の道具: 道具として渡る・verified_tools と出典（文 IRI）に足る・LLM への結果は 50 件で打ち切る。"""
+    import asterism.answer_tools as mcp_tools
     from asterism import shared_vocab as sv
-    import asterism_mcp.tools as mcp_tools
 
     path = sv._dir(tmp_path) / "themes.json"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1239,10 +1231,6 @@ def test_the_knowledge_tool_is_wired_through_the_loop(monkeypatch, tmp_path) -> 
     _copilot_setup(monkeypatch, script, sessions)
     monkeypatch.setenv("ASTERISM_SINGLE_USER", "1")
 
-    async def no_usage(*a, **k):
-        return None
-
-    monkeypatch.setattr(demo, "_post_usage", no_usage)
     body = TestClient(demo.app).post(
         "/demo/ask", json={"question": "Aを下げるものは？"},
         headers={"X-LLM-Provider": "copilot-subscription"},
@@ -1365,10 +1353,6 @@ def _ledger_ask(monkeypatch, tmp_path, script):
     _copilot_setup(monkeypatch, script, sessions)
     monkeypatch.setenv("ASTERISM_SINGLE_USER", "1")
 
-    async def no_usage(*a, **k):
-        return None
-
-    monkeypatch.setattr(demo, "_post_usage", no_usage)
     body = TestClient(demo.app).post(
         "/demo/ask", json={"question": "乙の一種は？"},
         headers={"X-LLM-Provider": "copilot-subscription"},
@@ -1407,7 +1391,11 @@ def test_ledger_tool_is_wired_and_finalize_collects_the_ledger(monkeypatch, tmp_
     assert sent["count"] == 2 and sent["unconfirmed_count"] == 1
     assert all(set(i) == {"label", "sentence", "confirmed", "tentative", "context"} for i in sent["items"])
     led = body["ledger"]  # 機械が集めた（AI の文ではない）
-    assert led["unconfirmed"] == [{"source": "lab", "key": "b|c"}]
+    # 組の名指し（source・key）に加えて、画面が「何を見せたか」を申告できるよう、
+    # 関係の中身（named・rel・from・to）を添える（確かめの記録の Step 2）。
+    assert led["unconfirmed"] == [
+        {"source": "lab", "key": "b|c", "named": True, "rel": "sub", "from": "c", "to": "b"}
+    ]
     assert led["unconfirmed_count"] == 1 and led["confirmed_count"] == 1
     assert [q["name"] for q in led["questions"]] == ["lq_kinds_b"]
     assert body["verified_tools"] == []  # 緑の印（決定論の道具）は付かない
@@ -1452,3 +1440,13 @@ def test_one_broken_source_does_not_hide_the_questions_of_the_others(monkeypatch
     monkeypatch.setattr(ledger_answer, "ledger_questions", flaky)
     entries = demo._ledger_entries(str(tmp_path), "q")
     assert [e["source"] for e in entries] == ["good"]
+
+
+def test_the_agent_holds_no_api_key_and_calls_no_api_route() -> None:
+    """P0 Step 4c: demo-agent は ASTERISM_API_TOKEN を読まず・/api/usage を呼ばず・鍵のヘッダを出さない。"""
+    import pathlib
+
+    src = pathlib.Path(demo.__file__).read_text(encoding="utf-8")
+    code = "\n".join(line for line in src.splitlines() if not line.strip().startswith("#"))
+    for banned in ("ASTERISM_API_TOKEN", "ASTERISM_API_URL", "/api/usage", "X-Asterism-Token", "_post_usage"):
+        assert banned not in code, banned

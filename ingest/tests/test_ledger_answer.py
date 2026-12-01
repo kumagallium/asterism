@@ -144,7 +144,10 @@ def test_symmetric_relation_counts_from_either_end_and_origin_rows_use_origin_ke
     qa, qb = _find(ld, copy, "competitors", "a"), _find(ld, copy, "competitors", "b")
     aa, ab = la.answer(ld, copy, qa), la.answer(ld, copy, qb)
     assert [i["label"] for i in aa["items"]] == ["方法乙"] and [i["label"] for i in ab["items"]] == ["方法甲"]
-    assert aa["items"][0]["uses"] == [{"source": "lab", "key": "o:a|competes|b", "confirmed": False}]
+    assert aa["items"][0]["uses"] == [
+        {"source": "lab", "key": "o:a|competes|b", "confirmed": False, "named": True,
+         "rel": "competes", "from": "a", "to": "b"}
+    ]  # fmt: skip
     assert aa["items"][0]["evidence"] == [] and aa["items"][0]["evidence_total"] == 0
 
 
@@ -218,7 +221,9 @@ def test_summarize_use_and_reply_block() -> None:
     ld = _ledger([_pair("a", "sub", "b"), _pair("c", "sub", "b", confirmed={"at": _AT})])
     ans = la.answer(ld, copy, _find(ld, copy, "kinds", "b"))
     s = la.summarize_use([ans, ans])  # 同じ鍵は 1 度だけ
-    assert s == {"unconfirmed": [{"source": "lab", "key": "a|b"}], "unconfirmed_count": 1,
+    # 文が名前を出す 1 本（primary）は named・関係の 3 つ組を運ぶ（足すだけの欄）
+    assert s == {"unconfirmed": [{"source": "lab", "key": "a|b", "named": True,
+                                  "rel": "sub", "from": "a", "to": "b"}], "unconfirmed_count": 1,
                  "confirmed_count": 1, "conflicts": [], "conflict_count": 0}
     blk = la.reply_block([ans, la.answer(ld, copy, {"op": "kinds", "term": {"id": "zz"}, "text": "t", "name": "lq_x"})])
     assert blk is not None and len(blk["questions"]) == 1 and blk["unconfirmed_count"] == 1
@@ -324,3 +329,18 @@ def test_a_broken_ledger_body_is_skipped_or_dropped_never_raises(tmp_path: Path)
     ledger, copy = got
     assert list(ledger["pairs"]) == ["b|c"] and len(ledger["origin"]) == 1
     assert la.ledger_questions(ledger, copy) is not None  # 落ちない
+
+
+def test_missing_names_only_the_first_five_owners_in_the_sentence() -> None:
+    """「足りない」項目: 文が名前を出す先頭 5 語の分だけ named（残りは名前が出ていない組）。"""
+    rows = [(f"o{i}", f"所有{i}", "class") for i in range(8)]
+    rows += [("x", "試料", "class"), ("p", "密度", "property"), ("e", "端", "class")]
+    copy = KnowledgeCopy(terms=_terms(*rows))
+    ld = _ledger([_pair(f"o{i}", "has_property", "p") for i in range(8)] + [_pair("x", "sub", "e")])
+    ans = la.answer(ld, copy, _find(ld, copy, "missing", "x"))
+    uses = [u for it in ans["items"] for u in it["uses"]]
+    assert len(uses) == 8
+    assert sum(1 for u in uses if u["named"]) == la._OTHERS_MAX
+    s2 = la.summarize_use([ans])
+    assert sum(1 for u in s2["unconfirmed"] if u["named"]) == la._OTHERS_MAX
+    assert sum(1 for u in s2["unconfirmed"] if not u["named"]) == 3

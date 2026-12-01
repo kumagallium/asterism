@@ -31,7 +31,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import importlib.util
-import ipaddress
 import json
 import logging
 import os
@@ -46,26 +45,28 @@ import threading
 import time
 import uuid
 import webbrowser
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
+from asterism import outer_netcheck, record_store, records, substrate
 from asterism import subjects as subjects_mod
-from asterism import substrate
 from asterism.dataset_summary import DEMO_DATASET_ID
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
-from fastapi import APIRouter, Request
+from asterism.record_ticket import RecordTicket
+from asterism.store_role import verify_stores
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse, Response
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
-from asterism_api import appdata, demo_sample, exchange, registry
-from asterism_api.llm_roles import PLAIN_HEADERS, answer_headers
+from asterism_api import appdata, demo_env, demo_sample, exchange, registry
+from asterism_api.demo_relay import create_demo_relay
+from asterism_api.loopback import LOOPBACK_HOST_RE, is_loopback_client
 from asterism_api.mcp_mount import MCP_PATH, attach_mcp
 
 if TYPE_CHECKING:
@@ -165,7 +166,13 @@ def ensure_write_token(home: Path) -> str:
 
 
 def local_env(
-    home: Path, oxigraph_url: str, token: str, *, mcp_url: str | None = None
+    home: Path,
+    oxigraph_url: str,
+    token: str,
+    *,
+    mcp_url: str | None = None,
+    outer_url: str | None = None,
+    outer_net_policy: str | None = None,
 ) -> dict[str, str]:
     """Env defaults for a local run, applied with ``setdefault`` (user wins).
 
@@ -182,7 +189,14 @@ def local_env(
         "CSV2RDF_ERROR_ROOT": str(sources / "errors"),
         "CSV2RDF_JOBS_LOG": str(sources / "jobs.jsonl"),
         "CSV2RDF_REGISTRY_ROOT": str(sources / "registry"),
+        # 内側のストア（今までのストア）。今までの名前も同じ先を指す。
         "CSV2RDF_OXIGRAPH_URL": oxigraph_url,
+        "ASTERISM_INNER_STORE_URL": oxigraph_url,
+        # 外側のストア（公開済みの写し）。起きていないときは入れない（外側なし）。
+        **({"ASTERISM_OUTER_STORE_URL": outer_url} if outer_url else {}),
+        # 外側が外へつなげない物かの確かめの方針（require＝確かめられたときだけ口を開ける・
+        # warn＝開発の形だけ）。指定が無ければ入れない（api の既定＝require）。
+        **({"ASTERISM_OUTER_NET_POLICY": outer_net_policy} if outer_net_policy else {}),
         "ASTERISM_API_TOKEN": token,
         "ASTERISM_EXPOSE_RAW_SPARQL": "1",
         "ASTERISM_ALLOW_PRIVATE_LLM_BASE": "1",
@@ -197,7 +211,40 @@ def local_env(
         # bound, not from the 8765 preference: the settings screen shows this
         # string verbatim, and a confident wrong URL is worse than none.
         **({"ASTERISM_MCP_URL": mcp_url} if mcp_url else {}),
+        # 外側の読むだけの戸口（``<アプリ>/outer`` の ``/query`` だけ）。アプリの外へ MCP（stdio）を
+        # 登録する人は、``ASTERISM_OUTER_DOOR_URL`` にこれを渡す。内側の在りか・外側の更新の口は
+        # 出さない。
+        **(
+            {"ASTERISM_OUTER_DOOR_URL": mcp_url.rsplit("/mcp", 1)[0] + "/outer"}
+            if mcp_url
+            else {}
+        ),
     }
+
+
+# 空・空白だけを「未設定」として扱う名前（鍵）。ほかの設定は、利用者がわざと空にして無効にできる
+# （``ASTERISM_SINGLE_USER=""``・``ASTERISM_ALLOW_PRIVATE_LLM_BASE=""`` など）ので、空は空のまま。
+_EMPTY_MEANS_UNSET = frozenset({"ASTERISM_API_TOKEN"})
+
+
+def demo_agent_env(environ: Any) -> dict[str, str]:
+    """demo-agent の子へ渡す環境。**渡す一覧**（``asterism_api.demo_env``）に在る名前だけを、
+    親の環境から写す。アプリの鍵（``ASTERISM_API_TOKEN``）・鍵のファイル・ゲートの合言葉・
+    ``*_PASSWORD`` など、demo-agent が読まない物は、親の環境にあっても渡らない
+    （除く一覧ではない）。"""
+    return {k: v for k, v in dict(environ).items() if demo_env.passes(k)}
+
+
+def apply_env_defaults(values: dict[str, str], environ: Any) -> None:
+    """``values`` を環境へ入れる。利用者が決めた値が勝つ（空も利用者の決めた値）。ただし鍵
+    （``ASTERISM_API_TOKEN``）だけは、空・空白だけなら未設定として生成した値を使う
+    （空の鍵のままだと、全部の口が 503 になる）。"""
+    for key, value in values.items():
+        if key in _EMPTY_MEANS_UNSET:
+            if not (environ.get(key) or "").strip():
+                environ[key] = value
+        elif key not in environ:
+            environ[key] = value
 
 
 # ---------------------------------------------------------------------------
@@ -234,13 +281,8 @@ class LoopbackTokenInjector:
         await self._app(scope, receive, send)
 
 
-def _is_loopback(client: tuple[str, int] | None) -> bool:
-    if client is None:
-        return False
-    try:
-        return ipaddress.ip_address(client[0]).is_loopback
-    except ValueError:
-        return False
+# 判定は loopback.py の関数（鍵を足す・/mcp を断るのと同じ）
+_is_loopback = is_loopback_client
 
 
 # ---------------------------------------------------------------------------
@@ -249,7 +291,7 @@ def _is_loopback(client: tuple[str, int] | None) -> bool:
 # 窓（Tauri）とブラウザがこのサーバを開くときの名前。``--host`` が無く
 # 127.0.0.1 にしか bind しないので、正規の Host はこの 3 つのどれか（＋ポート）。
 # 文字列として厳密に照らす（URL として解釈すると ``evil@127.0.0.1`` も通る）。
-_LOOPBACK_HOST_RE = re.compile(r"(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?")
+_LOOPBACK_HOST_RE = LOOPBACK_HOST_RE
 # 状態を変えないメソッド。OPTIONS は CORS のプリフライトで、通しても
 # 405 が返るだけ（CORS の許可ヘッダは出さない）＝本番の要求は送られない。
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -410,14 +452,82 @@ def find_oxigraph_binary() -> str | None:
     return shutil.which("oxigraph")
 
 
+OUTER_BIN_ENV = "ASTERISM_OXIGRAPH_OUTER_BIN"
+NET_POLICY_ENV = "ASTERISM_OUTER_NET_POLICY"
+
+
+def resolve_outer_net_policy(environ: Any = None) -> str:
+    """外側の確かめの方針（``require``／``warn``）。
+
+    * 製品の入口（デスクトップの殻）は ``ASTERISM_OUTER_NET_POLICY=require`` を明示して渡し、
+      HTTP クライアントなしの外側用バイナリ（``ASTERISM_OXIGRAPH_OUTER_BIN``）の在りかも渡す。
+    * 明示が無いとき: 外側用バイナリが渡されていれば ``require``（束ねた形）。無ければ ``warn``
+      （手元で ``asterism-local`` を公式の Oxigraph で起こす開発の形）。
+    * 読めない値は ``require``（閉じる側）。
+    """
+    env = os.environ if environ is None else environ
+    raw = (env.get(NET_POLICY_ENV) or "").strip().lower()
+    if raw in (outer_netcheck.POLICY_REQUIRE, outer_netcheck.POLICY_WARN):
+        return raw
+    if raw:
+        return outer_netcheck.POLICY_REQUIRE
+    if (env.get(OUTER_BIN_ENV) or "").strip():
+        return outer_netcheck.POLICY_REQUIRE
+    return outer_netcheck.POLICY_WARN
+
+
+def find_outer_oxigraph_binary(
+    inner_binary: str, policy: str, environ: Any = None
+) -> str | None:
+    """外側の子を起こす Oxigraph。HTTP クライアントなしの物（``ASTERISM_OXIGRAPH_OUTER_BIN``）。
+
+    * 渡されて在る → それ。
+    * 渡されたが無い・渡されていない → ``require`` なら **None**
+      （外側を起こさない＝外側の口は開かない）。``warn``（開発の形）なら、内側と同じ公式の物で
+      起こして警告する。
+    """
+    env = os.environ if environ is None else environ
+    override = (env.get(OUTER_BIN_ENV) or "").strip()
+    if override:
+        path = Path(override).expanduser()
+        if path.is_file():
+            return str(path)
+        logger.error("outer store: %s is set but not a file (%s)", OUTER_BIN_ENV, path.name)
+    if policy == outer_netcheck.POLICY_REQUIRE:
+        logger.error(
+            "outer store: the HTTP-client-less Oxigraph (%s) is required but not available — "
+            "the outer store is not started, so the outer door stays closed",
+            OUTER_BIN_ENV,
+        )
+        return None
+    logger.warning(
+        "outer store: using the same Oxigraph build as the inner store (dev form). It can reach "
+        "other servers with SPARQL SERVICE/LOAD; the bundled app uses a build without an HTTP "
+        "client (set %s to try it)",
+        OUTER_BIN_ENV,
+    )
+    return inner_binary
+
+
 def _free_port() -> int:
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])
 
 
+#: 外側の Oxigraph の問いの時間の上限（秒）。重い問いは、呼び手が諦めても外側で走り続けるため
+#: （契約 §8.1 E8）。**外側は ``--union-default-graph`` を付けて起こさない**（問いの ``FROM`` が
+#: 無視され、全部のグラフが見えてしまう・E5）。``tests/test_outer_launch.py`` で固定する。
+OUTER_QUERY_TIMEOUT_S: int = 60
+
+
 def spawn_oxigraph(
-    binary: str, store_dir: Path, log_path: Path, port: int
+    binary: str,
+    store_dir: Path,
+    log_path: Path,
+    port: int,
+    *,
+    extra_args: Sequence[str] = (),
 ) -> subprocess.Popen[bytes]:
     """Start ``oxigraph serve`` on loopback (fixed argv, no shell)."""
     store_dir.mkdir(parents=True, exist_ok=True)
@@ -429,6 +539,7 @@ def spawn_oxigraph(
         str(store_dir),
         "--bind",
         f"127.0.0.1:{port}",
+        *extra_args,
     ]
     with open(log_path, "ab") as log_file:
         return subprocess.Popen(
@@ -465,6 +576,91 @@ def wait_oxigraph_ready(
     return False
 
 
+def outer_store_args() -> list[str]:
+    """外側の Oxigraph へ付ける引数（時間の上限だけ。``--union-default-graph`` は付けない）。"""
+    return ["--timeout-s", str(OUTER_QUERY_TIMEOUT_S)]
+
+
+def spawn_outer_store(
+    binary: str, home: Path, *, port: int | None = None
+) -> tuple[str | None, subprocess.Popen[bytes] | None]:
+    """外側のストア（2 つ目の Oxigraph）を起こす。起きなければ警告して ``(None, None)``。
+
+    置き場は ``<データの家>/oxigraph_outer``・loopback の別の空きポート。内側（今の
+    ``oxigraph_store``）には触れない。外側が起きなくても、外側なしで続ける（今の動きを変えない）。
+    """
+    try:
+        port = port or _free_port()
+        url = f"http://127.0.0.1:{port}"
+        log = home / "logs" / "oxigraph_outer.log"
+        child = spawn_oxigraph(
+            binary, home / "oxigraph_outer", log, port, extra_args=outer_store_args()
+        )
+    except OSError as exc:
+        logger.warning("outer store: could not start (%s) — continuing without it", exc)
+        return None, None
+    if not wait_oxigraph_ready(url, child):
+        _terminate(child)
+        logger.warning("outer store did not become ready — continuing without it (see %s)", log)
+        return None, None
+    logger.info(
+        "outer store: %s (pid %d, store %s)", url, child.pid, home / "oxigraph_outer"
+    )
+    return url, child
+
+
+class OuterSupervisor:
+    """外側の子が落ちたら、同じポートで起こし直す（落ちている間は、外す向きの操作が失敗する）。
+
+    デスクトップの子は 2 つ（内側・外側）。内側と違い、外側は作り直せる物（内側から決まる）なので、
+    落ちたら見張りが起こし直し、アプリの写す役が次の合わせで追いつく。"""
+
+    def __init__(
+        self,
+        binary: str,
+        home: Path,
+        url: str,
+        child: subprocess.Popen[bytes],
+        *,
+        interval_s: float = 2.0,
+    ) -> None:
+        self._binary = binary
+        self._home = home
+        self._url = url
+        self._port = int(url.rsplit(":", 1)[1])
+        self.child = child
+        self.restarts = 0
+        self._interval = interval_s
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="asterism-outer-watch", daemon=True)
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self._interval):
+            if self.child.poll() is None:
+                continue
+            logger.warning("outer store exited (code %s) — restarting", self.child.returncode)
+            # 終わったと分かった時点で、覚えた「外へつなげない」を無効にする（起こし直すまでの間も、
+            # 古い結果を使わない）。起こし直した後にも、もう 1 度進める
+            # （別の物に替わったかもしれない）。
+            outer_netcheck.note_store_replaced()
+            url, child = spawn_outer_store(self._binary, self._home, port=self._port)
+            if child is None:
+                continue  # 次の周期でもう一度
+            self.child = child
+            self.restarts += 1
+            # 差し替わった物の「外へつなげない」を、覚えたまま信じない（次の確認で取り直す）
+            outer_netcheck.note_store_replaced()
+            logger.info("outer store restarted at %s", url)
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=self._interval + 1.0)
+        _terminate(self.child)
+
+
 def _terminate(process: subprocess.Popen[bytes]) -> None:
     if process.poll() is not None:
         return
@@ -479,17 +675,6 @@ def _terminate(process: subprocess.Popen[bytes]) -> None:
 # ---------------------------------------------------------------------------
 # demo-agent (Ask) child + same-origin /demo relay
 
-_DEMO_FORWARD_HEADERS = frozenset(
-    {
-        "accept",
-        "content-type",
-        "x-api-key",
-        "x-llm-provider",
-        "x-llm-model",
-        "x-llm-api-base",
-        "x-llm-max-tokens",
-    }
-)
 
 
 def find_demo_agent_dir() -> Path | None:
@@ -515,9 +700,10 @@ def find_docling_sidecar_dir() -> Path | None:
 
 
 def ask_dependencies_available() -> bool:
-    """Real-mode Ask lazily imports ``asterism_mcp.tools`` (which pulls fastmcp).
-
-    Neither is a base api dependency — the ``[local]`` extra installs them.
+    """The app's own ``/mcp`` endpoint needs ``asterism_mcp`` + ``fastmcp``; real-mode Ask (the
+    demo-agent child, an INNER process) only needs ``asterism.answer_tools`` (ingest), never
+    ``asterism_mcp``. Neither pair is a base api dependency — the ``[local]`` extra installs them;
+    this check keeps the old, stricter gate so the desktop bundle behaves as before.
     """
     return all(importlib.util.find_spec(name) is not None for name in ("asterism_mcp", "fastmcp"))
 
@@ -569,50 +755,6 @@ def wait_demo_agent_ready(
     return False
 
 
-def create_demo_relay(demo_base_url: str, client: httpx.AsyncClient | None = None) -> APIRouter:
-    """Same-origin ``/demo/*`` relay — the in-process equivalent of prod caddy's
-    ``reverse_proxy /demo/* demo-agent:8090`` (no prefix strip).
-
-    The prod SPA is built with ``VITE_DEMO_AGENT_URL='/'`` and fetches
-    ``/demo/*`` on its own origin; this router forwards those calls to the
-    demo-agent child. Only the Ask contract headers are forwarded — notably
-    NOT the injected ``X-Asterism-Token`` (the child must never receive the
-    write token). ``/demo/ask`` may run several blocking LLM calls with no
-    internal timeout, so the read timeout is unlimited.
-    """
-    http = client or httpx.AsyncClient(
-        base_url=demo_base_url,
-        timeout=httpx.Timeout(connect=5.0, read=None, write=30.0, pool=None),
-    )
-    router = APIRouter()
-
-    @router.api_route("/demo/{path:path}", methods=["GET", "POST"])
-    async def relay(path: str, request: Request) -> Response:
-        headers = {
-            name: value
-            for name, value in request.headers.items()
-            if name.lower() in _DEMO_FORWARD_HEADERS and name.lower() not in PLAIN_HEADERS
-        }
-        # Ask は「答える AI」（design §21）。その組を X-LLM-* に畳んで渡す
-        headers.update(answer_headers(request.headers))
-        body = await request.body()
-        try:
-            upstream = await http.request(
-                request.method,
-                f"/demo/{path}",
-                params=request.url.query or None,
-                content=body or None,
-                headers=headers,
-            )
-        except httpx.HTTPError as exc:
-            return JSONResponse({"error": f"demo-agent unreachable: {exc}"}, status_code=502)
-        return Response(
-            content=upstream.content,
-            status_code=upstream.status_code,
-            media_type=upstream.headers.get("content-type"),
-        )
-
-    return router
 
 
 # ---------------------------------------------------------------------------
@@ -791,6 +933,15 @@ async def _seed_demo_subjects(cfg: Settings, client: Any, graph_iri: str) -> Non
 
 
 async def seed_demo_dataset(home: Path, cfg: Settings, client: Any) -> None:
+    """種まき（記録の札を開いて :func:`_seed_demo_dataset` を呼ぶ）。同梱の見本は機械の処理で、
+    ``rec:origin`` は ``built-in``。"""
+    async with record_store.machine_ticket(
+        client, records.ENTRY_SEED, origin=records.ORIGIN_BUILT_IN
+    ) as ticket:
+        await _seed_demo_dataset(home, cfg, client, ticket)
+
+
+async def _seed_demo_dataset(home: Path, cfg: Settings, client: Any, ticket: RecordTicket) -> None:
     """初回起動で見本データセット「世界の国」を自動で載せる（契約メモ §2）。
 
     ``asterism-local`` の起動後（oxigraph ready・app 構築後）、ブラウザを開く前に
@@ -853,7 +1004,7 @@ async def seed_demo_dataset(home: Path, cfg: Settings, client: Any) -> None:
         )
         return
 
-    await _publish_seeded_sample(home, cfg, client, dataset_id, staged_iri, payload)
+    await _publish_seeded_sample(home, cfg, client, dataset_id, staged_iri, payload, ticket)
 
 
 # 取り込みが見本に振る版の番号。新しいフォルダでは registry.reserve_data_seq が 1 を
@@ -950,7 +1101,13 @@ async def _interrupted_seed(cfg: Settings, client: Any, payload: bytes) -> tuple
 
 
 async def _publish_seeded_sample(
-    home: Path, cfg: Settings, client: Any, dataset_id: str, staged_iri: str, payload: bytes
+    home: Path,
+    cfg: Settings,
+    client: Any,
+    dataset_id: str,
+    staged_iri: str,
+    payload: bytes,
+    ticket: RecordTicket,
 ) -> None:
     """種まきの後半: 取り込んだ見本を公開し、投影 2 つ・スターター主語・印を書く。
 
@@ -977,7 +1134,7 @@ async def _publish_seeded_sample(
         data = registry.load_dataset(cfg.registry_root, dataset_id) or {}
         dataset_key = substrate.canonical_graph_iri(dataset_id)
         alignment = await substrate.alignment_report(client, staged_iri)
-        await substrate.promote_to_canonical(client, dataset_key, staged_iri)
+        await substrate.promote_to_canonical(client, dataset_key, staged_iri, ticket=ticket)
         triples_promoted = int(data.get("meta", {}).get("triple_count") or 0)
         registry.mark_promoted(
             cfg.registry_root,
@@ -1174,6 +1331,11 @@ async def run_startup_sample(home: Path, settings: Settings, client: Any) -> Non
     ``build_local_app`` の中で registry を読んで 1 回だけ登録されるので、種まき・
     入れ替えの後の registry を読ませるため。
     """
+    # 記録: 最初の写し（前から在る物に pre-model）。**どの札よりも先**に行う
+    try:
+        await record_store.first_copy(client)
+    except Exception:
+        logger.warning("record first copy failed (continuing)", exc_info=True)
     try:
         await seed_demo_dataset(home, settings, client)
     except Exception:
@@ -1216,12 +1378,20 @@ def build_local_app(
     """
     from asterism_api.main import Settings, build_app
 
-    if pdf_runtime is not None and settings is None:
-        settings = Settings()  # 書き込みゲートが build_app と同じ設定を見るため
+    if settings is None:
+        settings = Settings()  # 書き込みゲート・/mcp の門が build_app と同じ設定を見るため
     app = build_app(settings, oxigraph_client=oxigraph_client, start_watcher=start_watcher)
     if demo_agent_url is not None:
         app.state.demo_agent_url = demo_agent_url  # チャットの「答えて」の行き先
-        app.include_router(create_demo_relay(demo_agent_url, demo_relay_client))
+        # 環境変数で build_app がもう中継を付けていたら、二重に付けない
+        if not getattr(app.state, "demo_relay_attached", False):
+            app.include_router(
+                create_demo_relay(
+                    demo_agent_url,
+                    demo_relay_client,
+                    on_usage=getattr(app.state, "record_ask_usage", None),
+                )
+            )
     if pdf_runtime is not None:
         from asterism_api.pdf_runtime.routes import create_pdf_runtime_router
 
@@ -1352,8 +1522,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--oxigraph-url",
         default=None,
-        help="use a running Oxigraph instead of spawning one "
-        "(also honored: env CSV2RDF_OXIGRAPH_URL)",
+        help="use a running Oxigraph (the inner store) instead of spawning one "
+        "(also honored: env ASTERISM_INNER_STORE_URL, then CSV2RDF_OXIGRAPH_URL)",
+    )
+    parser.add_argument(
+        "--outer-store-url",
+        default=None,
+        help="the outer store (a running Oxigraph) to use with --oxigraph-url "
+        "(also honored: env ASTERISM_OUTER_STORE_URL). Without it, no outer store "
+        "when the inner store is an external one",
     )
     parser.add_argument(
         "--ui-dist", default=None, help="path to the built SPA (default: repo ui/dist)"
@@ -1397,8 +1574,19 @@ def main(argv: list[str] | None = None) -> int:
 
     token = (os.environ.get("ASTERISM_API_TOKEN") or "").strip() or ensure_write_token(home)
 
-    oxigraph_url = args.oxigraph_url or os.environ.get("CSV2RDF_OXIGRAPH_URL")
+    oxigraph_url = (
+        args.oxigraph_url
+        or (os.environ.get("ASTERISM_INNER_STORE_URL") or "").strip()
+        or os.environ.get("CSV2RDF_OXIGRAPH_URL")
+    )
+    # 外側: 外のストアを指す分岐（--oxigraph-url）では子を起こさず、渡された URL があればそれ。
+    outer_url: str | None = (
+        args.outer_store_url or (os.environ.get("ASTERISM_OUTER_STORE_URL") or "").strip() or None
+    )
+    outer_net_policy = resolve_outer_net_policy()
     child: subprocess.Popen[bytes] | None = None
+    outer_child: subprocess.Popen[bytes] | None = None
+    outer_supervisor: OuterSupervisor | None = None
     if not oxigraph_url:
         binary = find_oxigraph_binary()
         if binary is None:
@@ -1418,10 +1606,27 @@ def main(argv: list[str] | None = None) -> int:
             child.pid,
             home / "oxigraph_store",
         )
+        # 2 つ目の子（外側）。URL が明示されていなければ起こす。起きなければ外側なしで続ける。
+        if not outer_url:
+            outer_binary = find_outer_oxigraph_binary(binary, outer_net_policy)
+            if outer_binary is not None:
+                outer_url, outer_child = spawn_outer_store(outer_binary, home)
+                if outer_child is not None and outer_url:
+                    outer_supervisor = OuterSupervisor(outer_binary, home, outer_url, outer_child)
+                    outer_supervisor.start()
 
     mcp_url = None if args.no_mcp else f"http://127.0.0.1:{args.port}{MCP_PATH}"
-    for key, value in local_env(home, oxigraph_url, token, mcp_url=mcp_url).items():
-        os.environ.setdefault(key, value)
+    apply_env_defaults(
+        local_env(
+            home,
+            oxigraph_url,
+            token,
+            mcp_url=mcp_url,
+            outer_url=outer_url,
+            outer_net_policy=outer_net_policy,
+        ),
+        os.environ,
+    )
 
     ui_dist = find_ui_dist(args.ui_dist)
     if ui_dist is None:
@@ -1443,9 +1648,9 @@ def main(argv: list[str] | None = None) -> int:
             )
         else:
             demo_port = _free_port()
-            child_env = dict(os.environ)
-            # The child's best-effort usage ledger POST targets this api.
-            child_env["ASTERISM_API_URL"] = f"http://127.0.0.1:{args.port}"
+            # 子（demo-agent）にアプリの鍵・api の在りかを渡さない（P0 Step 4c）。使用量は api の
+            # 中継が返事から読んで記録する。
+            child_env = demo_agent_env(os.environ)
             demo_child = spawn_demo_agent(
                 demo_dir, home / "logs" / "demo-agent.log", demo_port, child_env
             )
@@ -1468,6 +1673,14 @@ def main(argv: list[str] | None = None) -> int:
         from asterism_api.main import Settings
 
         settings = Settings()
+
+        # つないだ先の印（内側／外側）を確かめる。種まきが最初の書き込みなので、その前に。
+        # 取り違えていたら何も書かずに止める（子はこの finally で止まる）。
+        try:
+            asyncio.run(verify_stores(oxigraph_url, outer_url))
+        except Exception as exc:
+            logger.error("store role check failed — nothing was written: %s", exc)
+            return 2
 
         # PDF を読み取る部品（Docling サイドカー。ADR desktop-pdf-runtime.md）。
         # 入っていれば、サイドカーの起動待ちは別スレッドで行う＝起動を止めない
@@ -1539,6 +1752,10 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if demo_child is not None:
             _terminate(demo_child)
+        if outer_supervisor is not None:
+            outer_supervisor.stop()
+        elif outer_child is not None:
+            _terminate(outer_child)
         if child is not None:
             _terminate(child)
         # Oxigraph の穏やかな停止を待たせないよう、部品の停止は最後(shutdown は 2 秒ほどで返る)。

@@ -35,7 +35,7 @@ import re
 
 import httpx
 from asterism.exposure import raw_sparql_enabled
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -87,10 +87,11 @@ _LAST_RESORT_PROMPT = (
     "データの裏付けが足りない部分は、その旨をはっきり書いたうえで、一般知識で補ってください。"
 )
 
-# Where to report Ask token usage (the api owns the ledger; demo-agent runs in a
-# separate process). Best-effort: if unset, usage simply isn't recorded.
-_USAGE_API_URL = (os.environ.get("ASTERISM_API_URL") or "").strip().rstrip("/")
-_USAGE_API_TOKEN = os.environ.get("ASTERISM_API_TOKEN")
+# Ask token usage goes to the api's ledger through the api's /demo relay: this agent only
+# puts the usage on its own reply as a header (USAGE_HEADER); the relay (which sits in the
+# api, behind the key) reads it, records it, and drops it before the reply reaches the
+# screen. This agent holds NO api key and calls NO api route (P0 Step 4c).
+USAGE_HEADER = "X-Asterism-Usage"
 
 
 def _server_llm(provider: str | None) -> tuple[str | None, str | None]:
@@ -750,24 +751,14 @@ def _add_openai_usage(acc: dict, u: object) -> None:
     acc["output_tokens"] += getattr(u, "completion_tokens", 0) or 0
 
 
-async def _post_usage(provider: str, model: str, usage: dict) -> None:
-    """Append the Ask call's token usage to the api ledger (best-effort).
+def _set_usage_header(response: Response, provider: str, model: str, usage: dict) -> None:
+    """Put the Ask call's token usage on the reply as a header (see USAGE_HEADER).
 
-    The api owns the usage ledger; demo-agent is a separate process, so it POSTs.
-    No-op if ``ASTERISM_API_URL`` is unset or the call fails — never block the answer."""
-    if not _USAGE_API_URL:
-        return
+    Nothing is sent anywhere from here. No usage (all zero) -> no header."""
     if sum(int(usage.get(k, 0) or 0) for k in usage) <= 0:
         return
-    body = {"feature": "ask", "provider": provider, "model_id": model, **usage}
-    headers = {"Content-Type": "application/json"}
-    if _USAGE_API_TOKEN:
-        headers["X-Asterism-Token"] = _USAGE_API_TOKEN
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as c:
-            await c.post(f"{_USAGE_API_URL}/api/usage", json=body, headers=headers)
-    except Exception:  # best-effort telemetry — never fail the answer on this
-        pass
+    event = {"provider": provider, "model_id": model, **usage}
+    response.headers[USAGE_HEADER] = json.dumps(event, ensure_ascii=True, separators=(",", ":"))
 
 
 # Chat history bounds. The thread lives in the client; we replay only a recent
@@ -947,8 +938,8 @@ async def _llm_answer_via(
     contract and usage is the accumulated token counts (for the ledger). All store
     access is read-only, so the LLM cannot mutate the store.
     """
+    from asterism.answer_tools import schema_summary, sparql_query
     from asterism.query_tools import run_query_tool
-    from asterism_mcp.tools import schema_summary, sparql_query
 
     client = _client()
     schema = await schema_summary(
@@ -1028,7 +1019,7 @@ async def _llm_answer_via(
                         data_warnings.append(warning)
                 return result
             if name == "answer_knowledge_question" and reg_root:
-                from asterism_mcp.tools import answer_knowledge_question
+                from asterism.answer_tools import answer_knowledge_question
 
                 out = await answer_knowledge_question(
                     str(inp.get("tool_name") or ""), client, registry_root=reg_root
@@ -1565,6 +1556,7 @@ async def _typed_answer(question: str) -> dict:
 @app.post("/demo/ask")
 async def ask(
     req: AskRequest,
+    response: Response,
     x_api_key: str | None = Header(default=None),
     x_llm_provider: str | None = Header(default=None),
     x_llm_model: str | None = Header(default=None),
@@ -1619,7 +1611,9 @@ async def ask(
             history=req.history,
         )
         used_model = usage.pop("_model", None)
-        await _post_usage(provider, used_model if isinstance(used_model, str) else model, usage)
+        _set_usage_header(
+            response, provider, used_model if isinstance(used_model, str) else model, usage
+        )
         return answer
 
     # No key: the free, deterministic typed showcase (the example chips). A question
@@ -1645,7 +1639,7 @@ async def provenance(iri: str) -> dict:
     if not _REAL:
         chain = _PROV_FIXTURE.get(iri) or _PROV_FIXTURE[f"{_RES}curve/1-2-3"]
         return {"iri": iri, "chain": chain}
-    from asterism_mcp.tools import provenance_of
+    from asterism.answer_tools import provenance_of
 
     return await provenance_of(iri, _client())
 
@@ -1655,7 +1649,7 @@ async def provenance(iri: str) -> dict:
 # ---------------------------------------------------------------------------
 # /demo/ask above routes deterministically into the starrydata-shaped tools, so
 # it cannot answer over a user-designed schema. The two endpoints below expose
-# the schema-AGNOSTIC core tools (asterism_mcp.tools.schema_summary /
+# the schema-AGNOSTIC core tools (asterism.answer_tools.schema_summary /
 # sparql_query) straight through — no LLM, no starrydata assumptions. They are
 # the foundation the NL->SPARQL escape will sit on next: a future /demo/ask can
 # call schema_summary to learn the vocabulary, have an LLM draft a SELECT, then
@@ -1689,7 +1683,7 @@ async def schema(graph: str | None = None) -> dict:
             "この配備では特定グラフのスキーマ参照は無効です（型付きツールのみ公開）。"
             "ASTERISM_EXPOSE_RAW_SPARQL=1 で有効化できます。",
         )
-    from asterism_mcp.tools import schema_summary
+    from asterism.answer_tools import schema_summary
 
     return await schema_summary(_client(), graph=graph)
 
@@ -1705,7 +1699,7 @@ async def sparql(req: SparqlRequest) -> dict:
         )
     if not _REAL:
         return {"columns": [], "rows": [], "count": 0, "truncated": False, "mode": "mock"}
-    from asterism_mcp.tools import SparqlNotReadOnlyError, sparql_query
+    from asterism.answer_tools import SparqlNotReadOnlyError, sparql_query
 
     try:
         return await sparql_query(req.query, _client(), max_rows=req.max_rows)

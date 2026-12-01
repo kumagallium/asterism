@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Crosswalk hub runtime (ADR crosswalk-hub.md productize ②): read the live store,
 build the hub, write it back.
 
@@ -42,6 +43,7 @@ from asterism.crosswalk_runtime import (
     write_registry_scaffold,
 )
 from asterism.query_tools import lint_query_tool, parse_query_tools
+from asterism.records_testing import testing_ticket as _testing_ticket
 
 XW = "https://kumagallium.github.io/asterism/crosswalk/ontology#"
 PRED = "https://kumagallium.github.io/asterism/x/ontology#comp"
@@ -116,7 +118,7 @@ async def test_build_hub_joins_shared_across_promoted_graphs() -> None:
     client = _DatasetClient(ds)
     cfg = _composition_config([("ds-a", "starrydata"), ("ds-b", "materials_project")])
 
-    out = await build_hub(client, cfg, built_at="2026-06-11T00:00:00+00:00")
+    out = await build_hub(client, cfg, built_at="2026-06-11T00:00:00+00:00", ticket=_testing_ticket())
 
     # Bi2Te3 is shared across BOTH (even across the subscript variant); PbTe isn't.
     assert out.shared["composition"] == ["Bi2Te3"]
@@ -187,7 +189,7 @@ async def test_build_hub_reads_a_language_tagged_value_as_the_same_string() -> N
     client = _DatasetClient(ds)
     cfg = _identity_config([("ds-a", "table"), ("ds-b", "catalog")])
 
-    out = await build_hub(client, cfg, built_at="2026-09-30T00:00:00+00:00")
+    out = await build_hub(client, cfg, built_at="2026-09-30T00:00:00+00:00", ticket=_testing_ticket())
 
     assert sorted(out.shared["name"]) == ["フランス", "日本"]
     assert out.links["name"] == {"table": 2, "catalog": 2}
@@ -209,7 +211,7 @@ async def test_build_hub_reads_a_typed_value_as_the_same_string() -> None:
     client = _DatasetClient(ds)
     cfg = _identity_config([("ds-a", "table"), ("ds-b", "catalog")])
 
-    out = await build_hub(client, cfg, built_at="2026-09-30T00:00:00+00:00")
+    out = await build_hub(client, cfg, built_at="2026-09-30T00:00:00+00:00", ticket=_testing_ticket())
 
     assert out.shared["name"] == ["42"]
     assert out.links["name"] == {"table": 1, "catalog": 1}
@@ -228,7 +230,7 @@ async def test_build_hub_counts_the_same_string_under_two_terms_once() -> None:
     client = _DatasetClient(ds)
     cfg = _identity_config([("ds-a", "table"), ("ds-b", "catalog")])
 
-    out = await build_hub(client, cfg, built_at="2026-09-30T00:00:00+00:00")
+    out = await build_hub(client, cfg, built_at="2026-09-30T00:00:00+00:00", ticket=_testing_ticket())
 
     assert out.shared["name"] == ["日本"]
     assert out.links["name"] == {"table": 1, "catalog": 1}
@@ -247,7 +249,7 @@ async def test_build_hub_never_joins_on_a_non_literal_value() -> None:
     client = _DatasetClient(ds)
     cfg = _identity_config([("ds-a", "table"), ("ds-b", "catalog")])
 
-    out = await build_hub(client, cfg, built_at="2026-09-30T00:00:00+00:00")
+    out = await build_hub(client, cfg, built_at="2026-09-30T00:00:00+00:00", ticket=_testing_ticket())
 
     assert out.shared["name"] == []
     assert out.links["name"] == {}
@@ -270,7 +272,7 @@ async def test_build_hub_concept_labels_overrides_the_hub_classs_rdfs_label() ->
         client,
         cfg,
         built_at="2026-06-11T00:00:00+00:00",
-        concept_labels={"composition": "化学組成"},
+        concept_labels={"composition": "化学組成"}, ticket=_testing_ticket(),
     )
 
     labels = await _values(
@@ -321,10 +323,10 @@ async def test_build_hub_scopes_a_participant_to_its_kind() -> None:
             )
         )
 
-    scoped = await build_hub(client, cfg(str(comp)), built_at="2026-09-03T00:00:00+00:00")
+    scoped = await build_hub(client, cfg(str(comp)), built_at="2026-09-03T00:00:00+00:00", ticket=_testing_ticket())
     assert scoped.shared["composition"] == ["Bi2Te3"]  # the DOI never entered
     assert scoped.links["composition"] == {"a": 1, "b": 1}
-    legacy = await build_hub(client, cfg(None), built_at="2026-09-03T00:00:00+00:00")
+    legacy = await build_hub(client, cfg(None), built_at="2026-09-03T00:00:00+00:00", ticket=_testing_ticket())
     assert legacy.shared["composition"] == ["Bi2Te3", "PbTe"]  # any subject: the DOI too
 
 
@@ -363,7 +365,7 @@ async def test_build_hub_skips_unpromoted_participant() -> None:
     client = _DatasetClient(ds)
     cfg = _composition_config([("ds-a", "a"), ("ds-b", "b")])
 
-    out = await build_hub(client, cfg, built_at="2026-06-11T00:00:00+00:00")
+    out = await build_hub(client, cfg, built_at="2026-06-11T00:00:00+00:00", ticket=_testing_ticket())
 
     assert {p["dataset_id"] for p in out.participants_skipped} == {"ds-b"}
     assert out.shared.get("composition", []) == []  # only one promoted -> nothing shared
@@ -375,7 +377,7 @@ async def test_remove_hub_drops_graph_and_flag() -> None:
     _seed_dataset(ds, "ds-b", [("urn:b1", "Bi2Te3")])
     client = _DatasetClient(ds)
     cfg = _composition_config([("ds-a", "a"), ("ds-b", "b")])
-    await build_hub(client, cfg, built_at="2026-06-11T00:00:00+00:00")
+    await build_hub(client, cfg, built_at="2026-06-11T00:00:00+00:00", ticket=_testing_ticket())
     assert HUB_GRAPH in set(await substrate.canonical_graphs(client))
 
     await remove_hub(client)
@@ -580,7 +582,7 @@ async def test_named_perspective_writes_its_own_graph(tmp_path: Path) -> None:
     cfg = _composition_config([("ds-a", "starrydata"), ("ds-b", "materials_project")])
 
     out = await build_hub(
-        client, cfg, built_at="2026-06-11T00:00:00+00:00", perspective_id="crystal"
+        client, cfg, built_at="2026-06-11T00:00:00+00:00", perspective_id="crystal", ticket=_testing_ticket()
     )
 
     g = crosswalk_graph_iri("crystal")
@@ -627,7 +629,7 @@ async def test_schema_alignment_assert_list_remove() -> None:
         "equivalentClass",
         at="2026-06-11T00:00:00+00:00",
         from_perspective="composition",
-        to_perspective="material",
+        to_perspective="material", ticket=_testing_ticket(),
     )
     assert res["relation"] == "equivalentClass"
     # the semantic owl triple landed in the alignment graph
@@ -643,11 +645,11 @@ async def test_schema_alignment_assert_list_remove() -> None:
     assert listed[0]["from_perspective"] == "composition"
 
     # re-assert is idempotent (still one management node)
-    await assert_alignment(client, a, b, "equivalentClass", at="2026-06-11T01:00:00+00:00")
+    await assert_alignment(client, a, b, "equivalentClass", at="2026-06-11T01:00:00+00:00", ticket=_testing_ticket())
     assert len(await list_alignments(client)) == 1
 
     # remove withdraws both the triple and the provenance node
-    await remove_alignment(client, a, b, "equivalentClass")
+    await remove_alignment(client, a, b, "equivalentClass", ticket=_testing_ticket())
     assert await list_alignments(client) == []
     assert await _count(client, triple) == 0
 
@@ -657,9 +659,9 @@ def test_alignment_rejects_bad_relation_and_iri() -> None:
 
     client = _DatasetClient(rdflib.Dataset())
     with pytest.raises(ValueError):  # relation not in the closed set
-        asyncio.run(assert_alignment(client, f"{XW}A", f"{XW}B", "sameAs", at="t"))
+        asyncio.run(assert_alignment(client, f"{XW}A", f"{XW}B", "sameAs", at="t", ticket=_testing_ticket()))
     with pytest.raises(ValueError):  # not an absolute IRI
-        asyncio.run(assert_alignment(client, "not-an-iri", f"{XW}B", "equivalentClass", at="t"))
+        asyncio.run(assert_alignment(client, "not-an-iri", f"{XW}B", "equivalentClass", at="t", ticket=_testing_ticket()))
 
 
 # --- 線の種類・来歴・循環・混在（共有語 ADR §2.1〜§2.2） ----------------------
@@ -707,7 +709,7 @@ async def test_assert_records_kinds_datasets_and_the_cq() -> None:
     ds, client = _world()
     (sv_cls,) = _shared(ds, "diffraction_point")
     res = await assert_alignment(
-        client, A_CLS, sv_cls, "subClassOf", at=AT, cq="回折点はどこにあるか"
+        client, A_CLS, sv_cls, "subClassOf", at=AT, cq="回折点はどこにあるか", ticket=_testing_ticket()
     )
     assert (res["source_kind"], res["target_kind"]) == ("dataset", "shared")
     assert (res["source_dataset"], res["target_dataset"]) == ("ds-a", None)
@@ -724,7 +726,7 @@ async def test_assert_records_kinds_datasets_and_the_cq() -> None:
     assert "alignTargetDataset" not in rec  # dataset 端のときだけ
 
     # a dataset -> dataset line records BOTH dataset ids; no cq -> no answersCq
-    res2 = await assert_alignment(client, A_CLS, B_CLS, "equivalentClass", at=AT)
+    res2 = await assert_alignment(client, A_CLS, B_CLS, "equivalentClass", at=AT, ticket=_testing_ticket())
     assert (res2["source_dataset"], res2["target_dataset"]) == ("ds-a", "ds-b")
     assert res2["cq"] is None
     listed = {a["alignment_iri"]: a for a in await list_alignments(client)}
@@ -738,12 +740,12 @@ async def test_unminted_shared_term_is_refused_and_nothing_is_written() -> None:
     (minted,) = _shared(ds, "minted")
     for src, tgt in [(A_CLS, SV_NS + "ghost"), (SV_NS + "ghost", B_CLS)]:
         with pytest.raises(ValueError, match="unminted shared term"):
-            await assert_alignment(client, src, tgt, "equivalentClass", at=AT)
+            await assert_alignment(client, src, tgt, "equivalentClass", at=AT, ticket=_testing_ticket())
     assert await _written(client) == 0
     # the minted one is fine, and a standard / unknown end never blocks
-    await assert_alignment(client, A_CLS, minted, "subClassOf", at=AT)
-    await assert_alignment(client, A_CLS, STD, "equivalentClass", at=AT)
-    await assert_alignment(client, "https://nowhere.example/x#Y", STD, "equivalentClass", at=AT)
+    await assert_alignment(client, A_CLS, minted, "subClassOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, A_CLS, STD, "equivalentClass", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, "https://nowhere.example/x#Y", STD, "equivalentClass", at=AT, ticket=_testing_ticket())
 
 
 async def test_class_property_mix_is_a_kind_mismatch() -> None:
@@ -758,54 +760,54 @@ async def test_class_property_mix_is_a_kind_mismatch() -> None:
     ]
     for src, tgt, rel in bad:
         with pytest.raises(ValueError, match="kind mismatch"):
-            await assert_alignment(client, src, tgt, rel, at=AT)
+            await assert_alignment(client, src, tgt, rel, at=AT, ticket=_testing_ticket())
     assert await _written(client) == 0
     # same-kind lines pass; hasQuantityKind (item -> individual) is the exception
-    await assert_alignment(client, A_CLS, sv_cls, "subClassOf", at=AT)
-    await assert_alignment(client, A_PROP, sv_prop, "subPropertyOf", at=AT)
-    await assert_alignment(client, A_PROP, QK, "hasQuantityKind", at=AT)
+    await assert_alignment(client, A_CLS, sv_cls, "subClassOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, A_PROP, sv_prop, "subPropertyOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, A_PROP, QK, "hasQuantityKind", at=AT, ticket=_testing_ticket())
     # an end declared nowhere is undecidable -> allowed
-    await assert_alignment(client, A_CLS, "https://nowhere.example/x#Y", "subClassOf", at=AT)
+    await assert_alignment(client, A_CLS, "https://nowhere.example/x#Y", "subClassOf", at=AT, ticket=_testing_ticket())
 
 
 async def test_a_term_declared_as_both_is_not_a_mismatch() -> None:
     ds, client = _world()
     _onto(ds, "ds-c", [(A_CLS, "property")])  # A_CLS is also a property somewhere
-    await assert_alignment(client, A_CLS, B_CLS, "equivalentClass", at=AT)
-    await assert_alignment(client, A_CLS, B_PROP, "equivalentProperty", at=AT)
+    await assert_alignment(client, A_CLS, B_CLS, "equivalentClass", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, A_CLS, B_PROP, "equivalentProperty", at=AT, ticket=_testing_ticket())
 
 
 async def test_cycle_is_refused_through_subsumption_and_equivalence() -> None:
     ds, client = _world()
     top, mid = _shared(ds, "top", "mid")
-    await assert_alignment(client, A_CLS, mid, "subClassOf", at=AT)
-    await assert_alignment(client, mid, top, "subClassOf", at=AT)
+    await assert_alignment(client, A_CLS, mid, "subClassOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, mid, top, "subClassOf", at=AT, ticket=_testing_ticket())
     for src, tgt in [(top, A_CLS), (mid, A_CLS), (top, mid), (A_CLS, A_CLS)]:
         with pytest.raises(ValueError, match="cycle"):
-            await assert_alignment(client, src, tgt, "subClassOf", at=AT)
+            await assert_alignment(client, src, tgt, "subClassOf", at=AT, ticket=_testing_ticket())
     # ≡ is walked in BOTH directions: B ≡ top (written B -> top) puts B above A_CLS
-    await assert_alignment(client, B_CLS, top, "equivalentClass", at=AT)
+    await assert_alignment(client, B_CLS, top, "equivalentClass", at=AT, ticket=_testing_ticket())
     with pytest.raises(ValueError, match="cycle"):
-        await assert_alignment(client, top, B_CLS, "subClassOf", at=AT)
+        await assert_alignment(client, top, B_CLS, "subClassOf", at=AT, ticket=_testing_ticket())
     # the SAME length-1 re-assertion is idempotent, not a cycle
-    await assert_alignment(client, A_CLS, mid, "subClassOf", at=AT)
+    await assert_alignment(client, A_CLS, mid, "subClassOf", at=AT, ticket=_testing_ticket())
     # ≡ itself is symmetric: no cycle check, both directions may be written
-    await assert_alignment(client, top, B_CLS, "equivalentClass", at=AT)
+    await assert_alignment(client, top, B_CLS, "equivalentClass", at=AT, ticket=_testing_ticket())
     # a diamond (two ways up) is not a cycle
-    await assert_alignment(client, A_CLS, top, "subClassOf", at=AT)
+    await assert_alignment(client, A_CLS, top, "subClassOf", at=AT, ticket=_testing_ticket())
 
 
 async def test_cycle_check_for_properties_uses_the_property_path() -> None:
     ds, client = _world()
     (p,) = _shared(ds, "p", kind="property")
-    await assert_alignment(client, A_PROP, p, "subPropertyOf", at=AT)
-    await assert_alignment(client, B_PROP, A_PROP, "equivalentProperty", at=AT)
+    await assert_alignment(client, A_PROP, p, "subPropertyOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, B_PROP, A_PROP, "equivalentProperty", at=AT, ticket=_testing_ticket())
     with pytest.raises(ValueError, match="cycle"):
-        await assert_alignment(client, p, B_PROP, "subPropertyOf", at=AT)
+        await assert_alignment(client, p, B_PROP, "subPropertyOf", at=AT, ticket=_testing_ticket())
     # a CLASS path is not followed by a property relation
     (c,) = _shared(ds, "c")
-    await assert_alignment(client, A_CLS, c, "subClassOf", at=AT)
-    await assert_alignment(client, c, A_CLS, "equivalentClass", at=AT)  # ≡ unchecked
+    await assert_alignment(client, A_CLS, c, "subClassOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, c, A_CLS, "equivalentClass", at=AT, ticket=_testing_ticket())  # ≡ unchecked
 
 
 async def test_old_rows_get_kinds_at_read_time_and_are_never_broken() -> None:
@@ -830,9 +832,9 @@ async def test_old_rows_get_kinds_at_read_time_and_are_never_broken() -> None:
 async def test_a_recorded_dataset_or_shared_end_that_vanished_is_broken() -> None:
     ds, client = _world()
     (sv_cls,) = _shared(ds, "gone")
-    await assert_alignment(client, A_CLS, sv_cls, "subClassOf", at=AT)
-    await assert_alignment(client, B_CLS, STD, "equivalentClass", at=AT)
-    await assert_alignment(client, "https://nowhere.example/x#Y", STD, "equivalentClass", at=AT)
+    await assert_alignment(client, A_CLS, sv_cls, "subClassOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, B_CLS, STD, "equivalentClass", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, "https://nowhere.example/x#Y", STD, "equivalentClass", at=AT, ticket=_testing_ticket())
     assert [a["broken"] for a in await list_alignments(client)] == [False, False, False]
 
     # the shared term is un-minted behind the line's back
@@ -895,8 +897,8 @@ async def test_list_alignments_perspective_scope_uses_loaded_terms_only(tmp_path
     write_registry_scaffold(tmp_path, cfg, outcome)
     save_config(tmp_path, cfg)
     link = f"{XW}hasComposition"
-    await assert_alignment(client, A_CLS, link, "equivalentClass", at=AT)
-    await assert_alignment(client, A_CLS, B_CLS, "equivalentClass", at=AT)
+    await assert_alignment(client, A_CLS, link, "equivalentClass", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, A_CLS, B_CLS, "equivalentClass", at=AT, ticket=_testing_ticket())
 
     async def sel(**kw) -> set[tuple[str, str]]:
         return {(a["source"], a["target"]) for a in await list_alignments(client, **kw)}
@@ -921,7 +923,7 @@ async def test_list_alignments_scope_branches(tmp_path: Path) -> None:
         ("https://nowhere.example/x#Y", loaded_cls, "subClassOf"),  # unknown -> perspective
     ]
     for src, tgt, rel in lines:
-        await assert_alignment(client, src, tgt, rel, at=AT)
+        await assert_alignment(client, src, tgt, rel, at=AT, ticket=_testing_ticket())
 
     async def sel(**kw) -> set[tuple[str, str]]:
         return {(a["source"], a["target"]) for a in await list_alignments(client, **kw)}
@@ -1022,7 +1024,7 @@ async def test_build_hub_compound_key_joins_on_the_tuple() -> None:
     _seed_phase(ds, "ds-b", [("u:b1", "Pb Te", "rocksalt"), ("u:b2", "SnSe", "Pnma")])
     client = _DatasetClient(ds)
     out = await build_hub(
-        client, parse_config(_phase_config()), built_at="2026-06-14T00:00:00+00:00"
+        client, parse_config(_phase_config()), built_at="2026-06-14T00:00:00+00:00", ticket=_testing_ticket()
     )
 
     # Only (PbTe, rocksalt) is shared by BOTH (composition folds the space in "Pb Te").
@@ -1049,7 +1051,7 @@ async def test_build_hub_compound_key_counts_the_same_strings_under_two_terms_on
     )
     client = _DatasetClient(ds)
     out = await build_hub(
-        client, parse_config(_phase_config()), built_at="2026-09-30T00:00:00+00:00"
+        client, parse_config(_phase_config()), built_at="2026-09-30T00:00:00+00:00", ticket=_testing_ticket()
     )
 
     assert out.shared["phase"] == ["PbTe | rocksalt"]

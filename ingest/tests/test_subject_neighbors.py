@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Tests for ``asterism.subject_tools.subject_neighbors`` (object-cards-ui.md O67).
 
 1 件の隣を 1 段だけ返す読み手。実物の ``pyoxigraph.Store`` で動かす（他の ingest の
@@ -9,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from asterism import subject_tools
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.subject_tools import _label_lookup, subject_facts, subject_neighbors
 from asterism.subjects import normalize_set_spec
 from asterism.substrate import (
@@ -382,7 +384,7 @@ async def test_alignment_graph_is_not_a_neighbour_bundle() -> None:
     client = _client()
     before = await subject_neighbors(client, REGION)
     await assert_alignment(
-        client, WX + "Station", REGION, "equivalentClass", at="2026-10-13T00:00:00+00:00"
+        client, WX + "Station", REGION, "equivalentClass", at="2026-10-13T00:00:00+00:00", ticket=_testing_ticket()
     )
     assert ALIGNMENT_GRAPH in await canonical_graphs(client)
     after = await subject_neighbors(client, REGION)

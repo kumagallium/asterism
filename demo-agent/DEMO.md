@@ -37,21 +37,25 @@ runs in **real mode** (it sees `CSV2RDF_OXIGRAPH_URL`).
 
 ## 3. Ask grounded questions
 
+The compose demo publishes no demo-agent port (it checks no key itself). Ask through the api
+(`localhost:8080/demo/*`), which checks the key (`X-Asterism-Token`, default `local-dev` in the dev
+compose) and relays the call to the demo-agent without the key.
+
 ```bash
 # highest ZT — note the honest exclusion of digitization-error outliers
-curl -s localhost:8090/demo/ask -H 'content-type: application/json' \
+curl -s -H "X-Asterism-Token: ${ASTERISM_API_TOKEN:-local-dev}" localhost:8080/demo/ask -H 'content-type: application/json' \
   -d '{"question":"ZTが最も高い熱電材料は？"}' | jq
 
 # highest Seebeck coefficient
-curl -s localhost:8090/demo/ask -H 'content-type: application/json' \
+curl -s -H "X-Asterism-Token: ${ASTERISM_API_TOKEN:-local-dev}" localhost:8080/demo/ask -H 'content-type: application/json' \
   -d '{"question":"Seebeck係数が最大のサンプルは？"}' | jq
 
 # composition search
-curl -s localhost:8090/demo/ask -H 'content-type: application/json' \
+curl -s -H "X-Asterism-Token: ${ASTERISM_API_TOKEN:-local-dev}" localhost:8080/demo/ask -H 'content-type: application/json' \
   -d '{"question":"Bi2Te3のサンプルはある？"}' | jq
 
 # trace a cited result down its PROV chain (curve -> sample -> paper -> digitization -> ingestion)
-curl -s "localhost:8090/demo/provenance?iri=<curve_iri_from_a_citation>" | jq
+curl -s -H "X-Asterism-Token: ${ASTERISM_API_TOKEN:-local-dev}" "localhost:8080/demo/provenance?iri=<curve_iri_from_a_citation>" | jq
 ```
 
 The UI (owned by the Claude Code session) renders these same `/demo/ask` and

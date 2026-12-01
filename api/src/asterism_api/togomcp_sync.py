@@ -9,16 +9,15 @@ vendored, or patched, and unsetting ``ASTERISM_TOGOMCP_DIR`` disables the
 feature entirely (loose coupling by construction).
 
 Projection, not a byte copy: the registry MIE is authored against the api's
-canonical FROM-merge (GRAPH-less example queries), but togomcp talks to the RAW
-store endpoint where the default graph is empty — republished verbatim, every
-example would return zero rows, which is exactly the stale-example failure trap
-T10 exists to catch. So each (re-)promote pins ``schema_info.endpoint`` /
-``schema_info.graphs`` and injects ``FROM <live-graph>`` into every example
-that declares no dataset of its own (:func:`asterism.substrate.
-scope_query_to_graph`); the published document always names the CURRENT live
-version graph. retract / delete unlist the dataset again (the raw endpoint is a
-second, ungated read surface — see the compose loopback notes — so unlisting is
-best-effort hygiene, not an access revocation).
+canonical FROM-merge (GRAPH-less example queries), but togomcp talks to the outer store's
+read-only door (the compose relay ``oxigraph``). The door reads the whole published scope by
+default, so each (re-)promote pins ``schema_info.endpoint`` / ``schema_info.graphs`` and injects
+``FROM <live-graph>`` into every example that declares no dataset of its own
+(:func:`asterism.substrate.scope_query_to_graph`) — the example then answers about THIS dataset
+only, exactly as before the switch (the door takes the caller's top-level FROM as a product with
+its scope; the live graph is inside it). The published document always names the CURRENT live
+version graph. retract / delete unlist the dataset again (the door reads the outer store only,
+and a withdrawn dataset leaves the outer store first — unlisting is hygiene, not the revocation).
 
 Everything here is best-effort by contract: failures are logged and surfaced in
 the endpoint response, and never fail the promote (the ontology-projection /

@@ -21,7 +21,7 @@ from typing import Any
 import rdflib
 from rdflib import RDF, XSD, Literal, URIRef
 
-from asterism import operation_catalog, substrate
+from asterism import operation_catalog, outer_marks, substrate
 from asterism.crosswalk import XW
 from asterism.relation_store import (
     _ADDED_BY,
@@ -156,8 +156,11 @@ async def seed_builtin(client: Any, *, at: str) -> bool:
     nt = catalog_triples(target, at=at).serialize(format="nt")
     if isinstance(nt, bytes):
         nt = nt.decode()
-    await client.sparql_update(
-        f"{_DELETE_BUILTIN} ;\nINSERT DATA {{ GRAPH <{CATALOG_GRAPH}> {{\n{nt}\n}} }}"
+    await outer_marks.write_update(
+        client,
+        f"{_DELETE_BUILTIN} ;\nINSERT DATA {{ GRAPH <{CATALOG_GRAPH}> {{\n{nt}\n}} }}",
+        [CATALOG_GRAPH],
+        sync=True,
     )
     return True
 

@@ -12,6 +12,7 @@ import { authHeaders } from './authToken'
 import i18n from './i18n'
 import { type LlmCredentials, llmHeaders } from './settings/store'
 
+import { apiFetch } from './apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 export interface CrosswalkParticipant {
@@ -209,14 +210,14 @@ async function asError(res: Response, op: string): Promise<Error> {
 
 /** The persisted crosswalk config + the hub's stats (exists:false when no hub yet). */
 export async function getCrosswalk(): Promise<CrosswalkInfo> {
-  const res = await fetch(`${API_BASE}/api/crosswalk`)
+  const res = await apiFetch(`${API_BASE}/api/crosswalk`)
   if (!res.ok) throw await asError(res, i18n.t('crosswalk:error.ops.fetch'))
   return (await res.json()) as CrosswalkInfo
 }
 
 /** List every crosswalk PERSPECTIVE (the upper ontology is plural). */
 export async function getCrosswalks(): Promise<CrosswalkPerspective[]> {
-  const res = await fetch(`${API_BASE}/api/crosswalks`)
+  const res = await apiFetch(`${API_BASE}/api/crosswalks`)
   if (!res.ok) throw await asError(res, i18n.t('crosswalk:error.ops.fetchList'))
   return ((await res.json()) as { perspectives?: CrosswalkPerspective[] }).perspectives ?? []
 }
@@ -224,7 +225,7 @@ export async function getCrosswalks(): Promise<CrosswalkPerspective[]> {
 /** Build (or rebuild) the DEFAULT (composition) perspective. With a config =
  * author/replace; without = rebuild. */
 export async function buildCrosswalk(config?: CrosswalkConfig): Promise<BuildResult> {
-  const res = await fetch(`${API_BASE}/api/crosswalk/build`, {
+  const res = await apiFetch(`${API_BASE}/api/crosswalk/build`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(config ? { config } : {}),
@@ -241,7 +242,7 @@ export async function buildPerspective(
   config?: CrosswalkConfig,
   name?: string,
 ): Promise<BuildResult> {
-  const res = await fetch(`${API_BASE}/api/crosswalk/${encodeURIComponent(perspectiveId)}/build`, {
+  const res = await apiFetch(`${API_BASE}/api/crosswalk/${encodeURIComponent(perspectiveId)}/build`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ ...(config ? { config } : {}), name: name ?? '' }),
@@ -268,7 +269,7 @@ export async function joinExistingConcept(
     subject_class?: string | null
   }[],
 ): Promise<JoinResult> {
-  const res = await fetch(
+  const res = await apiFetch(
     `${API_BASE}/api/crosswalks/${encodeURIComponent(perspectiveId)}/join`,
     {
       method: 'POST',
@@ -284,7 +285,7 @@ export async function joinExistingConcept(
  *  登録だけで、元のデータセットには触れない — 同じ設定でいつでも作り直せる。
  *  視点間の対応（alignment）は独立した事実なので残る。 */
 export async function deletePerspective(perspectiveId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/crosswalk/${encodeURIComponent(perspectiveId)}`, {
+  const res = await apiFetch(`${API_BASE}/api/crosswalk/${encodeURIComponent(perspectiveId)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   })
@@ -300,7 +301,7 @@ export async function proposeCrosswalkMapping(
   concept: string,
   creds: LlmCredentials | null,
 ): Promise<ProposeResult> {
-  const res = await fetch(`${API_BASE}/api/crosswalk/propose`, {
+  const res = await apiFetch(`${API_BASE}/api/crosswalk/propose`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...llmHeaders(creds), ...authHeaders() },
     // The "why" reasons follow the UI language; predicate IRIs stay verbatim.
@@ -314,7 +315,7 @@ export async function proposeCrosswalkMapping(
  * and named with the design's words — the dropdown's options without an AI
  * (crosswalk-kind-scoped-fields.md). Empty for a dataset that is not promoted. */
 export async function getCrosswalkFields(datasetId: string): Promise<PredicateCandidate[]> {
-  const res = await fetch(`${API_BASE}/api/crosswalk/fields/${encodeURIComponent(datasetId)}`)
+  const res = await apiFetch(`${API_BASE}/api/crosswalk/fields/${encodeURIComponent(datasetId)}`)
   if (!res.ok) throw await asError(res, i18n.t('crosswalk:error.ops.fetch'))
   return ((await res.json()) as { fields?: PredicateCandidate[] }).fields ?? []
 }
@@ -438,7 +439,7 @@ export function discoverCrosswalks(
   },
   options?: { datasetIds?: string[] },
 ): Promise<JobHandle> {
-  return fetch(`${API_BASE}/api/crosswalk/discover`, {
+  return apiFetch(`${API_BASE}/api/crosswalk/discover`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ dataset_ids: options?.datasetIds ?? [] }),
@@ -453,7 +454,7 @@ export function discoverCrosswalks(
  * (read-only). */
 export async function getAlignments(scope?: AlignmentScope): Promise<AlignmentsResult> {
   const qs = scope ? `?scope=${encodeURIComponent(scope)}` : ''
-  const res = await fetch(`${API_BASE}/api/crosswalk/alignments${qs}`)
+  const res = await apiFetch(`${API_BASE}/api/crosswalk/alignments${qs}`)
   if (!res.ok) throw await asError(res, i18n.t('crosswalk:error.ops.fetchAlignments'))
   const j = (await res.json()) as { alignments?: Alignment[]; relations?: string[] }
   return { alignments: j.alignments ?? [], relations: j.relations ?? [] }
@@ -473,7 +474,7 @@ export async function align(
   /** この線を引く理由の問い（CQ）。共有語への線では必要。 */
   cq?: string,
 ): Promise<Alignment> {
-  const res = await fetch(`${API_BASE}/api/crosswalk/align`, {
+  const res = await apiFetch(`${API_BASE}/api/crosswalk/align`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({
@@ -492,7 +493,7 @@ export async function align(
 /** Withdraw a previously asserted alignment (the reversible counterpart of
  * {@link align}). Needs the write-auth token. */
 export async function unalign(source: string, target: string, relation: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/crosswalk/align`, {
+  const res = await apiFetch(`${API_BASE}/api/crosswalk/align`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ source, target, relation, remove: true }),
@@ -506,7 +507,7 @@ export async function previewNormalizer(
   recipe: string[],
   samples: string[],
 ): Promise<{ input: string; output: string }[]> {
-  const res = await fetch(`${API_BASE}/api/crosswalk/normalizer/preview`, {
+  const res = await apiFetch(`${API_BASE}/api/crosswalk/normalizer/preview`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ recipe, samples }),

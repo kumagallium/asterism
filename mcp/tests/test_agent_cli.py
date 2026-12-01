@@ -213,7 +213,7 @@ def test_serve_assembles_env_and_invokes_server_main(
         calls["env_snapshot"] = {
             key: os.environ.get(key)
             for key in (
-                "CSV2RDF_OXIGRAPH_URL",
+                "ASTERISM_OUTER_LOCAL_URL",
                 "CSV2RDF_REGISTRY_ROOT",
                 "ASTERISM_EXPOSE_RAW_SPARQL",
                 "ASTERISM_BUNDLED_TOOLS",
@@ -224,7 +224,7 @@ def test_serve_assembles_env_and_invokes_server_main(
     monkeypatch.setattr(agent_cli, "_server_main", _fake_server_main)
 
     env_keys = (
-        "CSV2RDF_OXIGRAPH_URL",
+        "ASTERISM_OUTER_LOCAL_URL",
         "CSV2RDF_REGISTRY_ROOT",
         "ASTERISM_EXPOSE_RAW_SPARQL",
         "ASTERISM_BUNDLED_TOOLS",
@@ -244,7 +244,7 @@ def test_serve_assembles_env_and_invokes_server_main(
     assert calls["load_facts_url"] == "http://127.0.0.1:9999"
     env_snapshot = calls["env_snapshot"]
     assert env_snapshot == {
-        "CSV2RDF_OXIGRAPH_URL": "http://127.0.0.1:9999",
+        "ASTERISM_OUTER_LOCAL_URL": "http://127.0.0.1:9999",
         "CSV2RDF_REGISTRY_ROOT": str(tmp_path / "tools"),
         "ASTERISM_EXPOSE_RAW_SPARQL": "false",
         "ASTERISM_BUNDLED_TOOLS": "0",
@@ -323,7 +323,7 @@ def test_serve_with_real_oxigraph_loads_facts_and_terminates(
     urls: dict[str, str] = {}
 
     def _fake_server_main(argv: list[str]) -> int:
-        urls["url"] = os.environ["CSV2RDF_OXIGRAPH_URL"]
+        urls["url"] = os.environ["ASTERISM_OUTER_LOCAL_URL"]
         return 0
 
     monkeypatch.setattr(agent_cli, "_server_main", _fake_server_main)

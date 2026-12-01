@@ -20,10 +20,12 @@
 // shows "—" or an explicit empty state rather than a placeholder.
 
 import { fetchProposal, type UpperQuestionsReport } from './api'
+import { fetchOuterStatus, isPreparing } from './outerStatus'
 import { authHeaders } from './authToken'
 import i18n from './i18n'
 import { deriveReuses, localName } from './vocab'
 
+import { apiFetch } from './apiFetch'
 // ---- edit-risk (the layer-distinction signal) -----------------------------
 
 export type EditRisk = 'high' | 'low'
@@ -324,7 +326,7 @@ export interface DatasetRules {
 
 /** The human-readable projection of a dataset's persisted mapping. */
 export async function getDatasetRules(datasetId: string): Promise<DatasetRules> {
-  const res = await fetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/rules`)
+  const res = await apiFetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/rules`)
   if (!res.ok) throw new Error(await _errText(res, 'rules'))
   return (await res.json()) as DatasetRules
 }
@@ -343,7 +345,7 @@ export interface KindCounts {
 }
 
 export async function getKindCounts(): Promise<KindCounts> {
-  const res = await fetch(`${API_BASE}/api/kinds/counts`)
+  const res = await apiFetch(`${API_BASE}/api/kinds/counts`)
   if (!res.ok) throw new Error(await _errText(res, 'kind counts'))
   return (await res.json()) as KindCounts
 }
@@ -353,7 +355,7 @@ export async function getKindCounts(): Promise<KindCounts> {
 export async function getDatasetArtifactContents(
   datasetId: string,
 ): Promise<Record<string, string>> {
-  const res = await fetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}`)
+  const res = await apiFetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}`)
   if (!res.ok) throw new Error(await _errText(res, 'artifacts'))
   const body = (await res.json()) as { artifacts?: Record<string, string> }
   const contents: Record<string, string> = { ...(body.artifacts ?? {}) }
@@ -374,7 +376,7 @@ export interface DatasetHistoryEntry {
 }
 
 export async function getDatasetHistory(datasetId: string): Promise<DatasetHistoryEntry[]> {
-  const res = await fetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/history`)
+  const res = await apiFetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/history`)
   if (!res.ok) throw new Error(await _errText(res, 'history'))
   const body = (await res.json()) as { snapshots?: DatasetHistoryEntry[] }
   return body.snapshots ?? []
@@ -390,7 +392,7 @@ export async function getDatasetHistorySnapshot(
   datasetId: string,
   snapshotId: string,
 ): Promise<DatasetHistorySnapshot> {
-  const res = await fetch(
+  const res = await apiFetch(
     `${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/history/${encodeURIComponent(snapshotId)}`,
   )
   if (!res.ok) throw new Error(await _errText(res, 'history'))
@@ -399,7 +401,7 @@ export async function getDatasetHistorySnapshot(
 
 /** Preview which draft terms are Reuse (in canonical) vs New, before promoting. */
 export async function getAlignment(datasetId: string): Promise<AlignmentReport> {
-  const res = await fetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/alignment`)
+  const res = await apiFetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/alignment`)
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
     throw new Error(`alignment failed (HTTP ${res.status})${detail ? `: ${detail}` : ''}`)
@@ -415,7 +417,7 @@ export async function promoteDataset(
   alignment: AlignmentReport
   upper_questions?: UpperQuestionsReport
 }> {
-  const res = await fetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/promote`, {
+  const res = await apiFetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/promote`, {
     method: 'POST',
     headers: authHeaders(),
   })
@@ -464,7 +466,7 @@ function _detailSentence(body: string): string {
 /** #20 P3: withdraw a promoted dataset from the citable corpus (tombstone, not
  * delete — data + IRIs stay so existing citations keep resolving). */
 export async function retractDataset(datasetId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/retract`, {
+  const res = await apiFetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/retract`, {
     method: 'POST',
     headers: authHeaders(),
   })
@@ -473,7 +475,7 @@ export async function retractDataset(datasetId: string): Promise<void> {
 
 /** #20 P3: undo a retraction — the dataset re-enters the citable scope. */
 export async function reinstateDataset(datasetId: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/reinstate`, {
+  const res = await apiFetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/reinstate`, {
     method: 'POST',
     headers: authHeaders(),
   })
@@ -484,7 +486,7 @@ export async function reinstateDataset(datasetId: string): Promise<void> {
  * (the backend returns 409 otherwise and steers you to retract). */
 export async function deleteDataset(datasetId: string, force = false): Promise<void> {
   const q = force ? '?force=true' : ''
-  const res = await fetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}${q}`, {
+  const res = await apiFetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}${q}`, {
     method: 'DELETE',
     headers: authHeaders(),
   })
@@ -494,7 +496,7 @@ export async function deleteDataset(datasetId: string, force = false): Promise<v
 /** Change a dataset's DISPLAY name only — the id (the IRI seed / data identity) is
  * immutable, so graphs, IRIs and existing citations are untouched. */
 export async function renameDataset(datasetId: string, name: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/rename`, {
+  const res = await apiFetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/rename`, {
     method: 'POST',
     headers: { ...authHeaders(), 'content-type': 'application/json' },
     body: JSON.stringify({ name }),
@@ -524,7 +526,7 @@ export interface AppendResult {
 export async function appendToDataset(datasetId: string, files: File[]): Promise<AppendResult> {
   const form = new FormData()
   for (const file of files) form.append('files', file)
-  const res = await fetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/append`, {
+  const res = await apiFetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/append`, {
     method: 'POST',
     headers: authHeaders(),
     body: form,
@@ -554,7 +556,7 @@ export async function appendDocument(
 ): Promise<DocumentAppendResult> {
   const form = new FormData()
   form.append('file', file)
-  const res = await fetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/documents`, {
+  const res = await apiFetch(`${API_BASE}/api/datasets/${encodeURIComponent(datasetId)}/documents`, {
     method: 'POST',
     headers: authHeaders(),
     body: form,
@@ -700,7 +702,7 @@ function toMapping(meta: DatasetMeta): MappingEntry {
  * GalleryView に用意されたエラー分岐が到達不能になっていた。
  */
 export async function getLiveDatasets(): Promise<LiveDataset[]> {
-  const res = await fetch(`${API_BASE}/api/datasets`)
+  const res = await apiFetch(`${API_BASE}/api/datasets`)
   if (!res.ok) throw new Error(`datasets: HTTP ${res.status}`)
   const body = (await res.json()) as { datasets?: DatasetMeta[] }
   const metas: DatasetMeta[] = Array.isArray(body.datasets) ? body.datasets : []
@@ -711,7 +713,7 @@ export async function getLiveDatasets(): Promise<LiveDataset[]> {
       let mermaid = ''
       let full = meta
       try {
-        const res = await fetch(`${API_BASE}/api/datasets/${encodeURIComponent(meta.id)}`)
+        const res = await apiFetch(`${API_BASE}/api/datasets/${encodeURIComponent(meta.id)}`)
         if (res.ok) {
           const detail = (await res.json()) as {
             meta?: DatasetMeta
@@ -873,7 +875,7 @@ export async function getCatalogDatasets(): Promise<CatalogDataset[]> {
 // so the UI shows "—" rather than a fabricated number.
 async function sparqlScalar(query: string): Promise<number | null> {
   try {
-    const res = await fetch(`${API_BASE}/api/sparql`, {
+    const res = await apiFetch(`${API_BASE}/api/sparql`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ query }),
@@ -897,6 +899,8 @@ export async function getGraphStats(): Promise<{
   facts: number | null
   classes: number | null
   datasets: number
+  /** 公開データの写し（外側のストア）がまだ出来ていない（数は「—」でなく「準備中」と出す） */
+  preparing: boolean
 }> {
   const [facts, classes, datasets] = await Promise.all([
     sparqlScalar('SELECT (COUNT(*) AS ?n) WHERE { ?s ?p ?o }'),
@@ -905,5 +909,5 @@ export async function getGraphStats(): Promise<{
     // Home matches the Catalog (which also hides it).
     getCatalogDatasets().then((d) => d.filter((x) => !x.isCrosswalk).length),
   ])
-  return { facts, classes, datasets }
+  return { facts, classes, datasets, preparing: isPreparing(await fetchOuterStatus()) }
 }

@@ -24,7 +24,7 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from asterism import crosswalk_runtime
+from asterism import crosswalk_runtime, record_store
 from asterism.crosswalk import XW
 from asterism.crosswalk_runtime import (
     RuntimeConcept,
@@ -74,9 +74,10 @@ async def main() -> None:
             if config is None:
                 print("no crosswalk.yaml in the registry; run with --default to bootstrap")
                 return
-        outcome = await crosswalk_runtime.build_hub(
-            client, config, built_at=datetime.now(UTC).isoformat()
-        )
+        async with record_store.machine_ticket(client, "script") as ticket:
+            outcome = await crosswalk_runtime.build_hub(
+                client, config, built_at=datetime.now(UTC).isoformat(), ticket=ticket
+            )
         crosswalk_runtime.write_registry_scaffold(REGISTRY, config, outcome)
         print(f"hub built -> {outcome.hub_graph} ({outcome.triple_count} triples)")
         for concept, keys in outcome.shared.items():

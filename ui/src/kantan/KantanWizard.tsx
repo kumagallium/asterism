@@ -97,6 +97,7 @@ import { IdMoveNotice } from '../IdMoveNotice'
 import { clearIngestJob, loadIngestJob, saveIngestJob } from '../ingestJob'
 import { JobProgress } from '../JobProgress'
 import { useLlmSettings } from '../settings/context'
+import { isClosed, isPreparing, statusWord, useOuterStatus } from '../outerStatus'
 import { usePdfRuntime } from '../pdfRuntime'
 import { fetchInstanceInfo, type WriteGate } from '../settings/instanceApi'
 import { SkeletonGate } from '../SkeletonGate'
@@ -969,6 +970,7 @@ export function KantanWizard({
   const pdfRuntime = usePdfRuntime()
   const { isReady, getActiveCredentials, openSettings, activeUsesServerKey } = useLlmSettings()
 
+  const outerStatus = useOuterStatus()
   const [snap] = useState(loadSnapshot)
   // Restore priority: S5-S9 survive on their persisted dataset id (an S5
   // restore additionally needs the proposal — the chain restarts from it; an
@@ -6593,6 +6595,22 @@ export function KantanWizard({
             <div className="kz-next-card">
               <h4 className="kz-next-title">{t('kantan:s9.shareTitle')}</h4>
               <p className="kz-note kz-prose">{t('kantan:s9.shareBody')}</p>
+              {/* 公開データの写し（外側のストア）が出来るまで、ID のページは「準備中」を返す */}
+              {isPreparing(outerStatus) && (
+                <p className="kz-note kz-prose" role="status">
+                  {t('kantan:s9.sharePreparing')}
+                </p>
+              )}
+              {/* 閉じたまま（待っても開かない）は、「準備中」とは別の一言（状態の語を文の末尾に添える） */}
+              {isClosed(outerStatus) && (
+                <p className="kz-note kz-prose" role="status">
+                  {/* .kz-note は横並び（flex）。文と状態の語を 1 つの子にまとめて、
+                      語が右へ離れて文が狭い幅で折り返すのを防ぐ。 */}
+                  <span>
+                    {t('kantan:s9.shareClosed')} <code>{statusWord(outerStatus)}</code>
+                  </span>
+                </p>
+              )}
               <div className="kz-actions">
                 {/* A button rather than an anchor: the page has no link style
                     of its own, and this belongs with the other actions. */}

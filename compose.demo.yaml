@@ -6,21 +6,26 @@
 #   python scripts/make_demo_subset.py            # once: writes datasets/starrydata/seed/*.ttl
 #   docker compose -f compose.yaml -f compose.demo.yaml up -d --build
 #   # ask a grounded question:
-#   curl -s localhost:8090/demo/ask -H 'content-type: application/json' \
+#   # (through the api, which checks the key — demo-agent has no host port)
+#   curl -s localhost:8080/demo/ask -H "X-Asterism-Token: ${ASTERISM_API_TOKEN:-local-dev}" \
+#     -H 'content-type: application/json' \
 #     -d '{"question":"ZTが最も高い熱電材料は？"}' | jq
 #
 # See demo-agent/DEMO.md for the full runbook.
 
 services:
   # One-shot: wait for Oxigraph, bulk-load the demo seed Turtle, then exit.
+  # compose.yaml has two stores: `oxigraph-inner` (today's store) and `oxigraph-outer` (the
+  # outer store, built from the inner one). The demo-agent is an INNER process (it reads
+  # unconfirmed marks too), so it and this seed loader stay on the inner store.
   oxigraph-seed:
     image: python:3.11-slim
     container_name: asterism_demo_seed
     depends_on:
-      - oxigraph
+      - oxigraph-inner
     volumes:
       - ./datasets/starrydata/seed:/seed:ro
-    command: ["python", "/seed/load.py", "http://oxigraph:7878", "/seed"]
+    command: ["python", "/seed/load.py", "http://oxigraph-inner:7878", "/seed"]
     restart: "no"
 
   # The grounded-answer service (consuming layer; separate from asterism core so
@@ -31,20 +36,24 @@ services:
       dockerfile: demo-agent/Dockerfile
     container_name: asterism_demo_agent
     depends_on:
-      - oxigraph
+      - oxigraph-inner
     environment:
-      CSV2RDF_OXIGRAPH_URL: http://oxigraph:7878
+      # demo-agent はプロセスごと内側（未確認を印つきで返す）。内側のストアを読む。
+      CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       # The standalone demo IS the bundled example content (starrydata etc.) —
       # opt in here. Product deployments leave this unset: Ask then serves only
       # the workbench registry's tools (what the catalog shows).
       ASTERISM_BUNDLED_TOOLS: "1"
-      # Report Ask token usage to the api's ledger (best-effort; omit to disable).
-      # ASTERISM_API_TOKEN must match the api's write token when that route is gated.
-      ASTERISM_API_URL: http://upload-api:8080
-      ASTERISM_API_TOKEN: ${ASTERISM_API_TOKEN:-}
-    ports:
-      # Loopback-only: the demo-agent answers from the live store and (when the
-      # raw escape is enabled) proxies SPARQL. Do not expose it on the LAN over a
-      # store holding unpublished data; it also uses wildcard CORS in dev.
-      - "127.0.0.1:8090:8090"
+      # No api key and no api address here (P0 Step 4c): Ask's token usage rides on the reply
+      # as a header; the api's /demo relay reads it and records it in the api's ledger.
+    # No host port (P0 Step 4c): the demo-agent does not check a key, so nothing outside
+    # the compose network may reach it. The UI and curl go through the api (below),
+    # which checks the key and relays /demo/* here WITHOUT the key.
     restart: unless-stopped
+
+  # The api relays /demo/* to the demo-agent (the key is checked at this door).
+  upload-api:
+    environment:
+      ASTERISM_DEMO_RELAY_URL: http://demo-agent:8090
+    depends_on:
+      - demo-agent

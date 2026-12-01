@@ -4,6 +4,7 @@
 // 認証は authHeaders()。共通の apiFetch は無いので chatApi.ts と同じ作法で書く。
 import { authHeaders } from '../../authToken'
 
+import { apiFetch } from '../../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 /** 取り込み元 1 件（`GET /api/knowledge-imports`）。 */
@@ -113,13 +114,13 @@ async function failure(res: Response): Promise<KnowledgeApiError> {
 }
 
 async function get(path: string, timeoutMs?: number): Promise<unknown> {
-  const res = await fetch(`${API_BASE}${path}`, { headers: authHeaders(), ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) })
+  const res = await apiFetch(`${API_BASE}${path}`, { headers: authHeaders(), ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}) })
   if (!res.ok) throw await failure(res)
   return res.json()
 }
 
 async function post(path: string, body: unknown): Promise<unknown> {
-  const res = await fetch(`${API_BASE}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(body) })
+  const res = await apiFetch(`${API_BASE}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...authHeaders() }, body: JSON.stringify(body) })
   if (!res.ok) throw await failure(res)
   return res.json()
 }
@@ -225,20 +226,42 @@ export async function fetchLedger(info: ImportSource, lang: 'ja' | 'en'): Promis
 export type ReviewAction = 'confirm' | 'unconfirm' | 'reject' | 'restore'
 export const REVIEW_MAX = 50
 
+/** 画面に出していた関係（鍵ごと）。裏側は台帳の今の関係と突き合わせる（確認は、違えばその鍵だけ通さない）。 */
+export interface ShownRelation {
+  rel: string
+  from: string
+  to: string
+}
+export type ShownByKey = Record<string, ShownRelation>
+
+/** 行の値（画面に描いている関係）から、鍵ごとの `shown` を作る。関係の無い行（候補）は入れない。 */
+export function shownOf(rows: readonly LedgerRow[], source: string, keys: readonly string[]): ShownByKey {
+  const out: ShownByKey = {}
+  for (const k of keys) {
+    const r = rows.find((x) => x.source === source && x.key === k)
+    if (r && r.rel) out[k] = { rel: r.rel, from: r.from.id, to: r.to.id }
+  }
+  return out
+}
+
 export interface ReviewResult {
   changed: string[]
   skipped: { key: string; reason: string }[]
+  /** 画面に出した関係が台帳の今の関係と違い、確認しなかった鍵（読み直して、もう一度確かめてもらう）。 */
+  stale?: string[]
   /** 正本に置いた結果（古い裏側なら無し）。 */
   store?: StoreReport | null
 }
 
 /** 確認・確認の取り消し・違う・戻す。1 回に 1〜50 件（超える分は呼び手が分ける。`reviewInChunks`）。 */
-export async function postReview(source: string, action: ReviewAction, keys: string[]): Promise<ReviewResult> {
-  const body = await post(`/api/knowledge-copies/${encodeURIComponent(source)}/relations/review`, { action, keys })
+export async function postReview(source: string, action: ReviewAction, keys: string[], shown?: ShownByKey, unnamed?: string[]): Promise<ReviewResult> {
+  const hasShown = shown && Object.keys(shown).length > 0
+  const body = await post(`/api/knowledge-copies/${encodeURIComponent(source)}/relations/review`, { action, keys, ...(hasShown ? { shown } : {}), ...(unnamed && unnamed.length > 0 ? { unnamed } : {}) })
   const o = isObj(body) ? body : {}
   return {
     changed: Array.isArray(o.changed) ? o.changed.map(String) : [],
     skipped: Array.isArray(o.skipped) ? o.skipped.filter(isObj).map((s) => ({ key: String(s.key ?? ''), reason: String(s.reason ?? '') })) : [],
+    stale: Array.isArray(o.stale) ? o.stale.map(String) : [],
     store: normalizeStoreReport(o.store),
   }
 }
@@ -251,20 +274,22 @@ export function mergeStore(a: StoreReport | null, b: StoreReport | null): StoreR
 }
 
 /** 50 件を超えるときは分けて送る。1 回でも失敗したらそこで投げる（済んだ分は台帳に残る）。 */
-export async function reviewInChunks(source: string, action: ReviewAction, keys: string[]): Promise<ReviewResult> {
-  const out: ReviewResult = { changed: [], skipped: [], store: null }
+export async function reviewInChunks(source: string, action: ReviewAction, keys: string[], shown?: ShownByKey): Promise<ReviewResult> {
+  const out: ReviewResult = { changed: [], skipped: [], stale: [], store: null }
   for (let i = 0; i < keys.length; i += REVIEW_MAX) {
-    const r = await postReview(source, action, keys.slice(i, i + REVIEW_MAX))
+    const chunk = keys.slice(i, i + REVIEW_MAX)
+    const r = await postReview(source, action, chunk, shown ? Object.fromEntries(chunk.flatMap((k) => (shown[k] ? [[k, shown[k]]] : []))) : undefined)
     out.changed.push(...r.changed)
     out.skipped.push(...r.skipped)
+    out.stale?.push(...(r.stale ?? []))
     out.store = mergeStore(out.store ?? null, r.store ?? null)
   }
   return out
 }
 
 /** 候補に関係を付ける。`subject` は組のどちらが主語か（a＝先・b＝後）。検査に落ちたら 422（理由は message）。 */
-export async function postAssign(source: string, key: string, rel: string, subject: 'a' | 'b', lang?: 'ja' | 'en'): Promise<StoreReport | null> {
-  const body = await post(`/api/knowledge-copies/${encodeURIComponent(source)}/relations/assign`, { key, rel, subject, ...(lang ? { lang } : {}) })
+export async function postAssign(source: string, key: string, rel: string, subject: 'a' | 'b', lang?: 'ja' | 'en', shown?: ShownRelation): Promise<StoreReport | null> {
+  const body = await post(`/api/knowledge-copies/${encodeURIComponent(source)}/relations/assign`, { key, rel, subject, ...(lang ? { lang } : {}), ...(shown ? { shown } : {}) })
   return normalizeStoreReport(isObj(body) ? body.store : null)
 }
 

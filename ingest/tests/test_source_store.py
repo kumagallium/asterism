@@ -9,6 +9,7 @@ import pytest
 
 from asterism import operation_catalog, operation_store, relation_catalog, relation_store, substrate
 from asterism import source_store as ss
+from asterism.records_testing import testing_ticket as _testing_ticket
 
 AT = "2026-11-30T00:00:00+00:00"
 
@@ -116,12 +117,12 @@ def test_source_iris_do_not_collide() -> None:
 
 async def test_the_three_catalogs_do_not_mix() -> None:
     client = _Store()
-    await relation_store.seed_builtin(client, at=AT)
+    await relation_store.seed_builtin(client, at=AT, ticket=_testing_ticket())
     await operation_store.seed_builtin(client, at=AT)
     await ss.replace(client, [_row("graphium")], at=AT)
     assert await relation_store.read_catalog(client) == relation_catalog.catalog_to_json()
     assert await operation_store.read_catalog(client) == operation_catalog.catalog_to_json()
-    await relation_store.seed_builtin(client, at=AT)
+    await relation_store.seed_builtin(client, at=AT, ticket=_testing_ticket())
     await operation_store.seed_builtin(client, at=AT)
     assert [r["name"] for r in await ss.read_catalog(client)] == ["graphium"]
     await ss.replace(client, [], at=AT)

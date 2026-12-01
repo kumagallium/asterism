@@ -36,7 +36,7 @@ import yaml
 from rdflib import RDF, RDFS, Literal, URIRef
 from rdflib.namespace import Namespace
 
-from asterism import substrate
+from asterism import outer_marks, substrate
 from asterism.shapes import NodeShape, compile_shapes, shapes_to_shacl
 
 logger = logging.getLogger(__name__)
@@ -874,10 +874,12 @@ async def write_metadata_graph(
     (indistinguishable, on its own, from "the DROP never happened").
     """
     iri = substrate.meta_graph_iri(dataset_id)
-    await substrate.drop_graph(client, iri)
     payload = metadata_turtle(graph).encode("utf-8")
-    try:
-        await client.post_turtle_bytes(payload, graph_iri=iri)
-    except Exception as exc:
-        raise MetadataGraphWriteError(dataset_id, iri, exc) from exc
+    # 外側へ写す物: 印で挟み、書き終えたら外側を合わせる（``asterism-metadata migrate`` も通る）
+    async with outer_marks.writing(client, iri):
+        await substrate.drop_graph(client, iri)
+        try:
+            await client.post_turtle_bytes(payload, graph_iri=iri)
+        except Exception as exc:
+            raise MetadataGraphWriteError(dataset_id, iri, exc) from exc
     return len(graph)

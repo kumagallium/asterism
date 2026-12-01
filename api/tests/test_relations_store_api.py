@@ -11,7 +11,7 @@ from asterism import relation_store, substrate
 from fastapi.testclient import TestClient
 
 from asterism_api.main import build_app
-from tests.test_main import _settings, healthy_client, unreachable_client  # noqa: F401
+from tests.test_main import _AUTH, _settings, healthy_client, unreachable_client  # noqa: F401
 
 # ruff: noqa: F811  — fixtures reused by name.
 
@@ -53,7 +53,7 @@ class _StoreClient:
 def test_startup_seeds_the_catalog_and_store_matches_code(tmp_path: Path) -> None:
     store = _StoreClient()
     app = build_app(_settings(tmp_path), oxigraph_client=store, start_watcher=False)  # type: ignore[arg-type]
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         from_store = client.get("/api/relations", params={"source": "store"})
         from_code = client.get("/api/relations")
     assert from_store.status_code == 200
@@ -67,7 +67,7 @@ def test_second_startup_writes_nothing(tmp_path: Path) -> None:
     seeded = 0
     for n in range(2):
         app = build_app(_settings(tmp_path), oxigraph_client=store, start_watcher=False)  # type: ignore[arg-type]
-        with TestClient(app):
+        with TestClient(app, headers=_AUTH):
             pass
         if n == 0:
             seeded = _count(store, relation_store.CATALOG_GRAPH)
@@ -81,7 +81,7 @@ def _count(store: _StoreClient, graph: str) -> int:
 
 def test_default_source_is_code_and_bad_source_is_rejected(tmp_path: Path, healthy_client) -> None:
     app = build_app(_settings(tmp_path), oxigraph_client=healthy_client, start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         assert client.get("/api/relations").json() == rc.catalog_to_json()
         assert client.get("/api/relations", params={"source": "nope"}).status_code == 422
 
@@ -94,11 +94,11 @@ def test_seed_failure_does_not_stop_startup(
 
     monkeypatch.setattr(relation_store, "seed_builtin", boom)
     app = build_app(_settings(tmp_path), oxigraph_client=unreachable_client, start_watcher=False)
-    with TestClient(app) as client:  # 起動できる
+    with TestClient(app, headers=_AUTH) as client:  # 起動できる
         assert client.get("/api/relations").json() == rc.catalog_to_json()
 
 
 def test_unreachable_store_still_starts(tmp_path: Path, unreachable_client) -> None:
     app = build_app(_settings(tmp_path), oxigraph_client=unreachable_client, start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         assert client.get("/api/relations").status_code == 200

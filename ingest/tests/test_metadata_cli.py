@@ -267,7 +267,8 @@ def test_store_writes_only_promoted_datasets(registry: Path) -> None:
 
     assert code == 1  # ds-badyaml still errors
     # ds-normal is promoted=True -> exactly one drop + one post for it
-    assert len(fake.drops) == 1
+    # 変わった印の更新（書く前と後）は数えない
+    assert len([d for d in fake.drops if "outer-marks" not in d]) == 1
     assert len(fake.posts) == 1
     payload, graph_iri = fake.posts[0]
     assert graph_iri is not None
@@ -475,3 +476,64 @@ def test_store_url_unreachable_does_not_crash(
     lines = _outcome_lines(out)
     assert set(lines) == {"ds-badyaml", "ds-normal", "ds-nomie", "ds-unknown"}
     assert "error" in lines["ds-normal"]
+
+
+# ---------------------------------------------------------------------------
+# 内側のストアの印（最初に確かめる・環境変数が先）
+
+
+def test_apply_with_store_checks_the_inner_role_first_and_stops_on_failure(
+    registry: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from asterism.store_role import StoreRoleError
+
+    calls: list[str] = []
+
+    async def refuse(url: str, outer_url: str | None = None) -> None:
+        calls.append(url)
+        raise StoreRoleError("外側の印がある")
+
+    ran: list[bool] = []
+    monkeypatch.setattr(cli, "verify_stores", refuse)
+    monkeypatch.setattr(cli, "_run", lambda *a, **k: ran.append(True) or 0)
+    monkeypatch.delenv("ASTERISM_INNER_STORE_URL", raising=False)
+    code = cli._main(
+        ["migrate", "--registry", str(registry), "--apply", "--store", "http://store.test:1"]
+    )
+    assert code == 1
+    assert calls == ["http://store.test:1"]
+    assert ran == []  # 何も書きに行っていない
+    assert "store role check failed" in capsys.readouterr().err
+
+
+def test_store_argument_decides_and_the_env_alone_never_touches_the_store(
+    registry: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: dict[str, object] = {}
+
+    async def ok(url: str, outer_url: str | None = None) -> None:
+        seen["verified"] = url
+
+    def fake_run(registry_: Path, **kw: object) -> int:
+        seen["store_url"] = kw["store_url"]
+        return 0
+
+    monkeypatch.setattr(cli, "verify_stores", ok)
+    monkeypatch.setattr(cli, "_run", fake_run)
+    monkeypatch.setenv("ASTERISM_INNER_STORE_URL", "http://inner.test:7878")
+    cli._main(["migrate", "--registry", str(registry), "--apply", "--store", "http://arg.test:1"])
+    assert seen == {"verified": "http://arg.test:1", "store_url": "http://arg.test:1"}  # 引数が先
+    seen.clear()
+    cli._main(["migrate", "--registry", str(registry), "--apply"])
+    assert seen == {"store_url": None}  # 環境変数だけでは、ストアに触れない・確かめにも行かない
+
+
+def test_dry_run_does_not_check_the_store(
+    registry: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def never(url: str, outer_url: str | None = None) -> None:
+        raise AssertionError("dry-run must not touch the store")
+
+    monkeypatch.setattr(cli, "verify_stores", never)
+    monkeypatch.setenv("ASTERISM_INNER_STORE_URL", "http://inner.test:7878")
+    cli._main(["migrate", "--registry", str(registry)])  # 確かめに行けば AssertionError で落ちる

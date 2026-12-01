@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from asterism import knowledge_bundle as kb
+from asterism import record_store, records
 from fastapi import Depends, FastAPI, HTTPException, Request
 
 from asterism_api import registry
@@ -233,7 +234,15 @@ async def _copy(
         merged = {k: v for k, v in merged.items() if v is not None}
         registry.update_meta_atomic(registry_root, dataset_id, {"knowledge_source": merged})
 
-    async with make_http(app, token, {}) as http:
+    # 記録の札: 知識の束の写しの自動公開は、人の確認なしで入る取り込み（機械の札）。
+    # 開いている札の ID を、内部の呼び（自分のルート）が運ぶ。
+    async with contextlib.AsyncExitStack() as stack:
+        ticket = await stack.enter_async_context(
+            record_store.machine_ticket(
+                app.state.client, records.ENTRY_KNOWLEDGE, origin=records.ORIGIN_UNREVIEWED_SOURCE
+            )
+        )
+        http = await stack.enter_async_context(make_http(app, token, {}, ticket=ticket))
         dataset_id = find_copy_dataset(registry_root, source)
         created = dataset_id is None
         body: dict[str, Any] = {"proposal_md": design, "dataset_name": name, "handles": []}

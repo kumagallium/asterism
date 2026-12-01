@@ -3,6 +3,7 @@
 import { authHeaders } from '../../authToken'
 import { type LlmCredentials, llmHeaders } from '../../settings/store'
 
+import { apiFetch } from '../../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 export class ImportApiError extends Error {
@@ -186,7 +187,7 @@ const jsonHeaders = (extra: Record<string, string> = {}): Record<string, string>
 })
 
 export async function listImports(): Promise<ImportSource[]> {
-  const res = await fetch(`${API_BASE}/api/knowledge-imports`, { headers: authHeaders() })
+  const res = await apiFetch(`${API_BASE}/api/knowledge-imports`, { headers: authHeaders() })
   if (!res.ok) throw await fail(res)
   return normalizeSources(await res.json())
 }
@@ -200,7 +201,7 @@ async function jobIdOf(res: Response): Promise<string> {
 
 /** 登録した MCP サーバから束を取って取り込む。202 のジョブ id を返す。 */
 export async function startMcpImport(server: string, lang: 'ja' | 'en', creds: LlmCredentials | null): Promise<string> {
-  const res = await fetch(`${API_BASE}/api/mcp-servers/${encodeURIComponent(server)}/knowledge-import`, {
+  const res = await apiFetch(`${API_BASE}/api/mcp-servers/${encodeURIComponent(server)}/knowledge-import`, {
     method: 'POST',
     headers: jsonHeaders(llmHeaders(creds)),
     body: JSON.stringify({ lang }),
@@ -210,7 +211,7 @@ export async function startMcpImport(server: string, lang: 'ja' | 'en', creds: L
 
 /** 束を渡して取り込む（スクリプト・試験用）。 */
 export async function startBundleImport(source: string, bundle: unknown, lang: 'ja' | 'en', creds: LlmCredentials | null): Promise<string> {
-  const res = await fetch(`${API_BASE}/api/knowledge-imports`, {
+  const res = await apiFetch(`${API_BASE}/api/knowledge-imports`, {
     method: 'POST',
     headers: jsonHeaders(llmHeaders(creds)),
     body: JSON.stringify({ source, bundle, lang }),
@@ -220,7 +221,7 @@ export async function startBundleImport(source: string, bundle: unknown, lang: '
 
 /** 外す。写しを取り下げ、台帳の未確認を消す。 */
 export async function removeImport(source: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/knowledge-imports/${encodeURIComponent(source)}`, {
+  const res = await apiFetch(`${API_BASE}/api/knowledge-imports/${encodeURIComponent(source)}`, {
     method: 'DELETE',
     headers: authHeaders(),
   })

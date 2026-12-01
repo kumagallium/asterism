@@ -29,6 +29,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import csv
+import dataclasses
 import io
 import json
 import logging
@@ -39,9 +40,11 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import httpx
-from asterism import chat_sessions, documents, shared_vocab
+from asterism import chat_sessions, documents, record_store, records, shared_vocab
 from asterism.class_schema import class_labels
 from asterism.mapping_ir_read import read_mapping_ir
+from asterism.outer_mirror import OuterWithdrawError
+from asterism.record_ticket import RecordTicket, carry_headers
 
 from asterism_api import chat_paper, chat_turns, registry
 from asterism_api.upper_routes import dump_upper, load_upper, merge_upper, resolve_property_ref
@@ -478,11 +481,24 @@ def llm_headers_of(headers: Any) -> dict[str, str]:
     return {k: v for k, v in ((h, headers.get(h)) for h in _LLM_HEADERS) if v}
 
 
-def make_http(app: FastAPI, token: str | None, llm_headers: dict[str, str]) -> httpx.AsyncClient:
-    """自分のルートを叩く client。Host は loopback の名前にする（local.py の門を通る）。"""
+def make_http(
+    app: FastAPI,
+    token: str | None,
+    llm_headers: dict[str, str],
+    *,
+    ticket: RecordTicket | None,
+) -> httpx.AsyncClient:
+    """自分のルートを叩く client。Host は loopback の名前にする（local.py の門を通る）。
+
+    ``ticket`` は**必須**（キーワード）。開いている記録の札の ID を、プロセスの中だけの合言葉つきで
+    運ぶ（ルートは新しい札を開かず、この札に乗る）。呼ぶ先のルートが記録の札を開かない
+    （取り込み・設計の道具・却下など）ときだけ ``None`` を明示する。AST の検査で、札の引数の
+    無い呼びを禁じている（``tests/test_make_http_carries_a_ticket.py``）。"""
     headers = dict(llm_headers)
     if token:
         headers["X-Asterism-Token"] = token
+    if ticket is not None:
+        headers.update(carry_headers(ticket))
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://127.0.0.1",
@@ -1053,7 +1069,8 @@ async def run_attach(
     取り込んだデータセットの meta に ``source_paper`` として残し、手番の ``attachment`` にも持つ。
     """
     lang = _lg(lang)
-    http = make_http(app, token, llm_headers)
+    # 取り込み・設計の道具だけを呼ぶ（記録の札を開くルートは呼ばない）
+    http = make_http(app, token, llm_headers, ticket=None)
     ctx = _Ctx(app, cfg, http, lang, emit)
     lock: asyncio.Lock = app.state.themes_lock
     root = cfg.registry_root
@@ -1260,7 +1277,8 @@ async def run_document_attach(
     （:mod:`asterism_api.chat_paper`）、話の下書きに当てる。無い・失敗したら論文だけ（12a のまま）。
     ``on_usage`` = AI を呼んだあとの使用量の記録。"""
     lang = _lg(lang)
-    http = make_http(app, token, llm_headers)
+    # 取り込み・設計の道具だけを呼ぶ（記録の札を開くルートは呼ばない）
+    http = make_http(app, token, llm_headers, ticket=None)
     ctx = _Ctx(app, cfg, http, lang, emit)
     lock: asyncio.Lock = app.state.themes_lock
     root = cfg.registry_root
@@ -1367,6 +1385,8 @@ async def run_document_attach(
                     dismissed=shared_vocab.load_dismissed(root),
                     at=datetime.now(UTC).isoformat(), lang=lang, label=str(st.get("name") or ""),
                 )  # fmt: skip
+            except OuterWithdrawError:
+                raise  # 外側から外せなかった: 握らず上げる（503）
             except Exception:
                 logger.warning("paper propose: could not apply", exc_info=True)
                 turn["reply"]["notes"] = [
@@ -1389,15 +1409,24 @@ async def discard_dataset(
         return True
     if (data.get("meta") or {}).get("promoted"):
         return True
-    http = make_http(app, token, {})
+    client = getattr(app.state, "client", None)
+    # 内部の呼びは機械の札を開いて運ぶ（運ばないと、人の札が開く）
+    ctx = (
+        record_store.machine_ticket(client, records.ENTRY_CHAT)
+        if client is not None
+        else contextlib.nullcontext(None)
+    )
     try:
-        res = await http.delete(f"/api/datasets/{dataset_id}")
-        return res.status_code in (200, 202, 204, 404)
+        async with ctx as ticket:
+            http = make_http(app, token, {}, ticket=ticket)
+            try:
+                res = await http.delete(f"/api/datasets/{dataset_id}")
+                return res.status_code in (200, 202, 204, 404)
+            finally:
+                await http.aclose()
     except Exception:
         logger.warning("attach: discard failed", exc_info=True)
         return False
-    finally:
-        await http.aclose()
 
 
 def interrupted_reply(lang: str) -> dict:
@@ -1428,6 +1457,7 @@ async def confirm_attach(
     llm_headers: dict[str, str],
     token: str | None,
     at: str,
+    ticket: RecordTicket,
 ) -> tuple[dict, dict | None, dict | None]:
     """✓ — 結ぶ列を ``upper.json`` に・``promote``・機械の手番。呼び手が ``themes_lock`` を持つ
     （問いの提案は AI の往復が長いのでここに含めない — :func:`suggest_questions`）。
@@ -1445,10 +1475,15 @@ async def confirm_attach(
         d = (decisions or {}).get(b["column"])
         if d in ("bind", "skip"):
             b["decided"] = d
-    http = make_http(app, token, llm_headers)
+    is_paper = att.get("kind") == "document"
+    # ①: 公開が書く版（と、表の結ぶ列の線）の確かめ。公開の内部の呼びは札を運ぶだけで宣言しない
+    # （「運ばれた札には宣言しない」の決まりは公開のルートの側。札の持ち主＝この ✓ が宣言する）
+    written = await _declare_publish(
+        app, cfg, ticket, att, reply, decisions, at=at, is_paper=is_paper
+    )
+    http = make_http(app, token, llm_headers, ticket=ticket)
     ctx = _Ctx(app, cfg, http, lang, lambda **_: None)
     try:
-        is_paper = att.get("kind") == "document"
         if not is_paper:  # 論文は結ぶ列も公開する名前も無い — promote だけ
             _write_upper(cfg, dataset_id, reply.get("bindings") or [], turn["batch"], at)
             res = await http.post(f"/api/datasets/{dataset_id}/publish-names")
@@ -1464,6 +1499,10 @@ async def confirm_attach(
     except Exception as exc:
         logger.warning("attach publish failed: %s", exc, exc_info=True)
         await http.aclose()
+        # 公開できなかった: ①で書いた確かめは要らない（札が閉じるときに確定させない）
+        if not ticket.leave_pending:  # 旗は書けて meta.json だけ落ちたときは、書きかけのまま残す
+            with contextlib.suppress(Exception):
+                await record_store.discard_written(app.state.client, ticket, written)
         reply["notes"] = [*notes, chat_turns.note("commit_error", text(lang, "commit_error"))]
         return turn, None, None
     await http.aclose()
@@ -1471,6 +1510,85 @@ async def confirm_attach(
     turn["before"] = None
     turn["commit"] = commit
     return turn, commit, followup
+
+
+async def _declare_publish(
+    app: FastAPI,
+    cfg: Settings,
+    ticket: RecordTicket,
+    att: dict,
+    reply: dict,
+    decisions: dict[str, str] | None,
+    *,
+    at: str,
+    is_paper: bool,
+) -> list[str]:
+    """✓ の中の公開の確かめを①で書く（札の持ち主＝この ✓ が宣言する）。返り = 書いた確かめの IRI。
+
+    * 版（表・論文の公開）: 「人が決めた」＋指紋なし（設計を出して指紋を運ぶ形は P1）
+    * 結ぶ列の線（表だけ）: 要求の ``bindings``（画面が出した列ごとの「結ぶ／結ばない」）に
+      載っていて「結ぶ」の列は「人が見て確かめた」。載っていない結ぶ列（機械の既定のまま）は確かめを作らない
+      （公開の副作用の当てはめ＝``machine-added``）。人が選んだか既定のままかは区別できない
+      （画面は全部の列を送る）ので、要求に載った列は見て確かめた扱い
+
+    書けなければ :class:`RecordWriteFailed`（何も書かずに失敗）。人の札でなければ何もしない。"""
+    from asterism import crosswalk_runtime
+    from asterism import record_ticket as rt
+
+    from asterism_api import record_tickets
+
+    if not ticket.is_person:
+        return []
+    dataset_id = str(att.get("dataset_id") or "")
+    data = registry.load_dataset(cfg.registry_root, dataset_id)
+    if data is None:
+        return []
+    meta = data.get("meta") or {}
+    client = app.state.client
+    before = len(ticket.written_confirmations)
+    try:
+        ticket.declare(
+            await record_tickets.design_decision(
+                client,
+                records.VERB_CONFIRM,
+                dataset_id,
+                meta,
+                at,
+                single_user=cfg.single_user,
+                version=meta.get("graph_iri"),
+                basis=records.BASIS_NO_FINGERPRINT,
+            )
+        )
+        if not is_paper:
+            seen_cols = {c for c, d in (decisions or {}).items() if d == "bind"}
+            done: set[str] = set()
+            for b in reply.get("bindings") or []:
+                if b.get("column") not in seen_cols or not b.get("subject") or not b.get("term"):
+                    continue
+                iri = _predicate_iri(data, str(b["subject"]))
+                if not iri:
+                    continue
+                s_, t_ = crosswalk_runtime.canonical_ends("equivalentProperty", iri, b["term"])
+                fact = rt.line_fact(s_, "equivalentProperty", t_)
+                if fact.id in done:
+                    continue
+                done.add(fact.id)
+                ticket.declare(
+                    rt.Declaration(
+                        verb=records.VERB_CONFIRM,
+                        fact=fact,
+                        at=at,
+                        says="relation",
+                        proposer=(records.AGENT_MACHINE, "name-match"),
+                        kind=records.KIND_SEEN_BY_PERSON,
+                        intent=rt.INTENT_WRITE,
+                    )
+                )
+        await record_store.begin(client, ticket)
+    except Exception as exc:
+        logger.warning("chat attach: could not write the record", exc_info=True)
+        raise chat_turns.RecordWriteFailed(str(exc)) from exc
+    return ticket.written_confirmations[before:]
 
 
 def _predicate_iri(data: dict, ref: str) -> str | None:
@@ -1561,7 +1679,7 @@ async def suggest_questions(
     """10a — 公開のあとの問いの提案（AI の失敗・未設定は空）。**ロックの外**で呼ぶ。
     ``screen``: 表は ``"dataset"``・論文は ``"paper"``（10b）。"""
     lang = _lg(lang)
-    http = make_http(app, token, llm_headers)
+    http = make_http(app, token, llm_headers, ticket=None)  # 問いの提案（札を開かない）
     try:
         res = await http.post(
             "/api/consult/suggest-questions",
@@ -1592,21 +1710,36 @@ async def confirm_suggestion(
     *,
     lang: str,
     token: str | None,
+    ticket: RecordTicket,
 ) -> dict | None:
     """機械の手番の ✓ — ``/api/sky/suggestions/apply``。結べたら ``confirmed``、
     結べなければ一言を残して閉じる。"""
     lang = _lg(lang)
-    http = make_http(app, token, {})
+    items = turn["reply"]["suggestions"]
+    # 札の持ち主（この ✓）が確かめを宣言する（運ばれた札の側の apply ルートは宣言を重ねない）。
+    # 先頭 6 件＝見て確かめた／残り＝折りたたみの中（決めた・collapsed）。提案の誰が＝機械
+    written = await _declare_suggestions(app, ticket, items)
+    http = make_http(app, token, {}, ticket=ticket)
     try:
         res = await http.post(
             "/api/sky/suggestions/apply",
-            json={"items": turn["reply"]["suggestions"], "batch": turn["batch"][:100]},
+            json={"items": items, "batch": turn["batch"][:100]},
         )
+    except BaseException:
+        await _drop_suggestions(app, ticket, written)
+        raise
     finally:
         await http.aclose()
     if res.status_code != 200:
+        await _drop_suggestions(app, ticket, written)
         raise chat_turns.TurnRefused(502, text(lang, "commit_error"))
-    applied = int(res.json().get("applied") or 0)
+    body = res.json()
+    applied = int(body.get("applied") or 0)
+    # 候補に無くて落とされた線・断られた線の確かめは取りやめる
+    gone = {int(d["index"]) for d in body.get("dropped") or [] if "index" in d}
+    # 同じ線を指す項目が複数あるときは、1 つでも結べていれば確かめを残す
+    kept = {fid for fid, ixs in _indexes_of(items).items() if any(i not in gone for i in ixs)}
+    await _drop_suggestions(app, ticket, [iri for iri, fid in written.items() if fid not in kept])
     if applied:
         turn["state"] = "confirmed"
         turn["commit"] = {"applied": applied}
@@ -1616,10 +1749,63 @@ async def confirm_suggestion(
     return None
 
 
+def _suggestion_fact_id(item: dict) -> str:
+    from asterism import crosswalk_runtime
+    from asterism import record_ticket as rt
+
+    s_, t_ = crosswalk_runtime.canonical_ends(item["relation"], item["subject"], item["term"])
+    return rt.line_fact(s_, item["relation"], t_).id
+
+
+def _indexes_of(items: list[dict]) -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {}
+    for i, it in enumerate(items):
+        out.setdefault(_suggestion_fact_id(it), []).append(i)
+    return out
+
+
+async def _declare_suggestions(
+    app: FastAPI, ticket: RecordTicket, items: list[dict]
+) -> dict[str, str]:
+    """結べそうな線の確定の確かめを①で書く。返り = ``{確かめの IRI: 線の事実の ID}``。
+    書けなければ :class:`RecordWriteFailed`（何も書かずに失敗）。"""
+    from asterism import record_ticket as rt
+
+    from asterism_api import record_tickets
+    from asterism_api.sky_suggestions_routes import line_declaration
+
+    if not ticket.is_person or not items:
+        return {}
+    at = datetime.now(UTC).isoformat()
+    decls = []
+    first: set[str] = set()
+    for i, it in enumerate(items):
+        d = line_declaration(it["subject"], it["term"], it["relation"], i, at)
+        assert d.fact is not None
+        if d.fact.id in first:
+            continue
+        first.add(d.fact.id)
+        decls.append(dataclasses.replace(d, intent=rt.INTENT_PLACE))
+    try:
+        iris = await record_tickets.decide(app.state.client, ticket, *decls, owner=True)
+    except Exception as exc:
+        logger.warning("chat suggestion: could not write the record", exc_info=True)
+        raise chat_turns.RecordWriteFailed(str(exc)) from exc
+    fids = [d.fact.id for d in decls if d.fact is not None]
+    return dict(zip(iris, fids, strict=False))
+
+
+async def _drop_suggestions(app: FastAPI, ticket: RecordTicket, iris: Any) -> None:
+    """結べなかった線の確かめを取りやめる（失敗は札を書きかけで残し、片づけがストアの姿で決める）。"""
+    from asterism_api import record_tickets
+
+    await record_tickets.drop(app.state.client, ticket, list(iris))
+
+
 async def revert_suggestion(app: FastAPI, turn: dict, *, token: str | None) -> bool:
     """機械の手番の戻す — 外して次から出さない（``/api/sky/suggestions/dismiss``）。
     返り = 成否。失敗（通信・``status`` が 4xx/5xx）なら手番は戻さない（もう一度押せる）。"""
-    http = make_http(app, token, {})
+    http = make_http(app, token, {}, ticket=None)  # 却下（札を開かない）
     try:
         resp = await http.post(
             "/api/sky/suggestions/dismiss", json={"items": turn["reply"]["suggestions"]}

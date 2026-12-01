@@ -91,7 +91,9 @@ def test_pressing_a_question_answers_without_the_ai_or_demo_agent(tmp_path: Path
         assert by["甲"]["confirmed"] is True and by["丙"]["confirmed"] is False
         assert by["甲"]["evidence"] == [{"title": "甲の知見", "source_url": "https://s/1"}]
         assert by["甲"]["evidence_total"] == 2
-        assert led["unconfirmed"] == [{"source": "lab", "key": "b|c"}]
+        assert led["unconfirmed"] == [
+                {"source": "lab", "key": "b|c", "named": True, "rel": "sub", "from": "c", "to": "b"}
+            ]  # 名前が出た組は関係の 3 つ組を運ぶ
         assert led["unconfirmed_count"] == 1 and led["confirmed_count"] == 1
         # 話に残る・履歴は text だけ
         saved = client.get(f"/api/chat/sessions/{sid}").json()["turns"][-1]

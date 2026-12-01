@@ -1,5 +1,6 @@
 import { authHeaders } from '../authToken'
 
+import { apiFetch } from '../apiFetch'
 // 他のクライアントと同じ API ベース（既定は同一オリジン /api・別ホスト配備は VITE_API_URL）
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
@@ -62,13 +63,13 @@ async function failure(res: Response): Promise<Error> {
 }
 
 export async function fetchMcpServers(): Promise<McpServersResponse> {
-  const res = await fetch(`${API_BASE}/api/mcp-servers`, { headers: { ...authHeaders() } })
+  const res = await apiFetch(`${API_BASE}/api/mcp-servers`, { headers: { ...authHeaders() } })
   if (!res.ok) throw await failure(res)
   return (await res.json()) as McpServersResponse
 }
 
 export async function fetchMcpServerTools(name: string): Promise<McpToolInfo[]> {
-  const res = await fetch(`${API_BASE}/api/mcp-servers/${encodeURIComponent(name)}/tools`, {
+  const res = await apiFetch(`${API_BASE}/api/mcp-servers/${encodeURIComponent(name)}/tools`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: '{}',
@@ -93,7 +94,7 @@ export async function locateMcpCommand(
   candidates: string[],
   extra: { fileCandidates?: string[]; dirCandidates?: string[] } = {},
 ): Promise<LocateResult> {
-  const res = await fetch(`${API_BASE}/api/mcp-servers/locate`, {
+  const res = await apiFetch(`${API_BASE}/api/mcp-servers/locate`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({

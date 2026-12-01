@@ -68,6 +68,51 @@ class _FixedPathApp:
         await self._app(scope, receive, send)
 
 
+class _McpDoor:
+    """``/mcp`` の入口の門（P0 Step 4c）。MCP の層に認証は無いので、入口で断る。
+
+    * 単一ユーザーの形（デスクトップ）: 相手が loopback **かつ** ``Host`` が loopback の名前の
+      ときだけ通す。
+      ほかは 403（鍵を持っていても通さない。0.0.0.0 に bind しても LAN から届かない）。
+      判定は「loopback の要求にだけ鍵を足す」のと同じ関数（``loopback.py``）。
+    * それ以外の形: 鍵が要る（無ければ 401）。
+    """
+
+    def __init__(self, app: Any, get_settings: Any) -> None:
+        self._app = app
+        self._get_settings = get_settings
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") in ("http", "websocket"):
+            from starlette.responses import JSONResponse
+
+            from asterism_api.loopback import host_is_loopback, is_loopback_client
+
+            cfg = self._get_settings()
+            refusal: tuple[int, str] | None = None
+            if cfg.single_user:
+                if not (is_loopback_client(scope.get("client")) and host_is_loopback(scope)):
+                    refusal = (403, "このアドレスからは開けません。")
+            else:
+                from asterism_api.main import _write_credential_ok
+
+                hdr = {
+                    k.decode("latin-1").lower(): v.decode("latin-1")
+                    for k, v in scope.get("headers", [])
+                }
+                presented = (hdr.get("authorization"), hdr.get("x-asterism-token"))
+                if not _write_credential_ok(cfg, *presented):
+                    refusal = (401, "利用許可コードが違います")
+            if refusal is not None:
+                if scope["type"] == "http":
+                    body = {"detail": refusal[1]}
+                    await JSONResponse(body, status_code=refusal[0])(scope, receive, send)
+                else:
+                    await send({"type": "websocket.close", "code": 1008})
+                return
+        await self._app(scope, receive, send)
+
+
 def attach_mcp(app: FastAPI, settings: Settings | None = None) -> bool:
     """Mount the MCP streamable-HTTP endpoint on ``app`` at ``/mcp``.
 
@@ -91,32 +136,41 @@ def attach_mcp(app: FastAPI, settings: Settings | None = None) -> bool:
 
     from starlette.routing import Mount, Route
 
-    from asterism_api.main import Settings as SettingsCls
-    from asterism_api.main import _log_job
     from asterism_api.mcp_write_tools import register_write_tools
+    from asterism_api.outer_routes import reader_of
 
-    cfg = settings or SettingsCls()
-    server = build_server()
+    # アプリ内の /mcp の読む道具は、外側のストアを戸口と同じ読み手・同じ範囲で読む
+    # （HTTP は挟まない）。
+    # 外側が出来るまでは、道具の呼び出しが 503「準備中」で失敗する（内側へは読みに行かない）。
+    reader_cache: dict[str, Any] = {}
+
+    def _get_store() -> Any:
+        door = app.state.outer_door
+        if reader_cache.get("door") is not door:
+            reader_cache["door"] = door
+            reader_cache["store"] = reader_of(door)
+        return reader_cache["store"]
+
+    server = build_server(get_store=_get_store)
     # 書き込みツールはアプリ内の /mcp だけ（単独の MCP サーバは読み取り専用のまま）。
-    register_write_tools(
-        server,
-        registry_root=cfg.registry_root,
-        get_client=lambda: app.state.client,
-        get_rebuilder=lambda: getattr(app.state, "crosswalk_rebuilder", None),
-        log_job=lambda record: _log_job(cfg, record),
-        get_app=lambda: app,
-        token=cfg.api_token,
-    )
+    register_write_tools(server, get_app=lambda: app)
     mcp_app = server.http_app(path="/")
+
+    def _settings() -> Settings:
+        from asterism_api.main import Settings as _S
+
+        return settings if settings is not None else _S()
+
+    door = lambda inner: _McpDoor(inner, _settings)  # noqa: E731
 
     app.router.routes.append(
         Route(
             MCP_PATH,
-            endpoint=_FixedPathApp(mcp_app, "/", MCP_PATH),
+            endpoint=door(_FixedPathApp(mcp_app, "/", MCP_PATH)),
             methods=["GET", "POST", "DELETE"],
         )
     )
-    app.router.routes.append(Mount(MCP_PATH, app=mcp_app))
+    app.router.routes.append(Mount(MCP_PATH, app=door(mcp_app)))
 
     outer = app.router.lifespan_context
 

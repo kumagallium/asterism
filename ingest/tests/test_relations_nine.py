@@ -3,7 +3,7 @@
 store は実物の ``rdflib.Dataset``（test_shared_vocab と同じ立て方）。
 """
 
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001, E501
 from __future__ import annotations
 
 import json
@@ -21,6 +21,7 @@ from asterism.crosswalk_runtime import (
     assert_alignment,
     list_alignments,
 )
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.shared_vocab import CQSpec
 
 AT = "2026-10-20T00:00:00+00:00"
@@ -71,18 +72,18 @@ def seeded() -> _Client:
 
 async def _lay(client: _Client, tmp_path: Path) -> None:
     kw = {"at": AT, "drafted_by": "ai", "batch": "b1"}
-    await assert_alignment(client, T("lattice_tc"), T("thermal_conductivity"), "isPartOf", **kw)
-    await assert_alignment(client, T("electronic_tc"), T("thermal_conductivity"), "isPartOf", **kw)
+    await assert_alignment(client, T("lattice_tc"), T("thermal_conductivity"), "isPartOf", **kw, ticket=_testing_ticket())
+    await assert_alignment(client, T("electronic_tc"), T("thermal_conductivity"), "isPartOf", **kw, ticket=_testing_ticket())
     await assert_alignment(
         client,
         T("grain_boundary_scattering"),
         T("lattice_tc"),
         "lowers",
         reason="粒が細かいほど",
-        **kw,
+        **kw, ticket=_testing_ticket(),
     )
-    await assert_alignment(client, T("point_defect"), T("thermal_conductivity"), "lowers", **kw)
-    await assert_alignment(client, T("carrier_concentration"), T("electronic_tc"), "raises", **kw)
+    await assert_alignment(client, T("point_defect"), T("thermal_conductivity"), "lowers", **kw, ticket=_testing_ticket())
+    await assert_alignment(client, T("carrier_concentration"), T("electronic_tc"), "raises", **kw, ticket=_testing_ticket())
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +106,7 @@ async def test_shape_table_per_relation(seeded: _Client) -> None:
     prop2, cls2 = T("lattice_tc"), T("grain_boundary_scattering")
 
     async def put(s: str, t: str, rel: str) -> None:
-        await assert_alignment(seeded, s, t, rel, at=AT)
+        await assert_alignment(seeded, s, t, rel, at=AT, ticket=_testing_ticket())
 
     # lowers / raises / affects: to は項目だけ。from は種類でも項目でもよい
     await put(cls, prop, "lowers")
@@ -134,30 +135,30 @@ async def test_undeclared_or_both_declared_ends_pass(seeded: _Client) -> None:
     both = T("both")
     _declare(seeded, both, "class")
     _declare(seeded, both, "property")
-    await assert_alignment(seeded, T("point_defect"), both, "lowers", at=AT)  # 両方で宣言
+    await assert_alignment(seeded, T("point_defect"), both, "lowers", at=AT, ticket=_testing_ticket())  # 両方で宣言
     # 宣言の無い端（データセットの語など）は通す
-    await assert_alignment(seeded, NS_A + "x", NS_A + "y", "isPartOf", at=AT)
+    await assert_alignment(seeded, NS_A + "x", NS_A + "y", "isPartOf", at=AT, ticket=_testing_ticket())
 
 
 async def test_is_part_of_cycle_refused_but_regulation_cycles_allowed(seeded: _Client) -> None:
     a, b, c = T("lattice_tc"), T("electronic_tc"), T("thermal_conductivity")
-    await assert_alignment(seeded, a, b, "isPartOf", at=AT)
-    await assert_alignment(seeded, b, c, "isPartOf", at=AT)
+    await assert_alignment(seeded, a, b, "isPartOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(seeded, b, c, "isPartOf", at=AT, ticket=_testing_ticket())
     with pytest.raises(ValueError, match="cycle"):
-        await assert_alignment(seeded, c, a, "isPartOf", at=AT)  # 一周
+        await assert_alignment(seeded, c, a, "isPartOf", at=AT, ticket=_testing_ticket())  # 一周
     with pytest.raises(ValueError, match="cycle"):
-        await assert_alignment(seeded, a, a, "isPartOf", at=AT)
+        await assert_alignment(seeded, a, a, "isPartOf", at=AT, ticket=_testing_ticket())
     # 規制系は循環を許す（フィードバックは正当）
-    await assert_alignment(seeded, a, b, "lowers", at=AT)
-    await assert_alignment(seeded, b, a, "lowers", at=AT)
-    await assert_alignment(seeded, a, a, "affects", at=AT)
+    await assert_alignment(seeded, a, b, "lowers", at=AT, ticket=_testing_ticket())
+    await assert_alignment(seeded, b, a, "lowers", at=AT, ticket=_testing_ticket())
+    await assert_alignment(seeded, a, a, "affects", at=AT, ticket=_testing_ticket())
     # sub / eq のあいだでは isPartOf の輪は検査しない（別の述語）
-    await assert_alignment(seeded, c, a, "subPropertyOf", at=AT)
+    await assert_alignment(seeded, c, a, "subPropertyOf", at=AT, ticket=_testing_ticket())
 
 
 async def test_preview_uses_the_same_cycle_table(seeded: _Client, tmp_path: Path) -> None:
     a, b = T("lattice_tc"), T("electronic_tc")
-    await assert_alignment(seeded, a, b, "isPartOf", at=AT)
+    await assert_alignment(seeded, a, b, "isPartOf", at=AT, ticket=_testing_ticket())
     p = await sv.preview_alignment(seeded, tmp_path, b, a, "isPartOf")
     assert (p["valid"], p["reason"]) == (False, "cycle")
     p = await sv.preview_alignment(seeded, tmp_path, b, a, "lowers")
@@ -168,7 +169,7 @@ async def test_preview_uses_the_same_cycle_table(seeded: _Client, tmp_path: Path
 
 async def test_upper_path_is_unchanged_part_of_does_not_wire(seeded: _Client) -> None:
     assert "BFO_0000050" not in sv.UPPER_PATH_CLASS + sv.UPPER_PATH_PROPERTY
-    await assert_alignment(seeded, T("lattice_tc"), T("thermal_conductivity"), "isPartOf", at=AT)
+    await assert_alignment(seeded, T("lattice_tc"), T("thermal_conductivity"), "isPartOf", at=AT, ticket=_testing_ticket())
     counts = await sv.answering_datasets(seeded, [T("thermal_conductivity")])
     assert counts == {T("thermal_conductivity"): 0}  # 公開データが無ければ 0（isPartOf は数えない）
 
@@ -199,7 +200,7 @@ async def test_mint_refuses_a_reserved_slug(slug: str, tmp_path: Path) -> None:
             kind="property",
             label="下げる",
             cqs=[CQSpec("何件か", "values")],
-            at=AT,
+            at=AT, ticket=_testing_ticket(),
         )
 
 
@@ -227,11 +228,11 @@ async def test_provenance_is_written_listed_and_defaults_to_human(seeded: _Clien
         at=AT,
         drafted_by="ai",
         batch="batch-1",
-        reason=long_reason,
+        reason=long_reason, ticket=_testing_ticket(),
     )
     assert out["drafted_by"] == "ai" and out["batch"] == "batch-1"
     assert out["reason"] == "粒が細かい ほど フォノンが散乱される"
-    await assert_alignment(seeded, T("point_defect"), T("lattice_tc"), "lowers", at=AT)  # 既定
+    await assert_alignment(seeded, T("point_defect"), T("lattice_tc"), "lowers", at=AT, ticket=_testing_ticket())  # 既定
     rows = {r["source"]: r for r in await list_alignments(seeded)}
     g = rows[T("grain_boundary_scattering")]
     assert (g["drafted_by"], g["batch"], g["reason"]) == (
@@ -252,14 +253,14 @@ async def test_provenance_is_written_listed_and_defaults_to_human(seeded: _Clien
 async def test_provenance_validation(seeded: _Client) -> None:
     s, t = T("point_defect"), T("lattice_tc")
     with pytest.raises(ValueError, match="drafted_by"):
-        await assert_alignment(seeded, s, t, "lowers", at=AT, drafted_by="robot")
+        await assert_alignment(seeded, s, t, "lowers", at=AT, drafted_by="robot", ticket=_testing_ticket())
     with pytest.raises(ValueError, match="reason"):
-        await assert_alignment(seeded, s, t, "lowers", at=AT, reason="あ" * 201)
-    await assert_alignment(seeded, s, t, "lowers", at=AT, reason="あ" * 200)
+        await assert_alignment(seeded, s, t, "lowers", at=AT, reason="あ" * 201, ticket=_testing_ticket())
+    await assert_alignment(seeded, s, t, "lowers", at=AT, reason="あ" * 200, ticket=_testing_ticket())
     with pytest.raises(ValueError, match="batch"):
-        await assert_alignment(seeded, s, t, "lowers", at=AT, batch="a\nb")
+        await assert_alignment(seeded, s, t, "lowers", at=AT, batch="a\nb", ticket=_testing_ticket())
     # 再び置くと来歴は置き換わる（冪等）
-    await assert_alignment(seeded, s, t, "lowers", at=AT, drafted_by="ai", batch="b2")
+    await assert_alignment(seeded, s, t, "lowers", at=AT, drafted_by="ai", batch="b2", ticket=_testing_ticket())
     rows = [r for r in await list_alignments(seeded) if r["source"] == s]
     assert len(rows) == 1 and rows[0]["drafted_by"] == "ai" and rows[0]["reason"] is None
 

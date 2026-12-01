@@ -15,8 +15,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from asterism import crosswalk_runtime, graph_diff, relation_catalog, themes
+from asterism import crosswalk_runtime, graph_diff, outer_marks, relation_catalog, themes
 from asterism import shared_vocab as sv
+from asterism.outer_mirror import OuterWithdrawError
+from asterism.record_ticket import RecordTicket
 from asterism.shared_vocab import SharedTerm
 
 __all__ = ["apply_removals", "seed_from_theme", "seed_gone", "seed_marks", "sky_removals"]
@@ -266,7 +268,15 @@ def _question_users(root: Any) -> set[str]:
 
 
 async def apply_removals(
-    client: Any, root: Any, theme_id: str, seed: dict, draft: dict, *, lang: str, at: str
+    client: Any,
+    root: Any,
+    theme_id: str,
+    seed: dict,
+    draft: dict,
+    *,
+    lang: str,
+    at: str,
+    ticket: RecordTicket,
 ) -> tuple[dict, list[dict]]:
     """✓ のあと、種にあって下書きに無いものをストアから外す → ``(removed, kept)``。
 
@@ -280,6 +290,7 @@ async def apply_removals(
     gone_terms, gone_lines = seed_gone(seed, draft)
     if not gone_terms and not gone_lines:
         return removed, kept
+    await outer_marks.require_outer(client)  # 外す向き: 外側に届かなければ、何も変える前に失敗
     blocked = _question_users(root) & set(gone_terms)
     for slug in gone_terms:
         if slug in blocked:
@@ -300,7 +311,11 @@ async def apply_removals(
         if iris is None or iris not in have:
             continue
         try:
-            await crosswalk_runtime.remove_alignment(client, iris[0], iris[2], iris[1])
+            await crosswalk_runtime.remove_alignment(
+                client, iris[0], iris[2], iris[1], ticket=ticket
+            )
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず、操作も失敗にする
         except Exception:
             logger.warning("chat seed: remove_alignment failed", exc_info=True)
             continue
@@ -311,11 +326,13 @@ async def apply_removals(
         if slug in blocked:
             continue
         try:
-            await sv.remove_term(client, root, slug)
+            await sv.remove_term(client, root, slug, ticket=ticket)
         except sv.TermNotFound:
             gone_slugs.add(slug)
         except sv.TermHasLines:
             kept.append({"slug": slug, "reason": msg["linked"]})
+        except OuterWithdrawError:
+            raise
         except Exception:
             logger.warning("chat seed: remove_term failed", exc_info=True)
             kept.append({"slug": slug, "reason": msg["failed"]})

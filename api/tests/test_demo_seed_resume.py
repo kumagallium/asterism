@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """前回の種まきが、見本を取り込んだ後・公開する前で止まった環境（``seed_demo_dataset``）。
 
 同梱の本物の見本（``datasets/world/snapshot.tar``）を、本物の取り込み
@@ -17,6 +18,7 @@ from pathlib import Path
 import pytest
 import rdflib
 from asterism import substrate
+from asterism.records_testing import testing_ticket as _testing_ticket
 
 from asterism_api import appdata, local, registry
 from asterism_api.main import Settings
@@ -62,11 +64,13 @@ class _PromoteGate:
         self.calls = 0
         self._real = substrate.promote_to_canonical
 
-    async def __call__(self, client: _StoreClient, dataset_key: str, staged: str) -> str | None:
+    async def __call__(
+        self, client: _StoreClient, dataset_key: str, staged: str, **kw: object
+    ) -> str | None:
         self.calls += 1
         if self.fail:
             raise RuntimeError("injected promote failure")
-        return await self._real(client, dataset_key, staged)
+        return await self._real(client, dataset_key, staged, **kw)
 
 
 class _Env:
@@ -219,7 +223,7 @@ def _ingest_again(env: _Env) -> None:
 
 def _publish_by_hand(env: _Env) -> None:
     key = substrate.canonical_graph_iri(_DATASET_ID)
-    asyncio.run(substrate.promote_to_canonical(env.store, key, _STAGED_IRI))
+    asyncio.run(substrate.promote_to_canonical(env.store, key, _STAGED_IRI, ticket=_testing_ticket()))
     registry.mark_promoted(
         env.cfg.registry_root,
         _DATASET_ID,

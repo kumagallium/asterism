@@ -5,22 +5,44 @@
 #
 #   caddy ──────── TLS + Basic-auth + SPA + routing (the only public surface)
 #     ├─ /api,/jobs ─▶ api (asterism-api: propose/materialize/ingest/promote/sparql)
-#     └─ /demo ──────▶ demo-agent (grounded Ask)
-#   api, demo-agent ─▶ oxigraph (SPARQL store, INTERNAL only — never published)
+#     └─ /demo ──────▶ api (checks the key, then relays to demo-agent — grounded Ask)
+#   api ─▶ demo-agent (the /demo relay; demo-agent is on `data` only — caddy cannot reach it)
+#   api, demo-agent ─▶ oxigraph-inner (inner SPARQL store, INTERNAL only — never published)
+#   api ────────────▶ oxigraph-outer (outer store — copies of published facts, INTERNAL only)
+#   outside readers ▶ oxigraph (read-only relay: /query only) ─▶ api /outer/query (the door)
 #   api ────────────▶ docling (PDF→structure ML sidecar, INTERNAL only)
 #
-# Two networks keep the store off the public edge:
-#   web  = caddy <-> api, demo-agent
-#   data = api, demo-agent <-> oxigraph, docling   (caddy is NOT on this net)
+# Two stores (docs/architecture/proposal-confirmation-model.md §3): the INNER store
+# is today's store, unchanged (it keeps the existing volume `oxigraph-data`, so no
+# data moves); the OUTER store is new (`oxigraph-outer`) and is built from the inner one
+# by api's mirror. Outside readers (togomcp, the standalone MCP, a Crucible-registered MCP)
+# reach the outer facts ONLY through `oxigraph` — a tiny read-only relay that serves /query
+# and forwards it to api's door (/outer/query; the door reads the query, refuses SERVICE, takes the
+# caller's own top-level FROM / FROM NAMED only as a PRODUCT with its published scope — a name
+# outside it is a 400 — and scopes every read to what is published).
 #
-# Secrets/operator config live in `asterism.env` (loaded via env_file). Compose
-# DOES interpolate env_file values, so the bcrypt Basic-auth hash must have its
-# `$` doubled to `$$` in that file (asterism.env.example shows the one-liner that
-# does it). Copy asterism.env.example -> asterism.env and fill it in.
+# Networks keep the stores off the public edge:
+#   web    = caddy <-> api
+#   data   = api, demo-agent <-> oxigraph-inner, docling  (caddy is NOT on this net)
+#   outer  = api <-> oxigraph-outer      (INTERNAL: the outer store; nothing else is on it)
+#   relay  = api <-> oxigraph            (INTERNAL: the relay reaches the door)
+#   reader = oxigraph <-> outside MCPs   (the net an externally registered MCP joins)
 #
-# Build + run ON the x86_64 host (the api/docling images carry amd64 wheels;
-# do not build on an arm64 laptop):
-#   docker compose -f compose.prod.yaml up -d --build
+# Secrets/operator config live in `asterism.env`. Copy asterism.env.example ->
+# asterism.env and fill it in. **Run every compose command with `--env-file asterism.env`**
+# (it feeds the `${...}` below): each service is handed ONLY the secrets it reads, by name
+# (P0 Step 4d). Only the api takes the whole file (`env_file`, it reads dozens of settings),
+# and it blanks the gate secrets it must not hold. `api/tests/test_compose_secrets.py` fixes
+# the per-service list of secrets (a secret not on a service's list fails the test).
+#
+# Build + run on the x86_64 host (the production host is amd64). An arm64 laptop can also
+# build and run these images (checked 2026-12-01; the wheels resolve for arm64), but the
+# production stack is amd64:
+#   docker compose --env-file asterism.env -f compose.prod.yaml up -d --build
+#
+# Always pass `--env-file asterism.env`. `up`/`build`/`config` stop without it (missing
+# variables), but `ps`/`restart`/`stop`/`start`/`down` do NOT: forgetting it on `down` against
+# the old layout stops only caddy.
 #
 # Private Crucible is a SEPARATE compose (its own product) brought up alongside
 # this one on the same host once the product is verified — see the ADR.
@@ -28,16 +50,51 @@
 name: asterism-prod
 
 services:
-  oxigraph:
-    image: ghcr.io/oxigraph/oxigraph:latest
-    container_name: asterism_prod_oxigraph
+  oxigraph-inner:
+    # 内側のストア＝今までのストア。今のボリューム oxigraph-data をそのまま載せる（データを動かさない）。
+    # 版を固定する（`latest` にしない）。外側と同じ版（変数 OXIGRAPH_VERSION・1 か所で決まる）。上げるときは
+    # docs/architecture/oxigraph-upgrade.md の手順に従う。
+    image: ghcr.io/oxigraph/oxigraph:${OXIGRAPH_VERSION:-0.5.13}
+    container_name: asterism_prod_oxigraph_inner
     command: ["serve", "--location", "/data", "--bind", "0.0.0.0:7878"]
     volumes:
       - oxigraph-data:/data
     networks: [data]
     restart: unless-stopped
     # Deliberately NO host port: Oxigraph has no auth and a writable /update
-    # endpoint. Siblings reach it in-network at http://oxigraph:7878.
+    # endpoint. Siblings reach it in-network at http://oxigraph-inner:7878.
+
+  oxigraph-outer:
+    # 外側のストア＝公開済みの写しだけを置く新しいストア（api の写す役が作る）。新しいボリューム。
+    # HTTP クライアントの機能なしで組んだ Oxigraph 0.5.13（SPARQL の SERVICE／LOAD で他のサーバ＝
+    # 内側のストア・api へ届かない・infra/oxigraph-outer/Dockerfile）。公式の image にしない。
+    build:
+      context: infra/oxigraph-outer
+      args:
+        OXIGRAPH_CLI_VERSION: ${OXIGRAPH_VERSION:-0.5.13}
+    image: asterism-oxigraph-outer:${OXIGRAPH_VERSION:-0.5.13}
+    container_name: asterism_prod_oxigraph_outer
+    # 重い問いは呼び手が諦めても走り続けるので時間の上限を付ける。`--union-default-graph` は付けない。
+    command: ["serve", "--location", "/data", "--bind", "0.0.0.0:7878", "--timeout-s", "60"]
+    volumes:
+      - oxigraph-outer-data:/data
+    networks: [outer]
+    restart: unless-stopped
+    # Deliberately NO host port, and on an INTERNAL network with only api: it does not reach
+    # the inner store, and an outside reader cannot reach it (they use the relay below).
+
+  oxigraph:
+    # 外側の読むだけの中継（今までの名前・container 名）。`/query` だけを返し、api の戸口へ流す。
+    image: nginx:1.27-alpine
+    container_name: asterism_prod_oxigraph
+    environment:
+      DOOR_HOST: api:8080
+      NGINX_ENVSUBST_FILTER: DOOR_
+    volumes:
+      - ./infra/outer-relay/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    networks: [relay, reader]
+    depends_on: [api]
+    restart: unless-stopped
 
   docling:
     # PDF→structure ML sidecar (CPU torch, OCR off, concurrency 1). Self-contained
@@ -58,19 +115,33 @@ services:
       context: .
       dockerfile: infra/upload-api/Dockerfile
     container_name: asterism_prod_api
-    env_file: [asterism.env]          # ASTERISM_API_TOKEN (write/design gate)
+    env_file: [asterism.env]          # ASTERISM_API_TOKEN (required: reads + writes; unset -> the api refuses to start)
     environment:
-      CSV2RDF_OXIGRAPH_URL: http://oxigraph:7878
+      # 内側（今までのストア）と外側（公開済みの写し）。内側の印を確かめ、無ければ付ける。
+      # CSV2RDF_OXIGRAPH_URL は今までの名前（ASTERISM_INNER_STORE_URL が先に読まれる）。
+      ASTERISM_INNER_STORE_URL: http://oxigraph-inner:7878
+      ASTERISM_OUTER_STORE_URL: http://oxigraph-outer:7878
+      # 外側の Oxigraph が外へつなげない物（HTTP クライアントなし）と起動のたびに確かめられた
+      # ときだけ、外側の口を開ける（P0 Step 4d）。製品の形は明示して求める。
+      ASTERISM_OUTER_NET_POLICY: require
+      CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       ASTERISM_DOCLING_URL: http://docling:8090
       # Private 本体 UI は raw SPARQL を開ける (ADR store-mcp-split §7)。ホームの統計と
       # 開発者向け SPARQL ページが POST /api/sparql を叩くため、既定の「閉」のままだと
       # 403 になり「事実の数」が出ない。全サイトがセッションゲートの裏なので外には出ない。
       # 外向きに publish する MCP フロントは別プロセスで false のまま (compose.mcp-front.yaml)。
       ASTERISM_EXPOSE_RAW_SPARQL: "1"
+      # /demo/* (Ask) の中継の行き先（P0 Step 4c）。鍵は api の入口で確かめ、demo-agent へは
+      # 鍵を渡さない。demo-agent のポートに直に届く経路は無い（caddy も届かない）。
+      ASTERISM_DEMO_RELAY_URL: http://demo-agent:8090
+      # api は gate の 2 つ（authgate だけが要る）を持たない。env_file（asterism.env）に在っても空にして
+      # 上書きする（environment は env_file に勝つ）。
+      ASTERISM_GATE_PASSWORD: ""
+      ASTERISM_GATE_SECRET: ""
     volumes:
       - asterism-data:/data/sources    # registry + sources + jobs + append inbox
-    depends_on: [oxigraph]
-    networks: [web, data]
+    depends_on: [oxigraph-inner, oxigraph-outer]
+    networks: [web, data, outer, relay]
     restart: unless-stopped
 
   demo-agent:
@@ -81,9 +152,24 @@ services:
       context: .
       dockerfile: demo-agent/Dockerfile
     container_name: asterism_prod_demo_agent
-    env_file: [asterism.env]          # ASTERISM_DEMO_CORS_ORIGINS
+    # env_file で丸ごと渡さない（gate の 2 つなどが入ってしまう）。demo-agent のコードが読む名前だけを
+    # 名指しで渡す（値の無い行＝`--env-file asterism.env` に在れば渡し、無ければ渡さない）。
     environment:
-      CSV2RDF_OXIGRAPH_URL: http://oxigraph:7878
+      ASTERISM_DEMO_CORS_ORIGINS:
+      ASTERISM_BUNDLED_TOOLS:
+      ASTERISM_LLM_KEY_ANTHROPIC:
+      ASTERISM_LLM_KEY_OPENAI:
+      ASTERISM_LLM_KEY_OPENAI_COMPATIBLE:
+      ASTERISM_ASK_MODEL:
+      ASTERISM_OPENAI_ASK_MODEL:
+      ASTERISM_GEMINI_ASK_MODEL:
+      ASTERISM_COPILOT_ASK_MODEL:
+      ASTERISM_LLM_TIMEOUT_SECONDS:
+      ASTERISM_LLM_MAX_RETRIES:
+      ASTERISM_LLM_STREAM:
+      ASTERISM_IRI_BASE:
+      # demo-agent はプロセスごと内側（未確認を印つきで返す）。内側のストアを読む。
+      CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       CSV2RDF_REGISTRY_ROOT: /data/sources/registry
       # かつては「Ask は typed tools のみ」と意図的に渡していなかった（無認証の
       # 公開デモを想定した安全側）。このサイトは全体がセッションゲートの裏で、
@@ -94,10 +180,16 @@ services:
       # single-user 起動は最初から "1"（asterism_api.local）— 本番だけが閉じて
       # いた非対称を解消する。外向き MCP フロントは今までどおり false。
       ASTERISM_EXPOSE_RAW_SPARQL: "1"
+      # demo-agent は api の鍵を持たない（P0 Step 4c）。env_file（asterism.env）に鍵が在っても、ここで
+      # 空にして上書きする（environment は env_file に勝つ）。使用量は api の中継が返事から記録する。
+      ASTERISM_API_TOKEN: ""
+      ASTERISM_API_URL: ""
     volumes:
       - asterism-data:/data/sources:ro
-    depends_on: [oxigraph]
-    networks: [web, data]
+    depends_on: [oxigraph-inner]
+    # `data` だけ（api と同じ網）。caddy の網（web）には載せない: 画面からの /demo/* は
+    # api の入口（鍵を確かめる）を通り、demo-agent に直に届く経路を残さない（C17）。
+    networks: [data]
     restart: unless-stopped
 
   authgate:
@@ -106,7 +198,11 @@ services:
     build:
       context: infra/authgate
     container_name: asterism_prod_authgate
-    env_file: [asterism.env]          # ASTERISM_GATE_PASSWORD, ASTERISM_GATE_SECRET
+    # gate の 2 つ（と任意の寿命）だけを渡す。api の鍵・LLM の鍵は渡さない。
+    environment:
+      ASTERISM_GATE_PASSWORD: ${ASTERISM_GATE_PASSWORD:?set ASTERISM_GATE_PASSWORD in asterism.env and pass --env-file asterism.env}
+      ASTERISM_GATE_SECRET: ${ASTERISM_GATE_SECRET:?set ASTERISM_GATE_SECRET in asterism.env and pass --env-file asterism.env}
+      ASTERISM_GATE_TTL: ${ASTERISM_GATE_TTL:-604800}
     networks: [web]
     restart: unless-stopped
 
@@ -116,7 +212,13 @@ services:
       context: .
       dockerfile: infra/caddy/Dockerfile
     container_name: asterism_prod_caddy
-    env_file: [asterism.env]          # ASTERISM_DOMAIN / TLS_EMAIL
+    # Caddyfile が読む名前だけ（ドメイン・TLS のメール・api へ足す鍵・匿名の ID 解決の印）。gate の 2 つと
+    # LLM の鍵は渡さない。
+    environment:
+      ASTERISM_DOMAIN: ${ASTERISM_DOMAIN:?set ASTERISM_DOMAIN in asterism.env and pass --env-file asterism.env}
+      ASTERISM_TLS_EMAIL: ${ASTERISM_TLS_EMAIL:-internal}
+      ASTERISM_API_TOKEN: ${ASTERISM_API_TOKEN:?set ASTERISM_API_TOKEN in asterism.env and pass --env-file asterism.env}
+      ASTERISM_PUBLIC_DEREF:
     ports:
       - "80:80"
       - "443:443"
@@ -130,9 +232,15 @@ services:
 networks:
   web:
   data:
+  outer:
+    internal: true
+  relay:
+    internal: true
+  reader:
 
 volumes:
-  oxigraph-data:
+  oxigraph-data:        # 内側のストア（今までのボリューム。名前を変えない）
+  oxigraph-outer-data:  # 外側のストア（新しい）
   asterism-data:
   caddy-data:
   caddy-config:

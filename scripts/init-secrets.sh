@@ -20,7 +20,7 @@
 #                               GATE_SECRET logs everyone out; rotating API_TOKEN
 #                               means re-entering it in the UI.
 #
-# Writes ./asterism.env (chmod 600). Then: docker compose -f compose.prod.yaml up -d --build
+# Writes ./asterism.env (chmod 600). Then: docker compose --env-file asterism.env -f compose.prod.yaml up -d --build
 set -euo pipefail
 
 cd "$(dirname "$0")/.."   # repo root
@@ -81,5 +81,5 @@ Wrote $ENV_FILE (chmod 600) for host: $DOMAIN
 
 >> SAVE these now (e.g. a password manager) — they are not shown again. <<
 
-Launch:  docker compose -f compose.prod.yaml up -d --build
+Launch:  docker compose --env-file asterism.env -f compose.prod.yaml up -d --build
 EOF

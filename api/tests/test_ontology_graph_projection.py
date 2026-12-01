@@ -109,7 +109,9 @@ class _RecordingOxi:
                 self.store_bodies.append(request.content)
                 return httpx.Response(204)
             if request.url.path == "/update":
-                self.updates.append(request.content.decode())
+                body = request.content.decode()
+                if "graph/outer-marks" not in body:  # 外側へ写すグラフの変わった印は数えない
+                    self.updates.append(body)
                 return httpx.Response(204)
             return httpx.Response(200, text="{}", headers={"content-type": "application/json"})
 

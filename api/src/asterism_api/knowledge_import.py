@@ -28,8 +28,10 @@ from pathlib import Path
 from typing import Any
 
 from asterism import knowledge_bundle as kb
-from asterism import ledger_answer
+from asterism import ledger_answer, outer_marks, records
 from asterism import pair_relations as pr
+from asterism import record_ticket as rt
+from asterism.outer_mirror import OuterWithdrawError
 from fastapi import FastAPI, HTTPException, Request
 
 from asterism_api import chat_attach, registry
@@ -257,7 +259,11 @@ async def run_import(
         rel_card["error"] = error
 
     emit(stage="done", message="まとめています")
-    await catch_up(app, root, source, dataset_id)  # 14e-1b: 先に付けた確認を正本に追い付かせる
+    try:
+        await catch_up(app, root, source, dataset_id)  # 14e-1b: 先に付けた確認を正本に追い付かせる
+    except OuterWithdrawError:
+        # 裏の仕事（人の操作ではない）: 外側から外せなければ、内側も外していない。次回に回す
+        logger.warning("knowledge import: catch-up skipped (outer store unreachable)")
     questions, total = await _questions(root, source, dataset_id, lang)
     meta = registry.load_meta(root, dataset_id) or {}
     ks = meta.get("knowledge_source") or {}
@@ -485,10 +491,15 @@ def register_knowledge_import_routes(
         return {"sources": await asyncio.to_thread(list_imports, app, root)}
 
     @app.delete("/api/knowledge-imports/{source}", dependencies=deps)
-    async def knowledge_imports_remove(source: str) -> dict[str, Any]:
+    async def knowledge_imports_remove(source: str, request: Request) -> dict[str, Any]:
         """外す: 台帳の未確認を先に消し（確認済み・「違う」の記録は残す）、そのあと写しのデータ
         セットを取り下げる（公開前のものは削除）。取り下げが落ちたら 5xx で、もう一度 DELETE
-        すればやり直せる。走っている間は 409・写しが無ければ 404。"""
+        すればやり直せる。走っている間は 409・写しが無ければ 404。
+
+        取り込み元を外すのは**人の操作**: 人の記録の札を開き、その札を内部の呼び（写しの取り下げ・
+        削除）が運ぶ。札の持ち主（ここ）が、取り込み元のまとまりへの「引っ込める」（件数＝消える
+        未確認の組の数）と、写しが公開済みなら版への「取り下げ」を宣言する（①は台帳を触る前）。"""
+        from asterism_api import record_tickets
         from asterism_api.chat_attach import make_http
 
         other = busy_kind(app, source)
@@ -499,31 +510,75 @@ def register_knowledge_import_routes(
             raise HTTPException(404, f"{source} の写しがありません")
         _hold(app, source, "remove")
         try:
-            # 台帳を先に整える（何度やっても同じ結果）。取り下げが落ちても、もう一度 DELETE で
-            # やり直せる（写しはまだ見つかる）。「取り下げ済みで台帳が残る」状態を作らない
+            # 消える未確認の組の数（画面に出る件数）。台帳を触る前に読む
             try:
-                removed = await asyncio.to_thread(pr.remove_ledger, root, source, at=_now())
+                preview = (
+                    await asyncio.to_thread(
+                        lambda: pr.strip_unconfirmed(pr.load_ledger(root, source))[1]
+                    )
+                )
             except pr.LedgerError as exc:
                 raise HTTPException(409, "台帳が読めません") from exc
-            except OSError as exc:
-                logger.warning("knowledge import: could not update the ledger", exc_info=True)
-                raise HTTPException(500, "台帳を更新できませんでした") from exc
             meta = registry.load_meta(root, dataset_id) or {}
-            try:
-                async with make_http(app, cfg.api_token, {}) as http:
-                    if meta.get("promoted"):  # 引用してきた版は消さずに取り下げる
-                        res = await http.post(f"/api/datasets/{dataset_id}/retract")
-                    else:  # 公開前（途中で止まった写し）は消してよい
-                        res = await http.delete(f"/api/datasets/{dataset_id}")
-            except Exception as exc:
-                logger.warning("knowledge import: could not retract the copy", exc_info=True)
-                raise HTTPException(500, "写しを取り下げられませんでした") from exc
-            if res.status_code != 200:
+            at = _now()
+            client = getattr(app.state, "client", None)
+            # 台帳を触る前に、外側へ届くかを確かめる（届かなければ何も変えずに 503）
+            await outer_marks.require_outer(client)
+            async with record_tickets.person(
+                request, records.ENTRY_KNOWLEDGE, single_user=cfg.single_user, batch_key=source
+            ) as ticket:
+                decls = [
+                    rt.Declaration(
+                        verb=records.VERB_WITHDRAW,
+                        fact=None,
+                        at=at,
+                        on="batch",
+                        kind=records.KIND_DECIDED_BY_PERSON,
+                        basis=records.BASIS_NO_FINGERPRINT,
+                        count=int(preview["relations"]),
+                    )
+                ]
+                if meta.get("promoted"):  # 引用してきた版は、取り下げる（版の事実への言葉）
+                    decls.append(
+                        await record_tickets.design_decision(
+                            client,
+                            records.VERB_RETRACT,
+                            dataset_id,
+                            meta,
+                            at,
+                            single_user=cfg.single_user,
+                            basis=records.BASIS_NO_FINGERPRINT,
+                        )
+                    )
+                await record_tickets.decide(client, ticket, *decls, owner=True)
+                # 台帳を先に整える（何度やっても同じ結果）。取り下げが落ちても、もう一度 DELETE で
+                # やり直せる（写しはまだ見つかる）。「取り下げ済みで台帳が残る」状態を作らない
                 try:
-                    detail = res.json().get("detail")
-                except Exception:
-                    detail = None
-                raise HTTPException(res.status_code, detail or res.text[:300])
+                    removed = await asyncio.to_thread(pr.remove_ledger, root, source, at=at)
+                except pr.LedgerError as exc:
+                    raise HTTPException(409, "台帳が読めません") from exc
+                except OSError as exc:
+                    logger.warning("knowledge import: could not update the ledger", exc_info=True)
+                    raise HTTPException(500, "台帳を更新できませんでした") from exc
+                # ここから先の失敗は、確かめを書きかけで残す（台帳の姿・旗の姿で片づけが決める）
+                ticket.leave_pending = True
+                try:
+                    # 人の札を運ぶ（運ばないと、別の札が開く）
+                    async with make_http(app, cfg.api_token, {}, ticket=ticket) as http:
+                        if meta.get("promoted"):  # 引用してきた版は消さずに取り下げる
+                            res = await http.post(f"/api/datasets/{dataset_id}/retract")
+                        else:  # 公開前（途中で止まった写し）は消してよい
+                            res = await http.delete(f"/api/datasets/{dataset_id}")
+                except Exception as exc:
+                    logger.warning("knowledge import: could not retract the copy", exc_info=True)
+                    raise HTTPException(500, "写しを取り下げられませんでした") from exc
+                if res.status_code != 200:
+                    try:
+                        detail = res.json().get("detail")
+                    except Exception:
+                        detail = None
+                    raise HTTPException(res.status_code, detail or res.text[:300])
+                ticket.leave_pending = False
         finally:
             _release(app, source, "remove")
         return {

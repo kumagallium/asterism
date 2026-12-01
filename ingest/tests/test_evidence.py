@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """asterism.evidence — 論文の根拠の文をストアから引く（ui-redesign PR 12c）。
 
 実物の ``pyoxigraph.Store`` と registry の実ファイルで動かす。公開済みの論文の文だけを引く・
@@ -21,6 +22,7 @@ from asterism.crosswalk_runtime import (
     move_provenance,
     remove_evidence,
 )
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.sky_view import sky_view
 
 pyoxigraph = pytest.importorskip("pyoxigraph")
@@ -108,7 +110,7 @@ async def _world(tmp_path: Path) -> tuple[_Client, Path]:
     live = substrate.versioned_graph_iri("paper-x", 1)
     c.load(live, PAPER_TTL)
     key = substrate.canonical_graph_iri("paper-x")
-    await substrate.mark_graph_promoted(c, key, live_graph=live)
+    await substrate.mark_graph_promoted(c, key, live_graph=live, ticket=_testing_ticket())
     _meta(root, "paper-y", name="下書き", promoted=False, source_kind="xml",
           graph_iri=substrate.versioned_graph_iri("paper-y", 1))  # fmt: skip
     c.load(substrate.versioned_graph_iri("paper-y", 1), DRAFT_TTL)
@@ -158,9 +160,9 @@ async def test_knowledge_lines_carry_evidence_iris_and_none_means_empty(tmp_path
     c, _root = await _world(tmp_path)
     _terms(c)
     await assert_alignment(
-        c, sv.term_iri("pore"), sv.term_iri("tc"), "lowers", at=AT, evidence=[S + "2", S + "1"]
+        c, sv.term_iri("pore"), sv.term_iri("tc"), "lowers", at=AT, evidence=[S + "2", S + "1"], ticket=_testing_ticket()
     )
-    await assert_alignment(c, sv.term_iri("other"), sv.term_iri("tc"), "lowers", at=AT)
+    await assert_alignment(c, sv.term_iri("other"), sv.term_iri("tc"), "lowers", at=AT, ticket=_testing_ticket())
     items = await knowledge.factors(c, sv.term_iri("tc"), "lowers")
     by = {i["iri"]: i["evidence"] for i in items}
     assert by[sv.term_iri("pore")] == [S + "1", S + "2"]
@@ -171,8 +173,8 @@ async def test_sky_view_lists_evidence_terms_for_papers_only(tmp_path: Path) -> 
     c, root = await _world(tmp_path)
     _terms(c)
     pore, tc, other = (sv.term_iri(x) for x in ("pore", "tc", "other"))
-    await assert_alignment(c, pore, tc, "lowers", at=AT, evidence=[S + "1"])
-    await assert_alignment(c, other, tc, "lowers", at=AT, evidence=[S + "2"])  # tc は重複しない
+    await assert_alignment(c, pore, tc, "lowers", at=AT, evidence=[S + "1"], ticket=_testing_ticket())
+    await assert_alignment(c, other, tc, "lowers", at=AT, evidence=[S + "2"], ticket=_testing_ticket())  # tc は重複しない
     out = await sky_view(c, root)
     paper = next(d for d in out["datasets"] if d["id"] == "paper-x")
     assert paper["evidence_terms"] == sorted({pore, tc, other})
@@ -201,27 +203,27 @@ async def test_add_evidence_only_inserts_and_never_counts_twice(tmp_path: Path) 
     _terms(c)
     pore, tc = sv.term_iri("pore"), sv.term_iri("tc")
     # 線が無ければ何も書かない
-    assert await add_evidence(c, pore, tc, "lowers", [S + "1"]) == 0
+    assert await add_evidence(c, pore, tc, "lowers", [S + "1"], ticket=_testing_ticket()) == 0
     await assert_alignment(
-        c, pore, tc, "lowers", at=AT, drafted_by="ai", batch="b1", reason="r", evidence=[S + "1"]
+        c, pore, tc, "lowers", at=AT, drafted_by="ai", batch="b1", reason="r", evidence=[S + "1"], ticket=_testing_ticket()
     )
     before = (await list_alignments(c))[0]
-    assert await add_evidence(c, pore, tc, "lowers", [S + "1", S + "2", S + "2"]) == 1
-    assert await add_evidence(c, pore, tc, "lowers", [S + "1", S + "2"]) == 0
+    assert await add_evidence(c, pore, tc, "lowers", [S + "1", S + "2", S + "2"], ticket=_testing_ticket()) == 1
+    assert await add_evidence(c, pore, tc, "lowers", [S + "1", S + "2"], ticket=_testing_ticket()) == 0
     after = (await list_alignments(c))[0]
     assert after["evidence"] == [S + "1", S + "2"]
     for k in ("drafted_by", "batch", "reason", "at"):
         assert after[k] == before[k]
     with pytest.raises(ValueError):
-        await add_evidence(c, pore, tc, "lowers", [S + "1\n"])
+        await add_evidence(c, pore, tc, "lowers", [S + "1\n"], ticket=_testing_ticket())
 
 
 async def test_remove_evidence_removes_only_the_named_sentences(tmp_path: Path) -> None:
     c, _root = await _world(tmp_path)
     _terms(c)
     pore, tc = sv.term_iri("pore"), sv.term_iri("tc")
-    await assert_alignment(c, pore, tc, "lowers", at=AT, evidence=[S + "1", S + "2"])
-    await remove_evidence(c, pore, tc, "lowers", [S + "2"])
+    await assert_alignment(c, pore, tc, "lowers", at=AT, evidence=[S + "1", S + "2"], ticket=_testing_ticket())
+    await remove_evidence(c, pore, tc, "lowers", [S + "2"], ticket=_testing_ticket())
     rows = await list_alignments(c)
     assert len(rows) == 1 and rows[0]["evidence"] == [S + "1"]
 
@@ -232,18 +234,18 @@ async def test_move_provenance_rewrites_only_the_meta(tmp_path: Path) -> None:
     pore, tc = sv.term_iri("pore"), sv.term_iri("tc")
     # 線が無ければ何も書かない
     kw = {"batch": "s2:t9", "drafted_by": "ai", "at": "2026-11-02T00:00:00+00:00"}
-    assert await move_provenance(c, pore, tc, "lowers", **kw) is False
+    assert await move_provenance(c, pore, tc, "lowers", **kw, ticket=_testing_ticket()) is False
     await assert_alignment(
-        c, pore, tc, "lowers", at=AT, drafted_by="human", batch="b1", reason="r", evidence=[S + "1"]
+        c, pore, tc, "lowers", at=AT, drafted_by="human", batch="b1", reason="r", evidence=[S + "1"], ticket=_testing_ticket()
     )
-    await add_evidence(c, pore, tc, "lowers", [S + "2"])
-    assert await move_provenance(c, pore, tc, "lowers", **kw) is True
+    await add_evidence(c, pore, tc, "lowers", [S + "2"], ticket=_testing_ticket())
+    assert await move_provenance(c, pore, tc, "lowers", **kw, ticket=_testing_ticket()) is True
     (row,) = await list_alignments(c)
     assert (row["batch"], row["drafted_by"]) == ("s2:t9", "ai")
     assert row["at"].startswith("2026-11-02") and row["reason"] is None
     assert row["evidence"] == [S + "1", S + "2"]  # 根拠・3 つ組はそのまま
     with pytest.raises(ValueError):
-        await move_provenance(c, pore, tc, "lowers", **{**kw, "drafted_by": "bot"})
+        await move_provenance(c, pore, tc, "lowers", **{**kw, "drafted_by": "bot"}, ticket=_testing_ticket())
 
 
 def test_order_by_paper_puts_one_per_paper_first_by_paper_name_then_the_rest() -> None:
@@ -268,12 +270,12 @@ async def test_drop_evidence_in_graphs_removes_only_that_papers_sentences(tmp_pa
     gz = substrate.versioned_graph_iri("paper-z", 1)
     c.load(gz, f"<{other}> a <http://purl.org/spar/doco/Sentence> .")
     pore, tc = sv.term_iri("pore"), sv.term_iri("tc")
-    await assert_alignment(c, pore, tc, "lowers", at=AT, evidence=[S + "1", other])
+    await assert_alignment(c, pore, tc, "lowers", at=AT, evidence=[S + "1", other], ticket=_testing_ticket())
     live = substrate.versioned_graph_iri("paper-x", 1)
-    assert await drop_evidence_in_graphs(c, [live]) == 1
+    assert await drop_evidence_in_graphs(c, [live], ticket=_testing_ticket()) == 1
     (row,) = await list_alignments(c)
     assert row["evidence"] == [other]  # 関係は残り、別の論文の根拠も残る
-    assert await drop_evidence_in_graphs(c, []) == 0
+    assert await drop_evidence_in_graphs(c, [], ticket=_testing_ticket()) == 0
 
 
 async def test_sky_view_lists_evidence_terms_for_both_papers_that_support_a_line(
@@ -287,11 +289,11 @@ async def test_sky_view_lists_evidence_terms_for_both_papers_that_support_a_line
     live_w = substrate.versioned_graph_iri("paper-w", 1)
     c.load(live_w, PAPER_TTL.replace("paper/px", "paper/pw"))
     await substrate.mark_graph_promoted(
-        c, substrate.canonical_graph_iri("paper-w"), live_graph=live_w
+        c, substrate.canonical_graph_iri("paper-w"), live_graph=live_w, ticket=_testing_ticket()
     )
     pore, tc = sv.term_iri("pore"), sv.term_iri("tc")
     sw = "https://example.org/paper/pw/sent/1"
-    await assert_alignment(c, pore, tc, "lowers", at=AT, evidence=[S + "1", sw])
+    await assert_alignment(c, pore, tc, "lowers", at=AT, evidence=[S + "1", sw], ticket=_testing_ticket())
     out = await sky_view(c, root)
     for did in ("paper-x", "paper-w"):
         d = next(x for x in out["datasets"] if x["id"] == did)
@@ -302,15 +304,15 @@ async def test_reasserting_a_line_keeps_the_evidence_other_papers_bundled(tmp_pa
     c, _root = await _world(tmp_path)
     _terms(c)
     pore, tc = sv.term_iri("pore"), sv.term_iri("tc")
-    await assert_alignment(c, pore, tc, "lowers", at=AT, drafted_by="ai", evidence=[S + "1"])
-    await add_evidence(c, pore, tc, "lowers", [S + "2"])
+    await assert_alignment(c, pore, tc, "lowers", at=AT, drafted_by="ai", evidence=[S + "1"], ticket=_testing_ticket())
+    await add_evidence(c, pore, tc, "lowers", [S + "2"], ticket=_testing_ticket())
     # 別の入口で同じ線をつなぎ直す（根拠なし）— 束ねた根拠は消えず、来歴は新しい値になる
-    await assert_alignment(c, pore, tc, "lowers", at="2026-11-09T00:00:00+00:00", reason="again")
+    await assert_alignment(c, pore, tc, "lowers", at="2026-11-09T00:00:00+00:00", reason="again", ticket=_testing_ticket())
     (row,) = await list_alignments(c)
     assert row["evidence"] == [S + "1", S + "2"]
     assert row["drafted_by"] == "human" and row["reason"] == "again"
     # 新しい根拠は和集合になる
-    await assert_alignment(c, pore, tc, "lowers", at=AT, evidence=[S + "long", S + "1"])
+    await assert_alignment(c, pore, tc, "lowers", at=AT, evidence=[S + "long", S + "1"], ticket=_testing_ticket())
     (row,) = await list_alignments(c)
     assert row["evidence"] == [S + "1", S + "2", S + "long"]
 
@@ -320,10 +322,10 @@ async def test_move_provenance_without_drafted_by_or_at_keeps_them(tmp_path: Pat
     _terms(c)
     pore, tc = sv.term_iri("pore"), sv.term_iri("tc")
     await assert_alignment(
-        c, pore, tc, "lowers", at=AT, drafted_by="machine", batch="b1", evidence=[S + "1"]
+        c, pore, tc, "lowers", at=AT, drafted_by="machine", batch="b1", evidence=[S + "1"], ticket=_testing_ticket()
     )
     before = (await list_alignments(c))[0]
-    assert await move_provenance(c, pore, tc, "lowers", batch="b2") is True
+    assert await move_provenance(c, pore, tc, "lowers", batch="b2", ticket=_testing_ticket()) is True
     (row,) = await list_alignments(c)
     assert (row["batch"], row["drafted_by"], row["at"]) == ("b2", "machine", before["at"])
 

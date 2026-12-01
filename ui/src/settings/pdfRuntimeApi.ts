@@ -3,6 +3,7 @@
 
 import { authHeaders } from '../authToken'
 
+import { apiFetch } from '../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 export type PdfRuntimeState =
@@ -31,7 +32,7 @@ export interface PdfRuntimeStatus {
  *  ネットワークの失敗とサーバ側の一時的な失敗（5xx）は投げる — 呼び出し側は
  *  「無い」と「いま聞けなかった」を取り違えず、直前の状態を保てる。 */
 export async function fetchPdfRuntime(): Promise<PdfRuntimeStatus | null> {
-  const res = await fetch(`${API_BASE}/api/pdf-runtime`)
+  const res = await apiFetch(`${API_BASE}/api/pdf-runtime`)
   if (res.status >= 500) throw new Error(`HTTP ${res.status}`)
   if (!res.ok) return null
   try {
@@ -43,7 +44,7 @@ export async function fetchPdfRuntime(): Promise<PdfRuntimeStatus | null> {
 }
 
 async function send(method: 'POST' | 'DELETE', path: string): Promise<PdfRuntimeStatus> {
-  const res = await fetch(`${API_BASE}${path}`, { method, headers: authHeaders() })
+  const res = await apiFetch(`${API_BASE}${path}`, { method, headers: authHeaders() })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return (await res.json()) as PdfRuntimeStatus
 }

@@ -33,7 +33,9 @@ import logging
 import os
 import re
 import shutil
+import sys
 import tempfile
+import time
 from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -52,6 +54,9 @@ from asterism import (
     crosswalk_runtime,
     documents,
     grounding,
+    outer_marks,
+    outer_netcheck,
+    relation_catalog,
     reshape,
     shapes,
     substrate,
@@ -59,6 +64,10 @@ from asterism import (
 from asterism import (
     dataset_summary as dataset_summary_mod,
 )
+from asterism import flag_reconcile as flag_reconcile_mod
+from asterism import record_store as record_store_mod
+from asterism import record_ticket as record_ticket_mod
+from asterism import records as records_mod
 from asterism.datasets import datasets_root, load_dataset
 from asterism.exposure import raw_sparql_enabled
 from asterism.kind_counts import kind_counts
@@ -75,6 +84,7 @@ from asterism.ontology_projection import (
     project_mapping_ir,
     project_model_yaml,
 )
+from asterism.outer_mirror import HubBuilder, OuterIO, OuterMirror, OuterWithdrawError
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from asterism.prov_graph import prov_graph
 from asterism.query_tools import (
@@ -88,6 +98,10 @@ from asterism.query_tools import (
 )
 from asterism.rml_summary import summarize_rml
 from asterism.starrydata import IngestConfig
+from asterism.store_copy import OuterStoreWriter
+from asterism.store_inner import InnerStore
+from asterism.store_outer import OuterStore
+from asterism.store_role import verify_stores
 from asterism.watcher import (
     DEFAULT_GRAPH_PREFIX,
     DEFAULT_SETTLE_S,
@@ -146,6 +160,8 @@ from fastapi import (
     UploadFile,
 )
 from fastapi import Path as PathParam
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
@@ -156,12 +172,13 @@ from asterism_api import (
     crosswalk_names,
     design_loop,
     exchange,
+    record_tickets,
     registry,
     server_keys,
     staging,
     togomcp_sync,
 )
-from asterism_api import describe as describe_mod
+from asterism_api import read_keys as read_keys_mod
 from asterism_api import usage as usage_ledger
 from asterism_api.appdata_cards_routes import register_appdata_cards
 from asterism_api.cards_routes import register_cards
@@ -169,7 +186,9 @@ from asterism_api.class_schema_routes import register_class_schema
 from asterism_api.classes_routes import register_classes
 from asterism_api.converse_routes import register_converse
 from asterism_api.dataset_summary_routes import register_dataset_summary
+from asterism_api.demo_relay import create_demo_relay
 from asterism_api.export_routes import register_export
+from asterism_api.inbox_routes import register_inbox
 from asterism_api.jobs import JobManager
 from asterism_api.knowledge_copy import register_knowledge_copy_routes
 from asterism_api.knowledge_import import register_knowledge_import_routes
@@ -177,6 +196,8 @@ from asterism_api.knowledge_questions import register_knowledge_questions_routes
 from asterism_api.knowledge_relations import register_knowledge_relations_routes
 from asterism_api.knowledge_review import register_knowledge_review_routes
 from asterism_api.mcp_client_routes import register_mcp_client_routes
+from asterism_api.outer_door import DoorSettings, OuterDoor, register_outer_door
+from asterism_api.outer_routes import register_outer_routes
 from asterism_api.questions_routes import (
     apply_questions,
     build_question_sparql,
@@ -290,12 +311,6 @@ class MaterializeRequest(BaseModel):
     # write what the meaning screen was left without saving).
     column_meanings: list[dict] | None = None
     column_decisions: list[dict] | None = None
-
-
-class SparqlRequest(BaseModel):
-    """Body for POST /api/sparql: a read-only SPARQL query (escape hatch)."""
-
-    query: str
 
 
 class StagingSourcesBody(BaseModel):
@@ -1804,13 +1819,6 @@ def _record_llm_usage(
         logger.exception("failed to append LLM usage event (continuing)")
 
 
-# Update-form keywords. Oxigraph's /query endpoint is read-only regardless, but
-# we reject these up front so the escape hatch can never be mistaken for write
-# access and the user gets a clear message.
-_SPARQL_UPDATE = re.compile(
-    r"\b(insert|delete|load|clear|drop|create|add|move|copy)\b", re.IGNORECASE
-)
-
 logger = logging.getLogger(__name__)
 
 
@@ -1845,6 +1853,71 @@ def _error_text(detail: object) -> str:
 # per batch. Both are idempotent (drop + replace) and best-effort (never block).
 
 
+def make_outer_hub_builder(registry_root: Path) -> HubBuilder:
+    """外側のハブを、外側に在る公開中の物だけから作る口（取り下げた物の値が残らない）。
+    設定は登録簿から読む。写す役と ``asterism-outer`` の道具が共有する。"""
+
+    async def build(
+        io: OuterIO, perspective_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> bool:
+        config = crosswalk_runtime.load_config(registry_root, perspective_id)
+        if config is None:
+            return False  # 作る物が無い（設定が無い視点）
+        await crosswalk_runtime.build_hub(
+            io,
+            config,
+            built_at=datetime.now(UTC).isoformat(),
+            perspective_id=perspective_id,
+            concept_labels=_concept_labels_for_config(registry_root, config),
+            ticket=ticket,
+        )
+        return True
+
+    return build
+
+
+async def _outer_startup_sync(
+    mirror: OuterMirror, guard: outer_netcheck.OuterNetGuard | None = None
+) -> None:
+    """起動時に外側を合わせる（出来た印が無ければ全部を作る）。失敗は警告して続ける。
+
+    先に、外側の Oxigraph が外へつなげない物かを確かめる（写す役の側・契約 §11.2）。"""
+    t0 = time.monotonic()
+    if guard is not None:
+        try:
+            await guard.check(force=True)
+        except Exception:
+            logger.warning("outer store: net check failed to run (continuing)", exc_info=True)
+    try:
+        res = await mirror.ensure_built()
+        logger.info(
+            "outer store: synced at startup in %.1fs (copied %d, dropped %d)",
+            time.monotonic() - t0,
+            len(res.copied),
+            len(res.dropped),
+        )
+        mirror.last_error = None
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        mirror.last_error = f"{type(exc).__name__}: {exc}"
+        logger.warning("outer store: could not be synced at startup (continuing)", exc_info=True)
+
+
+async def _withdraw_from_outer(client: Any, dataset_id: str) -> None:
+    """取り下げ・削除の先に、外側の旗を外し、外側のハブからその版の寄与を抜く（外側が先）。
+
+    外側へ届かない・外せなければ、操作を失敗にする（内側は変えない＝取り下げたはずの物を
+    外側が答え続けない）。外側が未設定の形では何もしない。"""
+    mirror = outer_marks.mirror_of(client)
+    if mirror is None:
+        return
+    try:
+        await mirror.withdraw_dataset(dataset_id)
+    except OuterWithdrawError as exc:
+        raise _coded_error(503, "outer_store.withdraw_failed", str(exc)) from exc
+
+
 async def _rebuild_crosswalk_now(
     client: OxigraphClient,
     registry_root: Path,
@@ -1855,13 +1928,15 @@ async def _rebuild_crosswalk_now(
     config = crosswalk_runtime.load_config(registry_root, perspective_id)
     if config is None:
         return None
-    outcome = await crosswalk_runtime.build_hub(
-        client,
-        config,
-        built_at=datetime.now(UTC).isoformat(),
-        perspective_id=perspective_id,
-        concept_labels=_concept_labels_for_config(registry_root, config),
-    )
+    async with record_store_mod.machine_ticket(client, record_ticket_mod.ENTRY_HUB_REBUILD) as t:
+        outcome = await crosswalk_runtime.build_hub(
+            client,
+            config,
+            built_at=datetime.now(UTC).isoformat(),
+            perspective_id=perspective_id,
+            concept_labels=_concept_labels_for_config(registry_root, config),
+            ticket=t,
+        )
     crosswalk_runtime.write_registry_scaffold(
         registry_root, config, outcome, perspective_id=perspective_id
     )
@@ -2559,20 +2634,6 @@ def _plan_id_move(
         return None
 
 
-async def _resolve_id_move(client: OxigraphClient, iri: str) -> substrate.IdMoveResolution:
-    """Where an old id leads today, over the published scope.
-
-    The single resolution both views use: a reader and a machine following the
-    same stale citation must not be told two different stories.
-    """
-    return await substrate.follow_id_move(
-        client,
-        iri,
-        ledger_graphs=await substrate.moved_graphs(client),
-        scope_graphs=await substrate.canonical_graphs(client),
-    )
-
-
 def _id_move_rml(plan, artifacts: dict[str, str]) -> str | None:
     """The RML that writes this plan's forwarding ledger, or ``None``."""
     text = ((artifacts or {}).get("mapping.yaml") or "").strip()
@@ -2633,9 +2694,12 @@ async def _write_id_move_ledger(
                 work_dir=work / "idmove",
                 should_cancel=should_cancel,
             )
-            record["forwarded"] = await substrate.stream_nt_file_to_oxigraph(
-                nt, client, substrate.moved_graph_iri(dataset_id)
-            )
+            moved_iri = substrate.moved_graph_iri(dataset_id)
+            # 引っ越しの案内は外側へ写す物: 印で挟み、書き終えたら外側を合わせる
+            async with outer_marks.writing(client, moved_iri):
+                record["forwarded"] = await substrate.stream_nt_file_to_oxigraph(
+                    nt, client, moved_iri
+                )
         except Exception:
             logger.exception("could not write the id-move ledger for %s", dataset_id)
             # No forwarding was recorded, so the old addresses really are about to
@@ -2715,8 +2779,10 @@ async def _project_ontology_graph(
     if isinstance(payload, str):
         payload = payload.encode("utf-8")
     ontology_iri = substrate.ontology_graph_iri(dataset_id)
-    await substrate.drop_graph(client, ontology_iri)  # replace, not merge
-    await client.post_turtle_bytes(payload, graph_iri=ontology_iri)
+    # 外側へ写す物: 印で挟み、書き終えたら外側を合わせる
+    async with outer_marks.writing(client, ontology_iri):
+        await substrate.drop_graph(client, ontology_iri)  # replace, not merge
+        await client.post_turtle_bytes(payload, graph_iri=ontology_iri)
     return len(graph)
 
 
@@ -2893,7 +2959,9 @@ async def _project_meta_graph(
             # went away (a redesign dropped §7, a document dataset never had
             # one): the store must not keep serving a description the registry
             # no longer carries. DROP SILENT is a no-op when nothing is there.
-            await substrate.drop_graph(client, substrate.meta_graph_iri(dataset_id))
+            meta_iri = substrate.meta_graph_iri(dataset_id)
+            async with outer_marks.writing(client, meta_iri):
+                await substrate.drop_graph(client, meta_iri)
             return 0
         graph = graph_from_turtle(turtle)
         return await write_metadata_graph(client, dataset_id, graph)
@@ -3071,7 +3139,38 @@ class Settings:
         # Where materialized schema bundles are persisted so the Gallery can
         # list what has been built (authoring→catalog half of the lifecycle).
         self.registry_root = Path(e.get("CSV2RDF_REGISTRY_ROOT", "/data/sources/registry"))
-        self.oxigraph_url = e.get("CSV2RDF_OXIGRAPH_URL", "http://oxigraph:7878")
+        # 2 つのストア（ADR proposal-confirmation-model.md §3）。内側＝今までのストア。
+        # ASTERISM_INNER_STORE_URL を先に読み、無ければ今までの CSV2RDF_OXIGRAPH_URL を
+        # 内側として読む（デスクトップと、自分の compose を持つ人のため）。どちらも無いときの
+        # 既定は内側の名前。
+        self.inner_store_url = (
+            (e.get("ASTERISM_INNER_STORE_URL") or "").strip()
+            or (e.get("CSV2RDF_OXIGRAPH_URL") or "").strip()
+            or "http://oxigraph-inner:7878"
+        )
+        # 今のコードは oxigraph_url（＝内側）を読む。ルートは付け替えない。
+        self.oxigraph_url = self.inner_store_url
+        # 外側のストア（公開済みの写し）。無ければ None＝外側なし。
+        self.outer_store_url = (e.get("ASTERISM_OUTER_STORE_URL") or "").strip() or None
+        # 外側の Oxigraph が外へつなげない物か、の確かめの方針（P0 Step 4d・契約 §11.2）。
+        # ``require``＝つなげないと確かめられたときだけ外側の口を開ける。``warn``＝警告だけで開ける
+        # （開発の形だけ）。**指定が無い・読めない値は ``require``**（既定は閉じる）。製品の入口
+        # （デスクトップの殻・サーバの compose）は ``require`` を明示して渡し、``warn`` を渡すのは
+        # 開発の入口（開発のスクリプト・手元の ``asterism-local``）だけ。
+        _np = (e.get("ASTERISM_OUTER_NET_POLICY") or "").strip().lower()
+        # 外側が別の網にいる形（compose）で、確かめの受け口を握る api 自身の住所。空なら、
+        # 外側へつなぐときの自分の側の住所を自動で取る（外側から届く住所を名前で渡したいとき用）。
+        _sink = (e.get("ASTERISM_OUTER_NET_SINK_HOST") or "").strip()
+        self.outer_net_sink_host: str | None = _sink or None
+        self.outer_net_policy_warn_requested = _np == outer_netcheck.POLICY_WARN
+        self.outer_net_policy: str = (
+            _np
+            if _np in (outer_netcheck.POLICY_REQUIRE, outer_netcheck.POLICY_WARN)
+            else outer_netcheck.UNSET_POLICY()
+        )
+        # 起動時の印の検査で、ストアがまだ起きていないときに待つ秒数（compose ではアプリ本体が
+        # ストアより先に立ち上がりうる）。印が合わないことは待たずに失敗する。
+        self.store_wait_s = float(e.get("ASTERISM_STORE_WAIT_S", "20"))
         # Docling PDF→structure sidecar (ADR pdf-docling-conversion.md). The ONE place
         # the document layer runs ML, isolated out of this image. Unset → PDF ingest
         # fails with a clear 4xx (like absent pandoc); Word/JATS/CSV/JSON are unaffected.
@@ -3082,7 +3181,7 @@ class Settings:
         self.expose_raw_sparql = raw_sparql_enabled(e)
         # Operator-set shared secret gating the write / design / raw-SPARQL routes.
         # Unset → those routes fail closed (503) so a sensitive store is never
-        # mutated or root-read anonymously. Read-only catalog / health routes stay
+        # mutated or root-read anonymously. Only the keyless allowlist (read_keys) stays
         # open. Set it (and front the service with an authenticating proxy) before
         # exposing the api beyond loopback.
         self.api_token = (e.get("ASTERISM_API_TOKEN") or "").strip() or None
@@ -3185,6 +3284,12 @@ class Settings:
         # puts the child it spawned on ``app.state.demo_agent_url`` instead; this is for a
         # hosted install whose demo-agent runs beside the api. Unset → the chat says so.
         self.demo_agent_url = (e.get("ASTERISM_DEMO_AGENT_URL") or "").strip().rstrip("/") or None
+        # 同じ入口の ``/demo/*`` の中継の行き先（P0 Step 4c・C17）。サーバの形・デモの compose・
+        # 開発で、画面が demo-agent のポートへ直に行かず、api の入口（鍵を確かめる）を通すため。
+        # demo-agent へは鍵を渡さない。未設定なら中継は付かない。
+        # 開発の鍵（local-dev）を、サーバの形で許すか。開発の compose だけが 1 にする。
+        self.allow_dev_key = (e.get("ASTERISM_ALLOW_DEV_KEY") or "").strip() == "1"
+        self.demo_relay_url = (e.get("ASTERISM_DEMO_RELAY_URL") or "").strip().rstrip("/") or None
 
 
 # ----------------------------------------------------------------------------
@@ -5266,7 +5371,7 @@ async def _append_document_to_dataset(
             work_dir=str(work),
             conversion=conversion,
         )
-        triples = await substrate.stream_nt_file_to_oxigraph(nt, client, live_graph)
+        triples = await substrate.stream_nt_file_marked(nt, client, live_graph)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -5364,6 +5469,14 @@ async def _append_watch_loop(
                 rebuilder=crosswalk_rebuilder,
             )
             await asyncio.to_thread(path.unlink)  # consume the transient drop file
+            await record_store_mod.try_record_batch(
+                client,
+                entry=records_mod.ENTRY_WATCH,
+                batch_key=f"append:{dataset_id}:{result.get('append_seq')}",
+                sender=(records_mod.AGENT_MACHINE, "watch"),
+                round_kind=records_mod.ROUND_APPEND,
+                count=result.get("triples_in_batch"),
+            )
             _log_job(
                 cfg,
                 {
@@ -6017,6 +6130,7 @@ def build_app(
     start_watcher: bool = True,
     llm_factory: Callable[[str | None], LLMClient] | None = None,
     llm_resolver: Callable[..., LLMClient] | None = None,
+    outer_door: OuterDoor | None = None,
 ) -> FastAPI:
     """Build the FastAPI app.
 
@@ -6083,6 +6197,8 @@ def build_app(
             raise HTTPException(400, "Gemini needs an API key — set one in Settings")
         return _resolve_llm_inner(provider, model, api_base, api_key, max_tokens=max_tokens)
 
+    _outer_hub_builder = make_outer_hub_builder(cfg.registry_root)
+
     watcher_cfg = WatcherConfig(
         drop_root=cfg.drop_root,
         rdf_root=cfg.rdf_root,
@@ -6097,10 +6213,64 @@ def build_app(
         ),
     )
 
+    #: 起動時に直した物（ストアの旗に合わせて meta.json を直した物）。``/health`` に件数を出す。
+    startup_fixes: list[dict[str, Any]] = []
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        startup_fixes.clear()
+        # 本物の起動（URL からストアのクライアントを作る形）で、サーバの形なのに鍵が未設定なら、
+        # 起動を失敗にする（P0 Step 4c・C16）。`asterism-api` を通らない起こし方
+        # （uvicorn の factory 指定）も同じ。決まった文だけ（パス・秘密を出さない）。
+        # 差し込まれたクライアント（テスト・埋め込み）は対象外。
+        if oxigraph_client is None:
+            read_keys_mod.ensure_server_key(
+                cfg.api_token, single_user=cfg.single_user, allow_dev_key=cfg.allow_dev_key
+            )
+            outer_netcheck.ensure_policy_allowed(
+                warn_requested=cfg.outer_net_policy_warn_requested,
+                single_user=cfg.single_user,
+                allow_dev=cfg.allow_dev_key,
+            )
         watcher_cfg.ensure_dirs()
+        # つないだ先の印（内側／外側）は、URL からクライアントを作ったときだけ確かめる。
+        # 差し込まれたクライアント（テスト）は内側として包むだけ。本番の起動は必ず URL から作る。
+        # 失敗は握りつぶさず、起動を失敗にする（取り違えたまま動かさない）。
+        if oxigraph_client is None:
+            await verify_stores(
+                cfg.oxigraph_url, cfg.outer_store_url, wait_s=cfg.store_wait_s
+            )
         client = oxigraph_client or OxigraphClient(OxigraphConfig(base_url=cfg.oxigraph_url))
+        outer_writer: OuterStoreWriter | None = None
+        outer_mirror: OuterMirror | None = None
+        outer_reader_client: OxigraphClient | None = None
+        outer_guard: outer_netcheck.OuterNetGuard | None = None
+        if cfg.outer_store_url:
+            # 外側が外へつなげない物かの確かめ（写す役の側）。戸口には答えだけを渡す。
+            outer_guard = outer_netcheck.OuterNetGuard(
+                cfg.outer_store_url, cfg.outer_net_policy, sink_host=cfg.outer_net_sink_host
+            )
+            app.state.outer_door.set_gate(outer_guard)
+            outer_writer = OuterStoreWriter.wrap(
+                OxigraphClient(OxigraphConfig(base_url=cfg.outer_store_url))
+            )
+            # 外側を内側から作る・保つ「写す役」（外側へ書くのはこの役だけ）。内側は ``client``。
+            outer_reader_client = OxigraphClient(OxigraphConfig(base_url=cfg.outer_store_url))
+            outer_mirror = OuterMirror(
+                client,
+                OuterIO(OuterStore.wrap(outer_reader_client), outer_writer),
+                hub_builder=_outer_hub_builder,
+            )
+        # 記録（置いた記録）: 最初の写し。**どの札よりも先**に、前から在る線・用語・版・目録の
+        # 項目の全部に「置かれた・pre-model」を足す（印が無いときだけ・途中で止めても続きから）。
+        # 失敗しても起動は止めない（あとの写しが差を拾う）。
+        try:
+            await record_store_mod.first_copy(client)
+        except Exception:
+            logger.warning("record first copy failed (continuing)", exc_info=True)
+        # 旗の立て直し（機械の札）。置かれているかの写しは、この札を閉じるときに行う。
+        _flag_cm = record_store_mod.machine_ticket(client, record_ticket_mod.ENTRY_STARTUP)
+        startup_ticket = await _flag_cm.__aenter__()
         # #20 FROM-merge: Ask reads a cross-dataset FROM-merge over the canonical
         # graphs, which excludes the raw default graph. Relocate any pre-existing
         # default-graph data (legacy / seed loaded before this change) into
@@ -6123,16 +6293,52 @@ def build_app(
             # never flags a not-yet-promoted draft (registry ``promoted`` is set only
             # after the human gate), and it leaves retracted datasets retracted.
             if moved or await substrate.graph_has_triples(client, legacy_iri):
-                await substrate.mark_graph_promoted(client, legacy_iri)
-            for meta in registry.list_datasets(cfg.registry_root):
-                if meta.get("is_shared_vocab"):
-                    continue  # 共有の言葉は canonical ではない（公開済みの印を付けない）
-                if meta.get("promoted") and meta.get("status") != "retracted":
-                    cg = meta.get("canonical_graph") or substrate.canonical_graph_iri(meta["id"])
-                    # part5: restore the live version pointer too (a dataset promoted
-                    # before part5 has no live_graph -> falls back to the key graph).
-                    await substrate.mark_graph_promoted(
-                        client, cg, live_graph=meta.get("live_graph")
+                await substrate.mark_graph_promoted(client, legacy_iri, ticket=startup_ticket)
+            # 取り下げの正は、内側のストアの旗（契約 §8.6 D6）。meta.json は写し。
+            # ストアの旗に取り下げ・削除の印が在るデータセットは、meta.json が公開でも公開へ戻さず、
+            # meta.json を旗に合わせる。ストアに旗が無い（ストアを作り直した）ときだけ、
+            # 今までどおり meta.json から立て直す。直した物は黙って直さず、置いた記録
+            # （理由つき）と /health の件数に出す。
+            fixes = flag_reconcile_mod.plan(
+                registry.list_datasets(cfg.registry_root),
+                await flag_reconcile_mod.read_flags(client),
+            )
+            for fx in fixes:
+                try:
+                    now_iso = datetime.now(UTC).isoformat()
+                    if fx.action == flag_reconcile_mod.ACTION_RESTORE:
+                        # part5: restore the live version pointer too (a dataset promoted
+                        # before part5 has no live_graph -> falls back to the key graph).
+                        await substrate.mark_graph_promoted(
+                            client, fx.key, live_graph=fx.live_graph, ticket=startup_ticket
+                        )
+                    elif fx.action == flag_reconcile_mod.ACTION_META_RETRACTED:
+                        registry.mark_retracted(
+                            cfg.registry_root, fx.dataset_id, retracted_at=now_iso
+                        )
+                        startup_ticket.note_removed(
+                            record_ticket_mod.design_fact(fx.dataset_id, fx.key), fx.reason
+                        )
+                    elif fx.action == flag_reconcile_mod.ACTION_META_PROMOTED:
+                        registry.mark_reinstated(
+                            cfg.registry_root, fx.dataset_id, reinstated_at=now_iso
+                        )
+                        startup_ticket.note_placed(
+                            record_ticket_mod.design_fact(fx.dataset_id, fx.key), fx.reason
+                        )
+                    elif fx.action == flag_reconcile_mod.ACTION_DELETE_UNFINISHED:
+                        # 登録簿は消さない（meta.json もファイルも書き換えない）。出すだけ
+                        startup_ticket.note_removed(
+                            record_ticket_mod.design_fact(fx.dataset_id, fx.key), fx.reason
+                        )
+                    if fx.action != flag_reconcile_mod.ACTION_RESTORE:
+                        startup_fixes.append(fx.as_dict())
+                        logger.warning(
+                            "startup: %s %s — %s", fx.action, fx.dataset_id, fx.reason
+                        )
+                except Exception:
+                    logger.warning(
+                        "startup flag reconcile failed for %s", fx.dataset_id, exc_info=True
                     )
             # part5 storage reclaim: enqueue any orphaned version graph — a
             # `canonical/{id}/v{n}` that neither a liveGraph nor a stagedGraph pointer
@@ -6149,13 +6355,19 @@ def build_app(
             logger.exception(
                 "default->canonical/legacy migration or promote-flag backfill failed (continuing)"
             )
+        await _flag_cm.__aexit__(None, None, None)
         # 関係の目録（組み込み）をストアの正本へ 1 回置く（R0d・relation-catalog.md）。冪等＝
         # 同じなら何も書かない。ストアが無い・書けない起動でも止めない（ログだけ）。
         try:
             from asterism import relation_store
 
-            if await relation_store.seed_builtin(client, at=datetime.now(UTC).isoformat()):
-                logger.info("relation catalog: seeded the built-in entries into the store")
+            async with record_store_mod.machine_ticket(
+                client, record_ticket_mod.ENTRY_SEED, origin=records_mod.ORIGIN_BUILT_IN
+            ) as seed_ticket:
+                if await relation_store.seed_builtin(
+                    client, at=datetime.now(UTC).isoformat(), ticket=seed_ticket
+                ):
+                    logger.info("relation catalog: seeded the built-in entries into the store")
         except Exception:
             logger.warning("relation catalog seeding failed (continuing)", exc_info=True)
         # 操作の目録（外の MCP を呼ぶ 4 つの道の説明）も同じように置く（O0・operation-catalog.md）。
@@ -6184,6 +6396,37 @@ def build_app(
             await relation_store.refresh_human(client, startup=True)
         except Exception:
             logger.warning("human relations load failed (continuing)", exc_info=True)
+        # 記録: 書きかけの片づけ（この段では枠だけ）→ 4 種類の置かれているかの写し。
+        try:
+            sweepers = getattr(app.state, "record_sweepers", None)
+            # 再送の前の片づけ（①の前に同じ事実の古い書きかけを片づける）が使う決まり
+            with contextlib.suppress(AttributeError):
+                client.record_sweepers = sweepers
+            app.state.record_sweep_reasons = {}
+            swept = await record_store_mod.sweep_pending(
+                client, sweepers, reasons=app.state.record_sweep_reasons
+            )
+            if swept.get("undecidable"):
+                logger.warning("record sweep: left pending: %s", swept["undecidable"])
+            await record_store_mod.sync_placements(client)
+        except Exception:
+            logger.warning("record sync at startup failed (continuing)", exc_info=True)
+        # 外側を合わせる（出来た印が無ければ全部を作る）。4a では、外側に届かなくても警告して続ける
+        # （外側は、まだ誰も読まない）。時間が掛かりうるので裏で走らせる（内側の口は先に開く）。
+        outer_task: asyncio.Task[None] | None = None
+        # 口を開く前・外側の同期の前に、内側に残った「書いている途中」の印を落ち着いた印に置き換える
+        # （そのグラフは外側の控えと必ず違い、写し直される）
+        try:
+            stale_marks = await outer_marks.settle_stale_writing(client)
+            if stale_marks:
+                logger.warning("startup: settled %d stale write marks", len(stale_marks))
+        except Exception:
+            logger.warning("startup: settling write marks failed (continuing)", exc_info=True)
+        if outer_mirror is not None:
+            outer_marks.attach_mirror(client, outer_mirror)
+            outer_task = asyncio.create_task(
+                _outer_startup_sync(outer_mirror, outer_guard), name="asterism-outer-startup"
+            )
         stop = asyncio.Event()
         task: asyncio.Task[None] | None = None
         if start_watcher:
@@ -6215,6 +6458,12 @@ def build_app(
                 name="asterism-append-watcher",
             )
         app.state.client = client
+        app.state.inner = InnerStore.wrap(client)
+        app.state.outer_writer = outer_writer
+        app.state.outer_mirror = outer_mirror
+        app.state.outer_guard = outer_guard
+        app.state.outer_task = outer_task
+        app.state.startup_fixes = startup_fixes
         app.state.watcher_cfg = watcher_cfg
         app.state.watcher_task = task
         app.state.sweeper_task = sweeper
@@ -6233,14 +6482,97 @@ def build_app(
                         await asyncio.wait_for(bg, timeout=2.0)
                     except (TimeoutError, asyncio.CancelledError):
                         bg.cancel()
+            if outer_task is not None:
+                outer_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await outer_task
+            if outer_mirror is not None:
+                outer_marks.attach_mirror(client, None)
+                # 写す役の裏の仕事を止めて待ってから、クライアントを閉じる
+                await outer_mirror.aclose()
+            if outer_reader_client is not None:
+                await outer_reader_client.aclose()
+            if outer_writer is not None:
+                await outer_writer.aclose()
+            await app.state.outer_door.aclose()
             if oxigraph_client is None:
                 await client.aclose()
 
+    # 読み口の門（P0 Step 4c）。アプリ全体の依存として 1 か所で掛ける（口ごとに付けない）。
+    # 鍵なしで残る口は read_keys.KEYLESS_ROUTES の許可リストだけ。
+    read_gate = read_keys_mod.make_read_gate(
+        lambda: cfg.api_token,
+        lambda authorization, x_asterism_token: _write_credential_ok(
+            cfg, authorization, x_asterism_token
+        ),
+        lambda: app.routes,
+    )
+    # /docs・/redoc・/openapi.json は FastAPI 組み込みをやめ、下で同じ名前の普通のルートとして
+    # 付ける（口の一覧と欄の定義を鍵なしで配らない・門が掛かる）。
     app = FastAPI(
         title="Asterism upload API",
         version="0.1.0",
         lifespan=lifespan,
+        dependencies=[Depends(read_gate)],
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
+
+    @app.get("/openapi.json", include_in_schema=False)
+    async def _openapi_json() -> JSONResponse:
+        return JSONResponse(get_openapi(title=app.title, version=app.version, routes=app.routes))
+
+    @app.get("/docs", include_in_schema=False)
+    async def _swagger_ui() -> HTMLResponse:
+        return get_swagger_ui_html(openapi_url="/openapi.json", title=f"{app.title} - Swagger UI")
+
+    @app.get("/redoc", include_in_schema=False)
+    async def _redoc() -> HTMLResponse:
+        return get_redoc_html(openapi_url="/openapi.json", title=f"{app.title} - ReDoc")
+    # 外側の読むだけの戸口（Step 4b）。外側の口（/outer/query・/api/sparql・/describe・
+    # アプリ内 /mcp）は、この戸口越しにだけ外側を読む。内側へは読みに行かない。
+    app.state.outer_door = outer_door or OuterDoor(DoorSettings.from_env(cfg.outer_store_url))
+    register_outer_door(app)
+    # デモ（Ask）の中継。鍵は上の門が入口で確かめる。demo-agent へは鍵を渡さず、
+    # demo-agent のポートへ直に届く形は残さない（C17）。
+    # Ask の使用量は、この中継が demo-agent の返事のヘッダから読んで、api の中で台帳へ記録する
+    # （demo-agent は鍵を持たず、api を呼ばない・P0 Step 4c）。デスクトップの中継も同じ関数を使う。
+    async def _record_ask_usage(event: dict[str, Any]) -> None:
+        await asyncio.to_thread(
+            usage_ledger.record_usage,
+            cfg.registry_root,
+            "ask",
+            event["provider"],
+            event["model_id"],
+            input_tokens=event["input_tokens"],
+            output_tokens=event["output_tokens"],
+            cache_read_tokens=event["cache_read_tokens"],
+            cache_write_tokens=event["cache_write_tokens"],
+        )
+
+    app.state.record_ask_usage = _record_ask_usage
+    if cfg.demo_relay_url:
+        app.include_router(create_demo_relay(cfg.demo_relay_url, on_usage=_record_ask_usage))
+        app.state.demo_relay_attached = True
+
+    @app.exception_handler(OuterWithdrawError)
+    async def _outer_withdraw_failed(request: Request, exc: Exception) -> JSONResponse:
+        """外側のストアから外せなかった（C20）。操作は失敗にする（内側は変えない）。"""
+        return JSONResponse(
+            {
+                "detail": {
+                    "code": "outer_store.withdraw_failed",
+                    "message": str(exc),
+                }
+            },
+            status_code=503,
+        )
+
+    @app.exception_handler(record_ticket_mod.TicketClosed)
+    async def _ticket_closed(request: Request, exc: Exception) -> JSONResponse:
+        """合言葉の合う記録の札が、もう閉じている。閉じた札には乗れない（新しい札も開かない）。"""
+        return JSONResponse({"detail": str(exc)}, status_code=409)
 
     def require_write_auth(
         authorization: str | None = Header(default=None),
@@ -6252,8 +6584,8 @@ def build_app(
         the opposite of an anonymously-open default — so a sensitive store is
         never mutated or root-read without a credential. When it is set, the
         caller must present it as ``Authorization: Bearer <token>`` or
-        ``X-Asterism-Token: <token>`` (constant-time compared). Read-only
-        catalog / health / job-stream routes stay open.
+        ``X-Asterism-Token: <token>`` (constant-time compared). Reads need the key
+        too (app-wide gate, ``read_keys``); only the allowlisted routes stay open.
         """
         token = cfg.api_token
         if not token:
@@ -6276,145 +6608,162 @@ def build_app(
     # The set of routes that mutate the store/registry or expose raw SPARQL.
     _write_auth = [Depends(require_write_auth)]
 
+    def _person_ticket(request: Request, entry: str, **kw: Any):
+        """人の操作の記録の札（合言葉つきの札を運ぶ内部の呼びなら、その札に乗る）。"""
+        return record_tickets.person(
+            request, entry, single_user=cfg.single_user, auto_decide=True, **kw
+        )
+
+    async def _decide_design(
+        ticket: record_ticket_mod.RecordTicket,
+        verb: str,
+        dataset_id: str,
+        meta: dict[str, Any],
+        at: str,
+        *,
+        version: str | None = None,
+        basis: str = records_mod.BASIS_NO_SCREEN,
+        outcome: str = "",
+    ) -> None:
+        """版の事実への「人が決めた」確かめ（①）。自分で開いた札だけ。運ばれた札には書かない。"""
+        await record_tickets.decide(
+            app.state.client,
+            ticket,
+            await record_tickets.design_decision(
+                app.state.client,
+                verb,
+                dataset_id,
+                meta,
+                at,
+                single_user=cfg.single_user,
+                version=version,
+                basis=basis,
+                outcome=outcome,
+            ),
+        )
+
+    def _flag_written(ticket: record_ticket_mod.RecordTicket) -> None:
+        """公開・取り下げ・戻す・削除で、ストアの旗を書いた直後に呼ぶ。ここから成功で返るまでの
+        失敗（``meta.json``・投影・そのあとの処理を問わず）は、確かめを書きかけ（``pending``）のまま
+        残す（契約 §3.1）。置かれているかの写しは札を閉じるときに行われ、片づけが起動時に決める。"""
+        ticket.leave_pending = True
+
+    def _flag_settled(ticket: record_ticket_mod.RecordTicket) -> None:
+        """旗を書いたあとの区間を、失敗なく終えた（成功で返る直前）。札は ``settle`` で閉じる。"""
+        ticket.leave_pending = False
+
+    def _machine_ticket(request: Request, entry: str, **kw: Any):
+        """機械の処理の記録の札（合言葉つきの札を運ぶ内部の呼びなら、その札に乗る）。"""
+        return record_tickets.machine(request, entry, **kw)
+
+    # 起動時の片づけの決まり（線・用語・版の入口は、ストアが確かめの言葉のとおりかで決める）
+    if not hasattr(app.state, "record_sweepers"):
+        app.state.record_sweepers = {}
+    for _entry in (
+        records_mod.ENTRY_TABLE,
+        records_mod.ENTRY_MANUAL_LINE,
+        records_mod.ENTRY_VOCAB,
+        records_mod.ENTRY_SUGGESTED_LINES,
+        records_mod.ENTRY_CONSULT,
+    ):
+        app.state.record_sweepers.setdefault(_entry, record_store_mod.store_state_sweep)
+
+    # ------------------------------------------------------------------
+    # 外側のストア（内側から作る・保つ）の検査と道具。鍵が要る（内側の物を読むため）。
+    # ------------------------------------------------------------------
+
+    def _outer_mirror_or_404() -> OuterMirror:
+        mirror: OuterMirror | None = getattr(app.state, "outer_mirror", None)
+        if mirror is None:
+            raise HTTPException(404, "外側のストアが設定されていません")
+        return mirror
+
+    def _outer_unreachable(exc: Exception) -> HTTPException:
+        """外側に届かない／失敗した。決まった形の 503（例外の文字列・パスは返さない）。"""
+        logger.warning("outer store operation failed", exc_info=exc)
+        return HTTPException(
+            503,
+            {
+                "code": "outer_store.unreachable",
+                "message": "外側のストアに届きません。外側が戻ってから、もう一度お試しください",
+            },
+        )
+
+    @app.get("/api/outer/check", dependencies=_write_auth)
+    async def outer_check(deep: bool = True) -> JSONResponse:
+        """グラフごとに、在るべきか・在るか・文の数（内側と外側）・印の差を返す。
+
+        食い違い（``mismatch``。0 でなければならない）と遅れ（``lag``）を数える。外側に内側の物が
+        漏れていないか（``leaks``・``probe_hits``）と、知っている違反 W2（外側に在る版の中の、
+        未確認の印つきの主語）の件数 ``w2_unconfirmed_subjects`` も返す。"""
+        mirror = _outer_mirror_or_404()
+        try:
+            rep = await mirror.check(deep=deep)
+            rep["sync_error_detail"] = mirror.last_error  # 鍵つきの口だけに出す詳しい文
+            guard: outer_netcheck.OuterNetGuard | None = getattr(app.state, "outer_guard", None)
+            if guard is not None:
+                # 外側が外へつなげない物かの確かめ（鍵つきの口だけに詳しい文を出す）
+                await guard.check()
+                rep["net_check"] = guard.describe()
+            return JSONResponse(rep)
+        except Exception as exc:
+            raise _outer_unreachable(exc) from exc
+
+    @app.post("/api/outer/sync", dependencies=_write_auth)
+    async def outer_sync() -> JSONResponse:
+        """遅れている分だけ外側へ合わせる。"""
+        mirror = _outer_mirror_or_404()
+        try:
+            res = await mirror.sync(deep=True)
+        except Exception as exc:
+            raise _outer_unreachable(exc) from exc
+        return JSONResponse(res.as_dict())
+
+    @app.post("/api/outer/rebuild", dependencies=_write_auth)
+    async def outer_rebuild() -> JSONResponse:
+        """外側を、在るべき姿へ全部合わせ直す（外側を空にしてからではなく、違う所を直す）。"""
+        mirror = _outer_mirror_or_404()
+        try:
+            res = await mirror.rebuild()
+        except Exception as exc:
+            raise _outer_unreachable(exc) from exc
+        finally:
+            # 作り直しのあとも確かめを効かせる（覚えた結果を捨てて、次の口の確認で取り直す）
+            guard: outer_netcheck.OuterNetGuard | None = getattr(app.state, "outer_guard", None)
+            if guard is not None:
+                guard.reset()
+        return JSONResponse(res.as_dict())
+
     @app.get("/health")
     async def health() -> JSONResponse:
         client: OxigraphClient = app.state.client
         ok = await client.ping()
-        return JSONResponse(
-            {"status": "ok" if ok else "degraded", "oxigraph": ok},
-            status_code=200 if ok else 503,
-        )
-
-    def _graph_display(graphs: list[str], lang: str) -> dict[str, dict[str, str]]:
-        """Resolve source graph IRIs to something a reader recognises.
-
-        ``…/graph/canonical/<dataset_id>[/v<n>]`` → the dataset's own name (so
-        the 出どころ column never shows ``dataset-9422ba7c``), and
-        ``…/graph/ontology/<id>`` → 「ことば」. Unresolvable graphs are simply
-        omitted; the renderer then drops the column rather than showing an
-        internal id. Resolution lives here so ``describe.py`` stays free of any
-        registry dependency.
-        """
-        names = {
-            str(m.get("id")): str(m.get("name") or "")
-            for m in registry.list_datasets(cfg.registry_root)
+        # 外側のストアは別の鍵で足す（unset／ok／down）。状態コードには効かせない
+        # （"oxigraph" の鍵と 200／503 は内側の生き死にだけで決める。
+        # デスクトップの殻と CI が見る）。
+        # ok＝出来た印が在り読める／building＝届くが出来ていない（準備中）／down＝届かない・
+        # つないだ先の印が違う／unset＝外側の URL が無い。外側の口（戸口など）が答えるかの状態。
+        outer_view = await app.state.outer_door.view()
+        outer = outer_view.state
+        body: dict[str, Any] = {
+            "status": "ok" if ok else "degraded",
+            "oxigraph": ok,
+            "outer_store": outer,
+            # 消し残り: 旗が無いのに外側に残る版の本体の数（読み範囲の外・次の合わせが消す）
+            "outer_leftover": outer_view.leftover,
+            # 起動時にストアの旗に合わせて直した物（取り下げが黙って戻らないように直した物）の件数
+            "startup_fixes": len(getattr(app.state, "startup_fixes", []) or []),
         }
-        info: dict[str, dict[str, str]] = {}
-        for graph in graphs:
-            base = re.sub(r"/v\d+$", "", graph)
-            if base.startswith(substrate.CANONICAL_GRAPH_BASE):
-                dataset_id = base[len(substrate.CANONICAL_GRAPH_BASE) :]
-                name = names.get(dataset_id)
-                if name:
-                    info[graph] = {"name": name, "dataset_id": dataset_id}
-            elif base.startswith(substrate.ONTOLOGY_GRAPH_BASE):
-                info[graph] = {"name": describe_mod.shared_terms_label(lang)}
-        return info
+        mirror: OuterMirror | None = getattr(app.state, "outer_mirror", None)
+        if mirror is not None:
+            # 鍵なしの口: 区分の語だけ（URL・例外の文字列は出さない）。詳しくは鍵つきの check
+            body["outer_sync_error"] = mirror.last_error_kind
+        return JSONResponse(body, status_code=200 if ok else 503)
 
-    @app.get("/describe")
-    async def describe_iri(
-        iri: str,
-        format: str | None = None,
-        lang: str | None = None,
-        accept: str | None = Header(default=None),
-        accept_language: str | None = Header(default=None),
-    ) -> Response:
-        """Dereference one IRI against the PUBLISHED (canonical + ontology)
-        scope — ADR instance-iri-base.md phase 2. Content-negotiated: Turtle
-        for machines (Accept: text/turtle / ?format=ttl), HTML for browsers.
-        Tokenless by design: a bounded read of already-published data (same
-        exposure class as the typed tools, narrower than the raw-SPARQL
-        escape) — see the module docstring of :mod:`asterism_api.describe`.
-
-        For a browser every failure answers in HTML too: this is where someone
-        who was handed a citation lands, and a raw JSON ``detail`` is a dead end
-        for them (ADR kantan-mode-two-tier-ux.md K11)."""
-        iri = iri.strip()
-        page_lang = describe_mod.pick_language(lang, accept_language)
-        wants_turtle = format in ("ttl", "turtle", "nt") or (
-            format is None
-            and accept is not None
-            and ("text/turtle" in accept or "application/n-triples" in accept)
-        )
-        if not describe_mod.valid_iri(iri):
-            if wants_turtle:
-                raise HTTPException(400, "iri must be an absolute http(s) IRI")
-            return HTMLResponse(
-                describe_mod.render_bad_request(iri, lang=page_lang), status_code=400
-            )
-        client: OxigraphClient = app.state.client
-        try:
-            if wants_turtle:
-                graphs = sorted(
-                    set(await substrate.canonical_graphs(client))
-                    | set(await substrate.ontology_graphs(client))
-                )
-                if not graphs:
-                    raise HTTPException(404, "no published data on this instance")
-                q_out, q_in = describe_mod.turtle_queries(iri, graphs)
-                turtle = await client.sparql_construct(q_out)
-                inbound = await client.sparql_construct(q_in)
-                if inbound.strip():
-                    turtle = f"{turtle}\n{inbound}"
-                if not turtle.strip():
-                    # Nothing published under this id — but it may have MOVED
-                    # (ADR id-move-after-publish.md). Answering with the
-                    # forwarding is what lets a machine follow a stale citation
-                    # instead of recording a dead link.
-                    moved = await _resolve_id_move(client, iri)
-                    if moved.targets:
-                        return Response(
-                            describe_mod.moved_turtle(iri, list(moved.targets)),
-                            media_type="text/turtle",
-                        )
-                return Response(turtle, media_type="text/turtle")
-            data = await describe_mod.fetch_description(client, iri)
-        except HTTPException:
-            raise
-        except Exception as exc:
-            # Same posture as /api/sparql: never echo upstream details.
-            logger.exception("describe error")
-            if wants_turtle:
-                raise HTTPException(502, "upstream SPARQL error") from exc
-            return HTMLResponse(describe_mod.render_upstream_error(lang=page_lang), status_code=502)
-        moved_from: str | None = None
-        if data is None:
-            # The id is not published under this spelling. Before answering "not
-            # found", ask the forwarding ledger where it went: this is the whole
-            # point of letting a published design be re-counted (ADR
-            # id-move-after-publish.md).
-            moved = await _resolve_id_move(client, iri)
-            if len(moved.targets) == 1:
-                # One destination: show the data itself, saying which older id
-                # the reader followed to get here.
-                data = await describe_mod.fetch_description(client, moved.targets[0])
-                if data is not None:
-                    moved_from, iri = iri, moved.targets[0]
-            if data is None:
-                if moved.forwarded:
-                    return HTMLResponse(
-                        describe_mod.render_moved(
-                            iri,
-                            list(moved.targets),
-                            lang=page_lang,
-                            truncated=moved.truncated,
-                        )
-                    )
-                graphs = await substrate.canonical_graphs(client)
-                return HTMLResponse(
-                    describe_mod.render_not_found(iri, len(graphs), lang=page_lang),
-                    status_code=404,
-                )
-        return HTMLResponse(
-            describe_mod.render_html(
-                iri,
-                data,
-                lang=page_lang,
-                graph_info=_graph_display(list(data["graphs"]), page_lang),
-                iri_base=cfg.iri_base,
-                moved_from=moved_from,
-            )
-        )
+    # 外側の口（/describe・/api/sparql）は outer_routes.py（外側のストアを戸口と同じ読み手で読む）
+    register_outer_routes(app, cfg, write_auth=_write_auth)
+    # 提案を届ける口（MCP の書き込みが呼ぶ。鍵なしで開くのは単一ユーザーの loopback だけ）
+    register_inbox(app, cfg)
 
     @app.get("/api/instance")
     async def instance_info(
@@ -11159,6 +11508,15 @@ def build_app(
                 },
             )
             raise HTTPException(exc.status, exc.detail) from exc
+        # 記録: 人の追記のまとまり（確かめは作らない。行が足された事実だけ）
+        await record_store_mod.try_record_batch(
+            app.state.client,
+            entry=records_mod.ENTRY_TABLE,
+            batch_key=f"append:{dataset_id}:{result.get('append_seq')}",
+            sender=record_tickets.confirmer(cfg.single_user),
+            round_kind=records_mod.ROUND_APPEND,
+            count=result.get("triples_in_batch"),
+        )
         _log_job(
             cfg,
             {
@@ -11215,7 +11573,7 @@ def build_app(
             logger.exception("query tool synthesis failed for %s (continuing)", dataset_id)
 
     async def _apply_upper_and_questions(
-        dataset_id: str, client: OxigraphClient
+        dataset_id: str, client: OxigraphClient, ticket: record_ticket_mod.RecordTicket
     ) -> dict[str, object]:
         """公開が書く 2 つ — ``upper.json`` の線と ``questions.json`` の ``q_`` ツール。
 
@@ -11228,7 +11586,7 @@ def build_app(
         """
         data = registry.load_dataset(cfg.registry_root, dataset_id) or {}
         _, unit_of = await asyncio.to_thread(_trial_display, data.get("artifacts") or {})
-        upper = await apply_upper(client, cfg.registry_root, dataset_id)
+        upper = await apply_upper(client, cfg.registry_root, dataset_id, ticket=ticket)
         questions = await asyncio.to_thread(
             apply_questions, cfg.registry_root, dataset_id, unit_of=unit_of
         )
@@ -11279,7 +11637,18 @@ def build_app(
             return 0
 
     @app.post("/api/datasets/{dataset_id}/promote", dependencies=_write_auth)
-    async def promote_dataset(dataset_id: str) -> JSONResponse:
+    async def promote_dataset(dataset_id: str, request: Request) -> JSONResponse:
+        """Phase 5 (#15 S4): human-gated promotion of a staged version graph to citable.
+
+        記録の札: 人の操作の札を開く。内部の呼び（知識の束の写し・上げ直し・話の表の ✓）は、
+        開いている札をプロセスの中だけの合言葉つきで運ぶので、その札に乗る。
+        """
+        async with _person_ticket(request, records_mod.ENTRY_TABLE) as ticket:
+            return await _promote_dataset_impl(dataset_id, ticket)
+
+    async def _promote_dataset_impl(
+        dataset_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
         """Phase 5 (#15 S4): human-gated promotion of a staged version graph to citable.
 
         Memory-bounded + off-critical-path: the triples were already streamed into a
@@ -11310,7 +11679,13 @@ def build_app(
         alignment = await substrate.alignment_report(client, staged_iri)
         # O(1): point liveGraph at the staged version + flag promoted. Any prior live
         # version is enqueued for a background drop (reclaimed off the request path).
-        await substrate.promote_to_canonical(client, dataset_key, staged_iri)
+        promoted_at = datetime.now(UTC).isoformat()  # 確かめた時刻＝公開の時刻（1 度だけ作る）
+        await _decide_design(
+            ticket, records_mod.VERB_CONFIRM, dataset_id, data["meta"], promoted_at,
+            version=staged_iri, basis=records_mod.BASIS_NO_FINGERPRINT,
+        )  # fmt: skip
+        await substrate.promote_to_canonical(client, dataset_key, staged_iri, ticket=ticket)
+        _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
         # Triple count is recorded at ingest (mark_ingested) — read it rather than
         # COUNT the (possibly multi-million-triple) graph, keeping promote O(1).
         triples_promoted = int(data["meta"].get("triple_count") or 0)
@@ -11325,7 +11700,7 @@ def build_app(
         # 上位構造 ADR §2.3 / §2.5.3: ontology graph が出来たあと・mark_promoted の前に、
         # 人が受けた当てはめの線（upper.json・1 回だけ消費）と自分の問い（questions.json →
         # q_ ツール）を書く。名前だけの公開と同じ関数。失敗しても公開は止めない。
-        upper_questions = await _apply_upper_and_questions(dataset_id, client)
+        upper_questions = await _apply_upper_and_questions(dataset_id, client, ticket)
         # ADR dataset-description-in-the-store.md §4: promote is the ONE writer
         # that always (re-)writes the meta graph — the street's description is
         # confirmed at the moment of publication, same as published_subjects
@@ -11338,7 +11713,7 @@ def build_app(
             dataset_id,
             triples_promoted=triples_promoted,
             alignment=alignment,
-            promoted_at=datetime.now(UTC).isoformat(),
+            promoted_at=promoted_at,
             canonical_graph=dataset_key,
             live_graph=staged_iri,
             # What "how ids are made" this publication put on the street. The next
@@ -11414,7 +11789,11 @@ def build_app(
         }
         if togomcp is not None:
             payload["togomcp"] = togomcp
+        _flag_settled(ticket)
         return JSONResponse(payload)
+
+    # 置き場からの公開（place_routes）が、ASGI を経由せず同じ札で公開を呼ぶための口
+    app.state.promote_dataset_impl = _promote_dataset_impl
 
     @app.get("/api/datasets/{dataset_id}/published-names")
     async def dataset_published_names(dataset_id: str) -> dict[str, object]:
@@ -11448,7 +11827,7 @@ def build_app(
         return out
 
     @app.post("/api/datasets/{dataset_id}/publish-names", dependencies=_write_auth)
-    async def publish_dataset_names(dataset_id: str) -> dict[str, object]:
+    async def publish_dataset_names(dataset_id: str, request: Request) -> dict[str, object]:
         """公開済みの用語の名前だけを、いまの設計の名前に書き換える。
 
         人が押す公開のひとつ（kantan K10 の人間ゲート）で、取り込み直さない。
@@ -11458,6 +11837,12 @@ def build_app(
         変更がこの入口から公開されることは無い。名前を題に持つ型つきツールも
         登録し直す。
         """
+        async with _person_ticket(request, records_mod.ENTRY_TABLE) as ticket:
+            return await _publish_dataset_names_impl(dataset_id, ticket)
+
+    async def _publish_dataset_names_impl(
+        dataset_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> dict[str, object]:
         data = registry.load_dataset(cfg.registry_root, dataset_id)
         if data is None:
             raise HTTPException(404, f"dataset {dataset_id!r} not found")
@@ -11486,7 +11871,13 @@ def build_app(
             # 項目ごとに分けて送らず、1 回の更新要求にまとめる（文法で断られた
             # 要求は 1 行も書かれない — 実物の Oxigraph で確認・2026-10-05）。
             try:
-                await client.sparql_update(" ;\n".join(operations))
+                # 名前だけの公開し直し: 外側へ写す ontology を書くので、印で挟んで外側を合わせる
+                await outer_marks.write_update(
+                    client,
+                    " ;\n".join(operations),
+                    [substrate.ontology_graph_iri(dataset_id)],
+                    sync=True,
+                )
             except Exception as exc:
                 logger.exception("publishing names failed for %s", dataset_id)
                 raise _coded_error(
@@ -11501,9 +11892,19 @@ def build_app(
                 dataset_id,
                 {"names_published_at": datetime.now(UTC).isoformat()},
             )
+            if ticket.auto_decide:  # 人が自分で押した公開だけ。版は変わらないのでまとまりだけ
+                names_at = datetime.now(UTC).isoformat()
+                await record_store_mod.try_record_batch(
+                    client,
+                    entry=records_mod.ENTRY_TABLE,
+                    batch_key=f"publish-names:{dataset_id}:{names_at}",
+                    sender=record_tickets.confirmer(cfg.single_user),
+                    round_kind="",
+                    count=len(changes),
+                )
         # 上位構造 ADR §2.3 / §2.5.3: 名前だけの公開でも、人が受けた当てはめの線（1 回だけ消費）と
         # 自分の問い（q_ ツール）は書く — promote と同じ関数。名前の違いが無くても走る。
-        upper_questions = await _apply_upper_and_questions(dataset_id, client)
+        upper_questions = await _apply_upper_and_questions(dataset_id, client, ticket)
         await _refresh_wired(client)
         await _suggest_lines(dataset_id, client)
         return {
@@ -11514,13 +11915,19 @@ def build_app(
         }
 
     @app.post("/api/datasets/{dataset_id}/retract", dependencies=_write_auth)
-    async def retract_dataset(dataset_id: str) -> JSONResponse:
+    async def retract_dataset(dataset_id: str, request: Request) -> JSONResponse:
         """#20 P3 step3: withdraw a promoted dataset from the citable corpus.
 
         Tombstone, not delete: the canonical graph's data + IRIs stay (so existing
         citations keep resolving) but a control-graph marker makes the canonical
         scope exclude it from every Ask read. Reversible via /reinstate.
         """
+        async with _person_ticket(request, records_mod.ENTRY_TABLE) as ticket:
+            return await _retract_dataset_impl(dataset_id, ticket)
+
+    async def _retract_dataset_impl(
+        dataset_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
         data = registry.load_dataset(cfg.registry_root, dataset_id)
         if data is None:
             raise HTTPException(404, f"dataset {dataset_id!r} not found")
@@ -11534,7 +11941,10 @@ def build_app(
         canonical_iri = substrate.canonical_graph_iri(dataset_id)
         client: OxigraphClient = app.state.client
         now = datetime.now(UTC).isoformat()
-        await substrate.retract_canonical(client, canonical_iri, invalidated_at=now)
+        await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
+        await _decide_design(ticket, records_mod.VERB_RETRACT, dataset_id, data["meta"], now)
+        await substrate.retract_canonical(client, canonical_iri, invalidated_at=now, ticket=ticket)
+        _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
         meta = registry.mark_retracted(cfg.registry_root, dataset_id, retracted_at=now)
         # 引用対象から外れた分、共有の言葉の「答えるデータセット数」も減る。
         await _refresh_wired(client)
@@ -11542,20 +11952,30 @@ def build_app(
         # catalog too (best-effort; reversed by /reinstate).
         if cfg.togomcp_dir is not None:
             await asyncio.to_thread(togomcp_sync.unpublish_dataset, cfg.togomcp_dir, dataset_id)
+        _flag_settled(ticket)
         return JSONResponse({"dataset_id": dataset_id, "status": "retracted", "dataset": meta})
 
     @app.post("/api/datasets/{dataset_id}/reinstate", dependencies=_write_auth)
-    async def reinstate_dataset(dataset_id: str) -> JSONResponse:
+    async def reinstate_dataset(dataset_id: str, request: Request) -> JSONResponse:
         """#20 P3 step3: undo a retract — bring the dataset back into the Ask scope."""
+        async with _person_ticket(request, records_mod.ENTRY_TABLE) as ticket:
+            return await _reinstate_dataset_impl(dataset_id, ticket)
+
+    async def _reinstate_dataset_impl(
+        dataset_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
         data = registry.load_dataset(cfg.registry_root, dataset_id)
         if data is None:
             raise HTTPException(404, f"dataset {dataset_id!r} not found")
         canonical_iri = substrate.canonical_graph_iri(dataset_id)
         client: OxigraphClient = app.state.client
-        await substrate.reinstate_canonical(client, canonical_iri)
-        meta = registry.mark_reinstated(
-            cfg.registry_root, dataset_id, reinstated_at=datetime.now(UTC).isoformat()
+        reinstated_at = datetime.now(UTC).isoformat()
+        await _decide_design(
+            ticket, records_mod.VERB_REINSTATE, dataset_id, data["meta"], reinstated_at
         )
+        await substrate.reinstate_canonical(client, canonical_iri, ticket=ticket)
+        _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
+        meta = registry.mark_reinstated(cfg.registry_root, dataset_id, reinstated_at=reinstated_at)
         await _refresh_wired(client)  # 引用対象に戻った分、数え直す
         # Reverse the retract-time unlisting: republish the MIE against the live
         # graph that just came back into scope (best-effort).
@@ -11571,6 +11991,7 @@ def build_app(
                 endpoint_url=cfg.togomcp_endpoint_url,
                 endpoint_name=cfg.togomcp_endpoint_name,
             )
+        _flag_settled(ticket)
         return JSONResponse({"dataset_id": dataset_id, "status": "active", "dataset": meta})
 
     @app.post("/api/datasets/{dataset_id}/rename", dependencies=_write_auth)
@@ -11589,7 +12010,9 @@ def build_app(
         return JSONResponse({"dataset_id": dataset_id, "dataset": meta})
 
     @app.delete("/api/datasets/{dataset_id}", dependencies=_write_auth)
-    async def delete_dataset_endpoint(dataset_id: str, force: bool = Query(False)) -> JSONResponse:
+    async def delete_dataset_endpoint(
+        dataset_id: str, request: Request, force: bool = Query(False)
+    ) -> JSONResponse:
         """#20 P3 step4: hard-delete a dataset (registry + its graphs).
 
         A *promoted* dataset has citable canonical data, so deleting it can break
@@ -11603,6 +12026,12 @@ def build_app(
         ``deleted`` tombstone in the control graph so dangling citations get a clear
         answer.
         """
+        async with _person_ticket(request, records_mod.ENTRY_TABLE) as ticket:
+            return await _delete_dataset_impl(dataset_id, force, ticket)
+
+    async def _delete_dataset_impl(
+        dataset_id: str, force: bool, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
         data = registry.load_dataset(cfg.registry_root, dataset_id)
         if data is None:
             raise HTTPException(404, f"dataset {dataset_id!r} not found")
@@ -11629,11 +12058,20 @@ def build_app(
         # staged pointer names, so the two adds above would miss them. Enumerated by the
         # graph-name index (cheap), so delete stays complete without waiting for a
         # restart's reconciliation pass.
+        deleted_at = datetime.now(UTC).isoformat()
+        if promoted:
+            await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
+        if promoted:  # 版の事実があるのは公開済みだけ
+            await _decide_design(
+                ticket, records_mod.VERB_RETRACT, dataset_id, meta, deleted_at, outcome="deleted"
+            )
         to_drop.update(await substrate.all_version_graphs(client, dataset_id=dataset_id))
         # 13a: 論文の文を指す根拠（prov:wasDerivedFrom）を関係から外す（関係は残す）。
         # 版 graph が消える前に引く。外せなくても削除は止めない。
         try:
-            await crosswalk_runtime.drop_evidence_in_graphs(client, sorted(to_drop))
+            await crosswalk_runtime.drop_evidence_in_graphs(client, sorted(to_drop), ticket=ticket)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず、削除も失敗にする（内側はまだ変えていない）
         except Exception:
             logger.warning("delete dataset: could not drop paper evidence", exc_info=True)
         for g in sorted(to_drop):
@@ -11641,19 +12079,26 @@ def build_app(
         if promoted:
             # Replaces the live pointer with a deleted tombstone (one control write).
             await substrate.tombstone_deleted(
-                client, dataset_key, deleted_at=datetime.now(UTC).isoformat()
+                client, dataset_key, deleted_at=deleted_at, ticket=ticket
             )
         else:
             # Never citable — just drop its staged pointer (no tombstone needed).
             await substrate.clear_staged_graph(client, dataset_key)
+        _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
         # ADR dataset-description-in-the-store.md §4: these two are small
         # control/enrichment graphs (a description, a projected TBox) — unlike
         # the (possibly huge) data graphs above, they are dropped directly
         # rather than riding the pendingDrop background sweep. The ontology
         # graph was NOT being dropped here before this change (a pre-existing
         # leak the ADR names and this closes alongside the new meta graph).
-        await substrate.drop_graph(client, substrate.meta_graph_iri(dataset_id))
-        await substrate.drop_graph(client, substrate.ontology_graph_iri(dataset_id))
+        # 削除したデータセットの語の一覧を、ontology を消す前に内側の墓標へ控える（外側へ載せる線を
+        # 決めるのに要る。あとから標準の語と見分けられなくなるため）
+        await substrate.retire_dataset_terms(client, dataset_id)
+        meta_iri = substrate.meta_graph_iri(dataset_id)
+        ontology_iri = substrate.ontology_graph_iri(dataset_id)
+        async with outer_marks.writing(client, meta_iri, ontology_iri):
+            await substrate.drop_graph(client, meta_iri)
+            await substrate.drop_graph(client, ontology_iri)
         registry.delete_dataset(cfg.registry_root, dataset_id)
         await _refresh_wired(client)
         # A deleted dataset must not linger in the togomcp catalog (best-effort).
@@ -11661,6 +12106,7 @@ def build_app(
             await asyncio.to_thread(togomcp_sync.unpublish_dataset, cfg.togomcp_dir, dataset_id)
         # The data graphs are enqueued for a background drop; the periodic sweeper
         # reclaims them off the request path (so delete never blocks on a large DROP).
+        _flag_settled(ticket)
         return JSONResponse({"dataset_id": dataset_id, "deleted": True, "was_promoted": promoted})
 
     # ----------------------------------------------------------------------
@@ -11781,13 +12227,17 @@ def build_app(
                     "concept-bearing predicate of each) to create this perspective",
                 )
         try:
-            outcome = await crosswalk_runtime.build_hub(
-                client,
-                config,
-                built_at=datetime.now(UTC).isoformat(),
-                perspective_id=perspective_id,
-                concept_labels=_concept_labels_for_config(cfg.registry_root, config),
-            )
+            async with record_store_mod.machine_ticket(
+                client, record_ticket_mod.ENTRY_HUB_REBUILD
+            ) as t:
+                outcome = await crosswalk_runtime.build_hub(
+                    client,
+                    config,
+                    built_at=datetime.now(UTC).isoformat(),
+                    perspective_id=perspective_id,
+                    concept_labels=_concept_labels_for_config(cfg.registry_root, config),
+                    ticket=t,
+                )
         except Exception as exc:  # surface a build error to the UI
             raise HTTPException(502, f"crosswalk build failed: {exc}") from exc
         meta = crosswalk_runtime.write_registry_scaffold(
@@ -12214,13 +12664,15 @@ def build_app(
             return True
         try:
             await shared_vocab.recompute_wired(client, cfg.registry_root)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:
             logger.warning("wired.json の数え直しに失敗しました", exc_info=True)
             return False
         return True
 
     @app.post("/api/crosswalk/align", dependencies=_write_auth)
-    async def crosswalk_align(body: CrosswalkAlignBody) -> JSONResponse:
+    async def crosswalk_align(body: CrosswalkAlignBody, request: Request) -> JSONResponse:
         """Assert (or, with ``remove``, withdraw) a schema relationship between two
         terms — "視点をつなぐ" / 共有の言葉へ結ぶ. Additive, reversible, human-gated; stored
         in a promoted alignment graph the FROM-merge unions (a citable, declared fact).
@@ -12230,11 +12682,37 @@ def build_app(
         (``role mismatch``) and a term joined to itself (``self relation``) are 422; a bad
         relation / IRI stays 400. Any absolute IRI (including one nothing knows) is still
         accepted."""
+        async with _person_ticket(request, records_mod.ENTRY_MANUAL_LINE) as ticket:
+            return await _crosswalk_align_impl(body, ticket)
+
+    async def _crosswalk_align_impl(
+        body: CrosswalkAlignBody, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
         client: OxigraphClient = app.state.client
+        at = datetime.now(UTC).isoformat()  # 確かめた時刻＝線に入れる時刻（1 度だけ作る）
         try:
+            if body.remove or body.relation in relation_catalog.align_relations():
+                s_, t_ = crosswalk_runtime.canonical_ends(body.relation, body.source, body.target)
+                # 無い線を消す要求には、確かめ（取り消し）を宣言しない（返事は今のまま）
+                declare = not body.remove or await crosswalk_runtime.alignment_exists(
+                    client, s_, body.relation, t_
+                )
+                if declare:
+                    await record_tickets.decide(
+                        client,
+                        ticket,
+                        record_tickets.decision(
+                            records_mod.VERB_UNCONFIRM if body.remove else records_mod.VERB_CONFIRM,
+                            record_ticket_mod.line_fact(s_, body.relation, t_),
+                            at,
+                            single_user=cfg.single_user,
+                            on="fact" if body.remove else "proposal",
+                            says="" if body.remove else "relation",
+                        ),
+                    )
             if body.remove:
                 await crosswalk_runtime.remove_alignment(
-                    client, body.source, body.target, body.relation
+                    client, body.source, body.target, body.relation, ticket=ticket
                 )
                 stale = not await _refresh_wired(client)
                 return JSONResponse(
@@ -12251,10 +12729,11 @@ def build_app(
                 body.source,
                 body.target,
                 body.relation,
-                at=datetime.now(UTC).isoformat(),
+                at=at,
                 from_perspective=body.from_perspective,
                 to_perspective=body.to_perspective,
                 cq=body.cq,
+                ticket=ticket,
             )
             if not await _refresh_wired(client):
                 res = {**res, "wired_stale": True}
@@ -12274,6 +12753,8 @@ def build_app(
             if msg == "self relation":
                 raise HTTPException(422, "自分自身には結べません") from exc
             raise HTTPException(400, msg) from exc  # bad relation / non-IRI term
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:  # surface a store error
             raise HTTPException(502, f"alignment failed: {exc}") from exc
 
@@ -12357,13 +12838,17 @@ def build_app(
         client: OxigraphClient = app.state.client
         crosswalk_runtime.save_config(cfg.registry_root, new_config, pid)
         try:
-            outcome = await crosswalk_runtime.build_hub(
-                client,
-                new_config,
-                built_at=datetime.now(UTC).isoformat(),
-                perspective_id=pid,
-                concept_labels=_concept_labels_for_config(cfg.registry_root, new_config),
-            )
+            async with record_store_mod.machine_ticket(
+                client, record_ticket_mod.ENTRY_HUB_REBUILD
+            ) as t:
+                outcome = await crosswalk_runtime.build_hub(
+                    client,
+                    new_config,
+                    built_at=datetime.now(UTC).isoformat(),
+                    perspective_id=pid,
+                    concept_labels=_concept_labels_for_config(cfg.registry_root, new_config),
+                    ticket=t,
+                )
         except Exception as exc:  # surface a build error to the UI
             raise HTTPException(502, f"crosswalk build failed: {exc}") from exc
         meta = crosswalk_runtime.write_registry_scaffold(
@@ -12389,51 +12874,6 @@ def build_app(
             }
         )
 
-    @app.post("/api/sparql", dependencies=_write_auth)
-    async def sparql(body: SparqlRequest) -> JSONResponse:
-        """Read-only SPARQL relay to Oxigraph (advanced escape hatch, ADR §5).
-
-        Forwards the query to Oxigraph's read-only ``/query`` endpoint and
-        returns the SPARQL-Results JSON. Update-form queries are rejected with a
-        clear message (the endpoint is read-only either way).
-
-        #20 FROM-merge: a query that does not declare its own dataset is rewritten
-        to read the canonical FROM-merge (every non-retracted canonical graph),
-        matching what Ask sees — so plain queries keep working after legacy data
-        moves out of the default graph. A power user can still target a specific
-        graph (e.g. a draft) by writing an explicit ``FROM`` / ``FROM NAMED``,
-        which is respected as-is.
-        """
-        if not cfg.expose_raw_sparql:
-            # Exposure profile = typed-only: the raw SPARQL escape is withheld.
-            raise HTTPException(
-                403,
-                "この配備では生 SPARQL は無効です (型付きツールのみ公開). "
-                "ASTERISM_EXPOSE_RAW_SPARQL=1 で有効化できます",
-            )
-        q = body.query.strip()
-        if not q:
-            raise HTTPException(400, "query is required")
-        # Strip line comments before the read-only check.
-        if _SPARQL_UPDATE.search(re.sub(r"#.*", "", q)):
-            raise HTTPException(
-                400, "読み取り専用です: UPDATE 系 (INSERT/DELETE 等) は実行できません"
-            )
-        client: OxigraphClient = app.state.client
-        try:
-            effective = await substrate.canonical_merge_query(client, q)
-        except ValueError as exc:
-            # A rejected query (SERVICE federation, FROM outside the canonical
-            # allowlist, GRAPH before any promote). The message is operator-safe.
-            raise HTTPException(400, str(exc)) from exc
-        try:
-            return JSONResponse(await client.sparql_select(effective))
-        except Exception as exc:
-            # Do NOT echo the raw exception: it embeds the internal Oxigraph URL /
-            # connection details (info disclosure). Log server-side, return generic.
-            logger.exception("sparql relay error")
-            raise HTTPException(502, "upstream SPARQL error") from exc
-
     @app.get("/api/jobs/{job_id}/stream")
     async def job_stream(job_id: str) -> StreamingResponse:
         """Server-Sent Events for one job: replay past events then follow live."""
@@ -12451,9 +12891,9 @@ def build_app(
     async def job_cancel(job_id: str) -> JSONResponse:
         """Cancel one background job (idempotent — cancelling a finished job is OK).
 
-        Unauthenticated by the same reasoning as the stream route above: job ids
-        are per-process handles whose stream (the full result) is already open,
-        so cancel adds no new exposure. The SSE stream ends with a ``cancelled``
+        Needs the api key like every route that is not on the keyless allowlist
+        (``read_keys.KEYLESS_ROUTES``; P0 Step 4c) — the stream above needs it too.
+        The SSE stream ends with a ``cancelled``
         event; the job's cooperative ``should_cancel`` stops the LLM work at its
         next checkpoint and its late result is discarded."""
         jobs: JobManager = app.state.jobs
@@ -12503,6 +12943,9 @@ def build_app(
     register_chat(app, cfg, _resolve_llm, write_auth=_write_auth)  # 話（チャット）の API
     register_ai(app, cfg, _resolve_llm, write_auth=_write_auth)  # AI の適性検査
     register_relations(app, cfg, write_auth=_write_auth)  # 関係の目録（書きは write_auth）
+    from asterism_api.records_routes import register_records  # 記録を引く口（内側・鍵が要る）
+
+    register_records(app, cfg, write_auth=_write_auth)
     register_operations(app)  # 操作の目録（読むだけ・説明だけ）
     register_export(app, cfg)
     register_handles(app, cfg)  # 契約メモ contract_pr_f15.md §1.1（担当 api-handles）
@@ -12555,6 +12998,25 @@ def _main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     logging.basicConfig(level=args.log_level.upper(), format="%(asctime)s %(message)s")
+    # サーバの形で鍵が未設定なら起動を失敗にする（P0 Step 4c・C16）。決まった文だけを出す
+    # （パス・秘密は出さない）。デスクトップ（asterism-local）はこの入口を通らない。
+    _boot = Settings()
+    try:
+        read_keys_mod.ensure_server_key(
+            _boot.api_token, single_user=_boot.single_user, allow_dev_key=_boot.allow_dev_key
+        )
+    except read_keys_mod.ServerKeyMissing as exc:
+        print(f"asterism-api: {exc}", file=sys.stderr)
+        return 2
+    try:
+        outer_netcheck.ensure_policy_allowed(
+            warn_requested=_boot.outer_net_policy_warn_requested,
+            single_user=_boot.single_user,
+            allow_dev=_boot.allow_dev_key,
+        )
+    except outer_netcheck.NetPolicyRefused as exc:
+        print(f"asterism-api: {exc}", file=sys.stderr)
+        return 2
     # Private-by-default at-rest: every durable artifact this process (and its
     # in-process watcher) creates — registry source CSVs, meta.json, materialized
     # bundles, *.ttl, jobs.jsonl — is made 0600 / dirs 0700, so a shared host or a

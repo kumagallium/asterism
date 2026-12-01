@@ -2,7 +2,7 @@
 // 絞り込みはここが持つ（図と右の一覧の両方に効くので、ChatApp の外の 1 か所にまとめる）。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DraftSky } from '../../sky/skyApi'
-import { fetchImports, fetchLedger, KnowledgeApiError, postAssign, reviewInChunks, type ImportSource, type Ledger, type ReviewAction, type ReviewResult, type StoreReport } from './knowledgeRelationsApi'
+import { fetchImports, fetchLedger, KnowledgeApiError, postAssign, reviewInChunks, shownOf, type ImportSource, type Ledger, type ReviewAction, type ReviewResult, type StoreReport } from './knowledgeRelationsApi'
 import { ledgerDrafts } from './ledgerDrafts'
 import { DEFAULT_FILTER, effectiveFilter, type LedgerFilter } from './ledgerView'
 
@@ -58,6 +58,11 @@ export function useLedgers(tick: number, lang: 'ja' | 'en', onWritten?: () => vo
   const [rawFilter, setFilter] = useState<LedgerFilter>(DEFAULT_FILTER)
   const [own, setOwn] = useState(0)
   const seq = useRef(0)
+  // 画面に描いている行（確認の要求が「画面に出していた関係」として運ぶ）
+  const shownRows = useRef<Ledger[]>([])
+  useEffect(() => {
+    shownRows.current = load.ledgers
+  }, [load.ledgers])
   useEffect(() => {
     const n = ++seq.current
     void loadLedgers(lang).then((r) => {
@@ -68,7 +73,8 @@ export function useLedgers(tick: number, lang: 'ja' | 'en', onWritten?: () => vo
   const review = useCallback(
     async (source: string, action: ReviewAction, keys: string[]) => {
       try {
-        return await reviewInChunks(source, action, keys)
+        const rows = shownRows.current.flatMap((l) => l.rows)
+        return await reviewInChunks(source, action, keys, shownOf(rows, source, keys))
       } finally {
         reload() // 途中で止まっても、済んだ分は台帳に残る。読み直して合わせる
         onWritten?.()
@@ -78,7 +84,10 @@ export function useLedgers(tick: number, lang: 'ja' | 'en', onWritten?: () => vo
   )
   const assign = useCallback(
     async (source: string, pair: string, rel: string, subject: 'a' | 'b') => {
-      const store = await postAssign(source, pair, rel, subject, lang)
+      // 付ける関係を画面で選んだとおりに運ぶ（from＝主語。向きの無い関係は裏側が並べ直す）
+      const [a, b] = pair.split('|')
+      const shown = a && b ? { rel, from: subject === 'a' ? a : b, to: subject === 'a' ? b : a } : undefined
+      const store = await postAssign(source, pair, rel, subject, lang, shown)
       reload()
       onWritten?.()
       return store

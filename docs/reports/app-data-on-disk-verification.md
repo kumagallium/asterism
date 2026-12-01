@@ -95,6 +95,7 @@ cd api
 ASTERISM_OXIGRAPH_BIN=/Applications/Asterism.app/Contents/Resources/backend/oxigraph \
   uv run asterism-local --port 8799 --data-dir /tmp/verify-home --no-browser --no-ask
 
+# （P0 Step 4c 以降: loopback の要求には鍵が足されるので、この形のままで通る）
 curl -s http://127.0.0.1:8799/api/appdata/info
 curl -s -X PUT http://127.0.0.1:8799/api/appdata/settings -H 'content-type: application/json' \
   -d '{"models":{"models":[{"id":"m1","apiBase":"https://x","sortKey":3,"apiKey":"sk-LEAK"}]}}'

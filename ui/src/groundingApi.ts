@@ -7,6 +7,7 @@
 // the preview's mock demo mode), and are read-only (no auth needed).
 import i18n from './i18n'
 
+import { apiFetch } from './apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 /** One curated external vocabulary (metadata) Asterism recognizes + can ground to. */
@@ -58,7 +59,7 @@ async function asError(res: Response, op: string): Promise<Error> {
 
 /** The curated known vocabularies (the recognized standards). Read-only. */
 export async function getVocabularies(): Promise<GroundVocabulary[]> {
-  const res = await fetch(`${API_BASE}/api/vocabularies`)
+  const res = await apiFetch(`${API_BASE}/api/vocabularies`)
   if (!res.ok) throw await asError(res, i18n.t('grounding:op.vocabularies'))
   return ((await res.json()) as { vocabularies?: GroundVocabulary[] }).vocabularies ?? []
 }
@@ -75,7 +76,7 @@ export async function groundTerms(
   if (opts.kind) params.set('kind', opts.kind)
   if (opts.domain) params.set('domain', opts.domain)
   if (opts.limit) params.set('limit', String(opts.limit))
-  const res = await fetch(`${API_BASE}/api/ground?${params.toString()}`)
+  const res = await apiFetch(`${API_BASE}/api/ground?${params.toString()}`)
   if (!res.ok) throw await asError(res, i18n.t('grounding:op.search'))
   return ((await res.json()) as { candidates?: GroundCandidate[] }).candidates ?? []
 }
@@ -92,7 +93,7 @@ export async function groundTermsBatch(
   iris: string[] = [],
 ): Promise<{ terms: Record<string, GroundCandidate[]>; names: Record<string, string> }> {
   if (terms.length === 0 && iris.length === 0) return { terms: {}, names: {} }
-  const res = await fetch(`${API_BASE}/api/ground/terms`, {
+  const res = await apiFetch(`${API_BASE}/api/ground/terms`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ terms, iris }),
@@ -112,7 +113,7 @@ export async function groundTermsBatch(
  * model.yaml block is extracted from the propose markdown server-side. Read-only.
  */
 export async function groundSchema(proposalMd: string): Promise<SchemaTermGrounding[]> {
-  const res = await fetch(`${API_BASE}/api/ground/schema`, {
+  const res = await apiFetch(`${API_BASE}/api/ground/schema`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ proposal_md: proposalMd }),
@@ -152,7 +153,7 @@ export interface UnitResolution {
 
 /** Resolve one unit string against the closed QUDT catalog. Read-only. */
 export async function resolveUnit(query: string): Promise<UnitResolution> {
-  const res = await fetch(`${API_BASE}/api/units/resolve?${new URLSearchParams({ q: query })}`)
+  const res = await apiFetch(`${API_BASE}/api/units/resolve?${new URLSearchParams({ q: query })}`)
   if (!res.ok) throw await asError(res, i18n.t('grounding:op.unit'))
   return (await res.json()) as UnitResolution
 }
@@ -193,7 +194,7 @@ export async function resolveQuantityKind(
   const params = new URLSearchParams({ q: query })
   if (opts.unit) params.set('unit', opts.unit)
   if (opts.limit) params.set('limit', String(opts.limit))
-  const res = await fetch(`${API_BASE}/api/quantitykinds/resolve?${params.toString()}`)
+  const res = await apiFetch(`${API_BASE}/api/quantitykinds/resolve?${params.toString()}`)
   if (!res.ok) throw await asError(res, i18n.t('grounding:op.quantityKind'))
   return ((await res.json()) as { candidates?: QuantityKindCandidate[] }).candidates ?? []
 }

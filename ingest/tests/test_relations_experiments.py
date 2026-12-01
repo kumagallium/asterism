@@ -4,7 +4,7 @@ store は実物の ``rdflib.Dataset``（``test_relations_nine`` と同じ立て�
 （Mg2Si・アーク溶解・X 線回折・熱伝導率）。
 """
 
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001, E501
 from __future__ import annotations
 
 import json
@@ -34,6 +34,7 @@ from asterism.crosswalk_runtime import (
     list_alignments,
     remove_alignment,
 )
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.themes import ThemeError
 
 AT = "2026-11-17T00:00:00+00:00"
@@ -73,7 +74,7 @@ async def _mint(
     c: _Client, root: Path, slug: str, kind: str, label: str, role: str | None = None
 ) -> None:
     await sv.mint_term(
-        c, root, slug=slug, kind=kind, label=label, cqs=[], theme_id="exp", at=AT, role=role
+        c, root, slug=slug, kind=kind, label=label, cqs=[], theme_id="exp", at=AT, role=role, ticket=_testing_ticket()
     )
 
 
@@ -154,13 +155,13 @@ def test_check_roles_is_per_end_and_ignores_missing_labels() -> None:
 async def test_the_six_can_be_placed(world: tuple[_Client, Path]) -> None:
     c, _ = world
     kw = {"at": AT}
-    r = await assert_alignment(c, T("arc_melting"), T("mg2si"), "makes", **kw)
+    r = await assert_alignment(c, T("arc_melting"), T("mg2si"), "makes", **kw, ticket=_testing_ticket())
     assert r["relation_iri"] == OBO + "RO_0002234"
-    await assert_alignment(c, T("xrd"), T("thermal_conductivity"), "measuresProperty", **kw)
-    await assert_alignment(c, T("xrd"), T("mg2si"), "measuresMaterial", **kw)
-    await assert_alignment(c, T("mg2si"), T("mg2si_pellet"), "becomes", **kw)
-    await assert_alignment(c, T("mg2si"), T("mg2si_pellet"), "competesWith", **kw)
-    await assert_alignment(c, T("mg2si"), T("thermal_conductivity"), "hasProperty", **kw)
+    await assert_alignment(c, T("xrd"), T("thermal_conductivity"), "measuresProperty", **kw, ticket=_testing_ticket())
+    await assert_alignment(c, T("xrd"), T("mg2si"), "measuresMaterial", **kw, ticket=_testing_ticket())
+    await assert_alignment(c, T("mg2si"), T("mg2si_pellet"), "becomes", **kw, ticket=_testing_ticket())
+    await assert_alignment(c, T("mg2si"), T("mg2si_pellet"), "competesWith", **kw, ticket=_testing_ticket())
+    await assert_alignment(c, T("mg2si"), T("thermal_conductivity"), "hasProperty", **kw, ticket=_testing_ticket())
     got = {(a["relation"]) for a in await list_alignments(c)}
     assert got == set(NEW_SIX)
 
@@ -169,13 +170,13 @@ async def test_kind_mismatch_comes_from_the_table(world: tuple[_Client, Path]) -
     c, _ = world
     kw = {"at": AT}
     with pytest.raises(ValueError, match="kind mismatch"):
-        await assert_alignment(c, T("arc_melting"), T("thermal_conductivity"), "makes", **kw)
+        await assert_alignment(c, T("arc_melting"), T("thermal_conductivity"), "makes", **kw, ticket=_testing_ticket())
     with pytest.raises(ValueError, match="kind mismatch"):
-        await assert_alignment(c, T("xrd"), T("mg2si"), "measuresProperty", **kw)
+        await assert_alignment(c, T("xrd"), T("mg2si"), "measuresProperty", **kw, ticket=_testing_ticket())
     with pytest.raises(ValueError, match="kind mismatch"):
-        await assert_alignment(c, T("mg2si"), T("mg2si_pellet"), "hasProperty", **kw)
+        await assert_alignment(c, T("mg2si"), T("mg2si_pellet"), "hasProperty", **kw, ticket=_testing_ticket())
     with pytest.raises(ValueError, match="kind mismatch"):
-        await assert_alignment(c, T("thermal_conductivity"), T("mg2si"), "becomes", **kw)
+        await assert_alignment(c, T("thermal_conductivity"), T("mg2si"), "becomes", **kw, ticket=_testing_ticket())
     assert c.triples(ALIGNMENT_GRAPH) == set()
 
 
@@ -194,25 +195,25 @@ async def test_role_mismatch_is_refused_per_end(world: tuple[_Client, Path]) -> 
     ]
     for s, t, rel in cases:
         with pytest.raises(ValueError, match=f"role mismatch: {rel} cannot join"):
-            await assert_alignment(c, s, t, rel, **kw)
+            await assert_alignment(c, s, t, rel, **kw, ticket=_testing_ticket())
     assert c.triples(ALIGNMENT_GRAPH) == set()
 
 
 async def test_an_end_without_a_label_passes(world: tuple[_Client, Path]) -> None:
     c, _ = world
-    await assert_alignment(c, T("plain"), T("mg2si"), "makes", at=AT)  # from に札なし
-    await assert_alignment(c, T("arc_melting"), T("plain"), "makes", at=AT)  # to に札なし
-    await assert_alignment(c, T("plain"), T("mg2si"), "becomes", at=AT)
+    await assert_alignment(c, T("plain"), T("mg2si"), "makes", at=AT, ticket=_testing_ticket())  # from に札なし
+    await assert_alignment(c, T("arc_melting"), T("plain"), "makes", at=AT, ticket=_testing_ticket())  # to に札なし
+    await assert_alignment(c, T("plain"), T("mg2si"), "becomes", at=AT, ticket=_testing_ticket())
 
 
 async def test_self_relation_is_refused(world: tuple[_Client, Path]) -> None:
     c, _ = world
     for rel in ("makes", "measuresMaterial", "becomes", "competesWith"):
         with pytest.raises(ValueError, match="self relation"):
-            await assert_alignment(c, T("mg2si"), T("mg2si"), rel, at=AT)
+            await assert_alignment(c, T("mg2si"), T("mg2si"), rel, at=AT, ticket=_testing_ticket())
     with pytest.raises(ValueError, match="self relation"):
         await assert_alignment(
-            c, T("mg2si"), T("mg2si"), "hasProperty", at=AT
+            c, T("mg2si"), T("mg2si"), "hasProperty", at=AT, ticket=_testing_ticket()
         )
 
 
@@ -221,8 +222,8 @@ async def test_competes_with_is_one_line_whichever_way_it_is_placed(
 ) -> None:
     c, _ = world
     a, b = T("mg2si"), T("mg2si_pellet")
-    r1 = await assert_alignment(c, a, b, "competesWith", at=AT, reason="どちらも候補")
-    r2 = await assert_alignment(c, b, a, "competesWith", at=AT)
+    r1 = await assert_alignment(c, a, b, "competesWith", at=AT, reason="どちらも候補", ticket=_testing_ticket())
+    r2 = await assert_alignment(c, b, a, "competesWith", at=AT, ticket=_testing_ticket())
     lo, hi = sorted([a, b])
     assert (r1["source"], r1["target"]) == (lo, hi) == (r2["source"], r2["target"])
     assert r1["alignment_iri"] == r2["alignment_iri"]
@@ -241,8 +242,8 @@ async def test_competes_with_can_be_withdrawn_from_either_side(
     c, _ = world
     a, b = T("mg2si"), T("mg2si_pellet")
     for first, second in ((a, b), (b, a)):
-        await assert_alignment(c, first, second, "competesWith", at=AT)
-        await remove_alignment(c, second, first, "competesWith")
+        await assert_alignment(c, first, second, "competesWith", at=AT, ticket=_testing_ticket())
+        await remove_alignment(c, second, first, "competesWith", ticket=_testing_ticket())
         assert c.triples(ALIGNMENT_GRAPH) == set()
 
 
@@ -251,8 +252,8 @@ async def test_competes_with_evidence_is_one_node_from_either_side(
 ) -> None:
     c, _ = world
     a, b = T("mg2si"), T("mg2si_pellet")
-    await assert_alignment(c, a, b, "competesWith", at=AT, evidence=[EVID])
-    assert await add_evidence(c, b, a, "competesWith", [EVID, EVID2]) == 1  # EVID は既にある
+    await assert_alignment(c, a, b, "competesWith", at=AT, evidence=[EVID], ticket=_testing_ticket())
+    assert await add_evidence(c, b, a, "competesWith", [EVID, EVID2], ticket=_testing_ticket()) == 1  # EVID は既にある
     rows = await list_alignments(c)
     assert len(rows) == 1 and rows[0]["evidence"] == [EVID, EVID2]
 
@@ -260,20 +261,20 @@ async def test_competes_with_evidence_is_one_node_from_either_side(
 async def test_becomes_may_go_both_ways(world: tuple[_Client, Path]) -> None:
     c, _ = world
     a, b = T("mg2si"), T("mg2si_pellet")
-    await assert_alignment(c, a, b, "becomes", at=AT)
-    await assert_alignment(c, b, a, "becomes", at=AT)  # 循環を許す
+    await assert_alignment(c, a, b, "becomes", at=AT, ticket=_testing_ticket())
+    await assert_alignment(c, b, a, "becomes", at=AT, ticket=_testing_ticket())  # 循環を許す
     assert len(await list_alignments(c)) == 2
     with pytest.raises(ValueError, match="self relation"):
-        await assert_alignment(c, a, a, "becomes", at=AT)
+        await assert_alignment(c, a, a, "becomes", at=AT, ticket=_testing_ticket())
 
 
 async def test_the_old_nine_do_not_look_at_roles(world: tuple[_Client, Path]) -> None:
     c, _ = world
     # 材料 → 項目の「下げる」も、手法 → 項目の「上げる」も置ける
-    await assert_alignment(c, T("mg2si"), T("thermal_conductivity"), "lowers", at=AT)
-    await assert_alignment(c, T("arc_melting"), T("thermal_conductivity"), "raises", at=AT)
-    await assert_alignment(c, T("mg2si"), T("mg2si_pellet"), "isPartOf", at=AT)
-    await assert_alignment(c, T("xrd"), T("mg2si"), "subClassOf", at=AT)
+    await assert_alignment(c, T("mg2si"), T("thermal_conductivity"), "lowers", at=AT, ticket=_testing_ticket())
+    await assert_alignment(c, T("arc_melting"), T("thermal_conductivity"), "raises", at=AT, ticket=_testing_ticket())
+    await assert_alignment(c, T("mg2si"), T("mg2si_pellet"), "isPartOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(c, T("xrd"), T("mg2si"), "subClassOf", at=AT, ticket=_testing_ticket())
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +294,7 @@ async def test_mint_term_keeps_the_role_and_who_put_it(world: tuple[_Client, Pat
     assert plain["role"] is None and plain["role_by"] is None
     await sv.mint_term(
         c, root, slug="sintering", kind="class", label="焼結", cqs=[], theme_id="exp", at=AT,
-        role="method", role_by="machine",
+        role="method", role_by="machine", ticket=_testing_ticket(),
     )  # fmt: skip
     got = next(x for x in await sv._read_terms(c) if x.slug == "sintering")
     assert (got.role, got.role_by) == ("method", "machine")
@@ -308,45 +309,45 @@ async def test_mint_term_refuses_a_bad_role(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         await sv.mint_term(
             c, tmp_path, slug="z", kind="class", label="丙", cqs=[], theme_id="t", at=AT,
-            role="material", role_by="robot",
+            role="material", role_by="robot", ticket=_testing_ticket(),
         )  # fmt: skip
     assert c.triples(sv.SHARED_VOCAB_GRAPH) == set()
 
 
 async def test_set_term_role_replaces_and_removes(world: tuple[_Client, Path]) -> None:
     c, root = world
-    out = await sv.set_term_role(c, "plain", "method", at=AT, by="machine")
+    out = await sv.set_term_role(c, "plain", "method", at=AT, by="machine", ticket=_testing_ticket())
     assert out["role"] == "method" and out["role_by"] == "machine"
-    out = await sv.set_term_role(c, "plain", "other", at=AT)
+    out = await sv.set_term_role(c, "plain", "other", at=AT, ticket=_testing_ticket())
     assert out["role"] == "other" and out["role_by"] == "human"
     g = c.triples(sv.SHARED_VOCAB_GRAPH)
     assert len([x for x in g if x[0] == T("plain") and x[1] == XW + "role"]) == 1
-    out = await sv.set_term_role(c, "plain", None, at=AT)
+    out = await sv.set_term_role(c, "plain", None, at=AT, ticket=_testing_ticket())
     assert out["role"] is None and out["role_by"] is None
     g = c.triples(sv.SHARED_VOCAB_GRAPH)
     assert not [x for x in g if x[0] == T("plain") and x[1].startswith(XW + "role")]
     with pytest.raises(sv.TermNotFound):
-        await sv.set_term_role(c, "nothing", "material", at=AT)
+        await sv.set_term_role(c, "nothing", "material", at=AT, ticket=_testing_ticket())
     with pytest.raises(ValueError):
-        await sv.set_term_role(c, "thermal_conductivity", "material", at=AT)  # 項目
+        await sv.set_term_role(c, "thermal_conductivity", "material", at=AT, ticket=_testing_ticket())  # 項目
     with pytest.raises(ValueError):
-        await sv.set_term_role(c, "plain", "weird", at=AT)
+        await sv.set_term_role(c, "plain", "weird", at=AT, ticket=_testing_ticket())
     # 札を変えても、既にある線は調べ直さない
-    await assert_alignment(c, T("arc_melting"), T("mg2si"), "makes", at=AT)
-    await sv.set_term_role(c, "mg2si", "method", at=AT)
+    await assert_alignment(c, T("arc_melting"), T("mg2si"), "makes", at=AT, ticket=_testing_ticket())
+    await sv.set_term_role(c, "mg2si", "method", at=AT, ticket=_testing_ticket())
     assert len(await list_alignments(c)) == 1
     # 札のない語を消すとき、札も消える
-    await sv.remove_term(c, root, "xrd")
+    await sv.remove_term(c, root, "xrd", ticket=_testing_ticket())
     assert not [x for x in c.triples(sv.SHARED_VOCAB_GRAPH) if x[0] == T("xrd")]
 
 
 async def test_a_changed_role_is_what_the_check_reads(world: tuple[_Client, Path]) -> None:
     c, _ = world
-    await sv.set_term_role(c, "mg2si_pellet", "method", at=AT)
+    await sv.set_term_role(c, "mg2si_pellet", "method", at=AT, ticket=_testing_ticket())
     with pytest.raises(ValueError, match="role mismatch"):
-        await assert_alignment(c, T("arc_melting"), T("mg2si_pellet"), "makes", at=AT)
-    await sv.set_term_role(c, "mg2si_pellet", None, at=AT)
-    await assert_alignment(c, T("arc_melting"), T("mg2si_pellet"), "makes", at=AT)
+        await assert_alignment(c, T("arc_melting"), T("mg2si_pellet"), "makes", at=AT, ticket=_testing_ticket())
+    await sv.set_term_role(c, "mg2si_pellet", None, at=AT, ticket=_testing_ticket())
+    await assert_alignment(c, T("arc_melting"), T("mg2si_pellet"), "makes", at=AT, ticket=_testing_ticket())
 
 
 def test_reserved_slugs_cover_the_new_relation_names() -> None:
@@ -358,8 +359,8 @@ async def test_knowledge_counts_see_a_term_that_only_has_the_new_lines(
     world: tuple[_Client, Path],
 ) -> None:
     c, _ = world
-    await assert_alignment(c, T("arc_melting"), T("mg2si"), "makes", at=AT)
-    await assert_alignment(c, T("mg2si_pellet"), T("thermal_conductivity"), "hasProperty", at=AT)
+    await assert_alignment(c, T("arc_melting"), T("mg2si"), "makes", at=AT, ticket=_testing_ticket())
+    await assert_alignment(c, T("mg2si_pellet"), T("thermal_conductivity"), "hasProperty", at=AT, ticket=_testing_ticket())
     k = await sv.knowledge_counts(c)
     assert k[T("arc_melting")] == 1 and k[T("mg2si")] == 1
     assert k[T("mg2si_pellet")] == 1 and k[T("thermal_conductivity")] == 1
@@ -382,7 +383,7 @@ async def test_preview_alignment_says_role_and_same(world: tuple[_Client, Path])
     out = await sv.preview_alignment(c, root, T("arc_melting"), T("thermal_conductivity"), "makes")
     assert out["reason"] == "mixed"
     # 向きの無い関係は、並べ替えてから見る
-    await assert_alignment(c, T("mg2si"), T("mg2si_pellet"), "competesWith", at=AT)
+    await assert_alignment(c, T("mg2si"), T("mg2si_pellet"), "competesWith", at=AT, ticket=_testing_ticket())
     out = await sv.preview_alignment(
         c, root, T("mg2si_pellet"), T("mg2si"), "competesWith", remove=True
     )
@@ -706,7 +707,7 @@ async def test_commit_theme_places_the_five_sentences(tmp_path: Path) -> None:
                 _r("m", "has_property", "p"),
             ],
         ),
-        at=AT,
+        at=AT, ticket=_testing_ticket(),
     )
     assert out["lines"] == 6
     rels = {a["relation"] for a in await list_alignments(c)}
@@ -726,7 +727,7 @@ async def test_commit_theme_competes_both_ways_is_one_line(tmp_path: Path) -> No
              _c("n", "Mg2Si 焼結体", "class", "pellet", "material")],
             [_r("m", "competes", "n"), _r("n", "competes", "m")],
         ),
-        at=AT,
+        at=AT, ticket=_testing_ticket(),
     )
     assert out["lines"] == 1
     assert len(await list_alignments(c)) == 1
@@ -734,7 +735,7 @@ async def test_commit_theme_competes_both_ways_is_one_line(tmp_path: Path) -> No
     again = _body([_c("m2", "Mg2Si", "class", "mg2si", use="existing:mg2si"),
                    _c("n2", "Mg2Si 焼結体", "class", "pellet", use="existing:pellet")],
                   [_r("n2", "competes", "m2")], target="m2", label="続き")  # fmt: skip
-    await themes.commit_theme(c, tmp_path, again, at=AT)
+    await themes.commit_theme(c, tmp_path, again, at=AT, ticket=_testing_ticket())
     assert len(await list_alignments(c)) == 1
 
 
@@ -743,12 +744,12 @@ async def test_commit_theme_refuses_a_role_mismatch_and_writes_nothing(tmp_path:
     msg = r"役割の札が合わない関係があります（「Mg2Si」は材料です）"
     with pytest.raises(ThemeError, match=msg):
         await themes.commit_theme(
-            c, tmp_path, _body(_exp_concepts(), [_r("m", "makes", "n")]), at=AT
+            c, tmp_path, _body(_exp_concepts(), [_r("m", "makes", "n")]), at=AT, ticket=_testing_ticket()
         )
     assert c.triples(sv.SHARED_VOCAB_GRAPH) == set() and c.triples(ALIGNMENT_GRAPH) == set()
     with pytest.raises(ThemeError, match=r"「アーク溶解」は手法です"):
         await themes.commit_theme(
-            c, tmp_path, _body(_exp_concepts(), [_r("m", "becomes", "a")]), at=AT
+            c, tmp_path, _body(_exp_concepts(), [_r("m", "becomes", "a")]), at=AT, ticket=_testing_ticket()
         )
     assert c.triples(ALIGNMENT_GRAPH) == set()
 
@@ -757,15 +758,15 @@ async def test_commit_theme_refuses_a_kind_mismatch_with_its_own_sentence(tmp_pa
     c = _Client()
     with pytest.raises(ThemeError, match="この関係の両端は、種類と項目の組が合いません"):
         await themes.commit_theme(
-            c, tmp_path, _body(_exp_concepts(), [_r("a", "makes", "p")]), at=AT
+            c, tmp_path, _body(_exp_concepts(), [_r("a", "makes", "p")]), at=AT, ticket=_testing_ticket()
         )
     with pytest.raises(ThemeError, match="この関係の両端は、種類と項目の組が合いません"):
         await themes.commit_theme(
-            c, tmp_path, _body(_exp_concepts(), [_r("m", "has_property", "n")]), at=AT
+            c, tmp_path, _body(_exp_concepts(), [_r("m", "has_property", "n")]), at=AT, ticket=_testing_ticket()
         )
     with pytest.raises(ThemeError, match="自分自身"):
         await themes.commit_theme(
-            c, tmp_path, _body(_exp_concepts(), [_r("m", "competes", "m")]), at=AT
+            c, tmp_path, _body(_exp_concepts(), [_r("m", "competes", "m")]), at=AT, ticket=_testing_ticket()
         )
 
 
@@ -773,7 +774,7 @@ async def test_commit_theme_reads_the_stores_role_for_an_existing_term(tmp_path:
     c = _Client()
     first = [_r("a", "makes", "m"), _r("x", "measures", "m"), _r("m", "becomes", "n"),
              _r("m", "has_property", "p")]  # fmt: skip
-    await themes.commit_theme(c, tmp_path, _body(_exp_concepts(), first), at=AT)
+    await themes.commit_theme(c, tmp_path, _body(_exp_concepts(), first), at=AT, ticket=_testing_ticket())
     # 行に role: material と書いても、既にある語（アーク溶解 = 手法）はストアの札が勝つ
     body = _body(
         [
@@ -784,7 +785,7 @@ async def test_commit_theme_reads_the_stores_role_for_an_existing_term(tmp_path:
         target="a",
         label="続き",
     )
-    await themes.commit_theme(c, tmp_path, body, at=AT)
+    await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert sorted(a["relation"] for a in await list_alignments(c)).count("makes") == 2
     terms = {t.slug: t for t in await sv._read_terms(c)}
     assert terms["arc_melting"].role == "method"  # 書き換わらない
@@ -799,18 +800,18 @@ async def test_commit_theme_reads_the_stores_role_for_an_existing_term(tmp_path:
         label="続き 2",
     )
     with pytest.raises(ThemeError, match="材料です"):
-        await themes.commit_theme(c, tmp_path, bad, at=AT)
+        await themes.commit_theme(c, tmp_path, bad, at=AT, ticket=_testing_ticket())
 
 
 async def test_commit_theme_checks_the_role_value_and_where_it_goes(tmp_path: Path) -> None:
     c = _Client()
     with pytest.raises(ThemeError, match="role"):
         await themes.commit_theme(
-            c, tmp_path, _body([_c("m", "Mg2Si", "class", "mg2si", "weird")], []), at=AT
+            c, tmp_path, _body([_c("m", "Mg2Si", "class", "mg2si", "weird")], []), at=AT, ticket=_testing_ticket()
         )
     with pytest.raises(ThemeError, match="項目"):
         await themes.commit_theme(
-            c, tmp_path, _body([_c("p", "熱伝導率", "property", "tc", "material")], []), at=AT
+            c, tmp_path, _body([_c("p", "熱伝導率", "property", "tc", "material")], []), at=AT, ticket=_testing_ticket()
         )
     assert c.triples(sv.SHARED_VOCAB_GRAPH) == set()
 

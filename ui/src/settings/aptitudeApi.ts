@@ -3,6 +3,7 @@ import { authHeaders } from '../authToken'
 import { subscribeJob, type JobHandle } from '../api'
 import { llmHeaders, type LlmCredentials } from './store'
 
+import { apiFetch } from '../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 export type Verdict = 'good' | 'limited' | 'poor'
@@ -43,7 +44,7 @@ export function verdictClass(v: Verdict): string {
 
 export async function fetchAptitudes(): Promise<Record<string, AptitudeResult>> {
   try {
-    const res = await fetch(`${API_BASE}/api/ai/aptitude`, { headers: authHeaders() })
+    const res = await apiFetch(`${API_BASE}/api/ai/aptitude`, { headers: authHeaders() })
     if (!res.ok) return {}
     const body = (await res.json()) as { aptitude?: unknown } | null
     const t = body?.aptitude
@@ -54,7 +55,7 @@ export async function fetchAptitudes(): Promise<Record<string, AptitudeResult>> 
 }
 
 export async function startAptitude(creds: LlmCredentials | null): Promise<string> {
-  const res = await fetch(`${API_BASE}/api/ai/aptitude`, {
+  const res = await apiFetch(`${API_BASE}/api/ai/aptitude`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders(), ...llmHeaders(creds) },
     body: '{}',

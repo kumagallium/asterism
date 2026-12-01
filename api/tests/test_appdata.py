@@ -219,6 +219,8 @@ def test_appdata_writes_are_write_gated(tmp_path: Path, healthy_client) -> None:
         assert client.put(f"/api/appdata/ask/threads/{tid}", json={}).status_code == 401
         assert client.delete(f"/api/appdata/ask/threads/{tid}").status_code == 401
         assert client.put("/api/appdata/settings", json={}).status_code == 401
-        # Reads stay open.
-        assert client.get("/api/appdata/ask/threads").status_code == 200
-        assert client.get("/api/appdata/settings").status_code == 200
+        # Reads need the key too (P0 Step 4c).
+        assert client.get("/api/appdata/ask/threads").status_code == 401
+        assert client.get("/api/appdata/settings").status_code == 401
+        assert client.get("/api/appdata/ask/threads", headers=_AUTH).status_code == 200
+        assert client.get("/api/appdata/settings", headers=_AUTH).status_code == 200

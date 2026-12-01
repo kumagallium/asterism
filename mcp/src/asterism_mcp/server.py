@@ -1,3 +1,4 @@
+# ruff: noqa: E501, RUF001
 """FastMCP server entry point for asterism self-built tools.
 
 We keep this module thin on purpose: tool *bodies* live in
@@ -21,6 +22,7 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+from collections.abc import Callable
 from typing import Annotated, Final, Literal
 
 from asterism.catalog import (
@@ -31,14 +33,16 @@ from asterism.catalog import (
     tool_sources,
 )
 from asterism.exposure import raw_sparql_enabled
-from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+from asterism.outer_errors import CODE_CLOSED, NOT_READY_MESSAGE
 from asterism.query_tools import (
     QueryTool,
     QueryToolError,
     ToolParam,
     run_query_tool,
 )
+from asterism.store_outer import OuterReadError, OuterStore
 from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware
 from fastmcp.tools import Tool
 from pydantic import Field
@@ -65,12 +69,90 @@ logger = logging.getLogger(__name__)
 # ----------------------------------------------------------------------------
 
 
+#: 取り下げ直後に古い一覧の名前で呼んだとき（戸口の ``outside_scope``）。名前の種類（取り下げた・無い）は言わない。
+#: 戸口の文（``api`` の ``OUTSIDE_SCOPE_MESSAGE``）と同じ文（検査で固定）
+OUTSIDE_SCOPE_MESSAGE = (
+    "指定した範囲は、いま読める範囲にありません。データセットの一覧を取り直してください"
+)
+
+
+#: 「出来ている」の確認を覚えておく秒数。準備中 → 出来た、の切り替わりは遅れてよい。出来た → 準備中 は、
+#: 次の問い自体が 503 になって誤りで終わるので害が無い（空の答えは返らない）。
+READY_MEMORY_S = 2.0
+
+
+class _ReadyGate(Middleware):
+    """外側のストアが準備中・停止・未設定のとき、道具の呼び出しは**全部**が同じ「準備中」の誤りで終わる。
+    store に触れない道具（registry・組み込み由来）も、空の答え（0 件・見つからない）で偽らない。
+    つないだ先が戸口でない（生の Oxigraph・別のサーバ）ときは、「準備中」でなく、その区分と直し方
+    （戸口の URL を渡す）を返す。URL そのものは出さない。"""
+
+    #: 提案を届ける道具（アプリ内 /mcp だけ）。外側のストアを読まないので、外側の準備に依らない
+    WRITE_TOOLS = frozenset({"append_rows", "resync_rows"})
+
+    def __init__(self, get_client) -> None:  # type: ignore[no-untyped-def]
+        self._get_client = get_client
+        self._ready_until = 0.0
+
+    async def on_call_tool(self, context, call_next):  # type: ignore[no-untyped-def]
+        import time
+
+        if getattr(context.message, "name", None) in self.WRITE_TOOLS:
+            return await call_next(context)
+        if time.monotonic() >= self._ready_until:
+            store = self._get_client()
+            ping = getattr(store, "ping", None)
+            if ping is not None:  # 読むだけの代役（テスト）は持たない。本物の OuterStore は必ず持つ
+                try:
+                    ok = await ping()
+                except OuterReadError as exc:
+                    logger.warning("outer store refused the readiness check: %s", exc.code)
+                    raise ToolError(
+                        f"外側の戸口につながっていません（{exc.code}）。"
+                        "ASTERISM_OUTER_DOOR_URL に、外側の読むだけの戸口の URL（アプリのアドレスの末尾を "
+                        "/outer にした物）を渡してください"
+                    ) from exc
+                except Exception as exc:
+                    logger.warning("outer store readiness check failed: %s", type(exc).__name__)
+                    ok = False
+                if not ok:
+                    self._ready_until = 0.0
+                    refusal = getattr(store, "last_refusal", None)
+                    if refusal is not None and refusal.code == CODE_CLOSED:
+                        raise ToolError(refusal.message)  # 閉じたまま: 待っても変わらない文
+                    raise ToolError(NOT_READY_MESSAGE)
+                self._ready_until = time.monotonic() + READY_MEMORY_S
+        try:
+            return await call_next(context)
+        except OuterReadError as exc:
+            # 一覧を持ったまま取り下げに遭った呼び手: 何が起きたか（範囲が変わった）と次の一手（一覧の取り直し）
+            # が分かる文にする。在った／無かった（取り下げ・未公開・もともと無い）の区別は出さない
+            if exc.code == "outer_door.outside_scope":
+                raise ToolError(OUTSIDE_SCOPE_MESSAGE) from exc
+            if exc.not_ready:
+                self._ready_until = 0.0
+                if exc.code == CODE_CLOSED:
+                    raise ToolError(exc.message) from exc
+                raise ToolError(NOT_READY_MESSAGE) from exc
+            raise
+
+
 class Settings:
     """Resolve from environment, mirroring the upload-api conventions."""
 
     def __init__(self, env: dict[str, str] | None = None) -> None:
         e = env if env is not None else os.environ
-        self.oxigraph_url = e.get("CSV2RDF_OXIGRAPH_URL", "http://oxigraph:7878")
+        # 外側の戸口（読むだけ・``GET``/``POST <url>/query``）。compose では、今までの名前
+        # ``oxigraph`` の小さな中継（``/query`` だけ）が戸口へ流す。デスクトップは
+        # ``http://127.0.0.1:<port>/outer``。内側のストアの在りか・外側のストアの更新の口は、
+        # ここにも環境変数にも出ない。
+        self.outer_door_url = (
+            e.get("ASTERISM_OUTER_DOOR_URL")
+            or e.get("CSV2RDF_OXIGRAPH_URL")
+            or "http://oxigraph:7878"
+        )
+        # 束の手元のストア（``asterism-agent serve``）。戸口を持たない外側のストアとして直に読む。
+        self.outer_local_url = (e.get("ASTERISM_OUTER_LOCAL_URL") or "").strip() or None
         # Exposure profile (ADR store-mcp-split): when False, the arbitrary
         # read-only SPARQL escape (`sparql_query`) is NOT registered, so this
         # deployment exposes only the vetted typed tools. Default CLOSED — a
@@ -87,13 +169,15 @@ class Settings:
 def build_server(
     settings: Settings | None = None,
     *,
-    oxigraph_client: OxigraphClient | None = None,
+    store: OuterStore | None = None,
+    get_store: Callable[[], OuterStore] | None = None,
 ) -> FastMCP:
     """Construct the FastMCP server with all tools registered.
 
-    ``oxigraph_client`` can be injected for tests (using
-    ``httpx.MockTransport``). In production we lazily build one from
-    ``settings`` on first use.
+    ``store`` / ``get_store`` で外側のストアの読み手
+    （:class:`~asterism.store_outer.OuterStore`）を差し込む（テスト・アプリ内の ``/mcp``）。
+    無ければ、設定から最初の使用時に作る: 束の手元のストアが在れば直に、無ければ外側の戸口越しに
+    読む。**この型以外（内側のクライアントなど）は受けない。**
     """
     cfg = settings or Settings()
     mcp: FastMCP = FastMCP(name="asterism-mcp-tools")
@@ -101,15 +185,23 @@ def build_server(
     # FastMCP runs each tool call through asyncio anyway; keeping the
     # client at module scope on the server lets us share the HTTPX pool
     # across tool invocations.
-    state: dict[str, OxigraphClient | None] = {"client": oxigraph_client}
+    state: dict[str, OuterStore | None] = {"client": store}
 
-    def get_client() -> OxigraphClient:
+    def get_client() -> OuterStore:
         existing = state["client"]
         if existing is not None:
             return existing
-        new = OxigraphClient(OxigraphConfig(base_url=cfg.oxigraph_url))
+        if get_store is not None:
+            return get_store()
+        new = (
+            OuterStore.raw(cfg.outer_local_url)
+            if cfg.outer_local_url
+            else OuterStore.via_door(cfg.outer_door_url)
+        )
         state["client"] = new
         return new
+
+    mcp.add_middleware(_ReadyGate(get_client))
 
     @mcp.tool(
         name="template_curve_fetch",

@@ -112,7 +112,7 @@ def test_usage_get_is_readonly_and_empty(
     tmp_path: Path, healthy_client: OxigraphClient
 ) -> None:
     app = build_app(_settings(tmp_path), oxigraph_client=healthy_client, start_watcher=False)
-    with TestClient(app) as client:  # no auth header — read-only route
+    with TestClient(app, headers=_AUTH) as client:  # no auth header — read-only route
         r = client.get("/api/usage")
         assert r.status_code == 200
         assert r.json() == {"events": [], "monthly": []}
@@ -131,7 +131,7 @@ def test_usage_post_is_write_gated_then_records(
         r = client.post("/api/usage", json=body, headers=_AUTH)
         assert r.status_code == 200
         assert r.json()["recorded"]["input_tokens"] == 42
-        events = client.get("/api/usage").json()["events"]
+        events = client.get("/api/usage", headers=_AUTH).json()["events"]
         assert len(events) == 1
         assert events[0]["feature"] == "ask"
         assert events[0]["model_id"] == "Qwen3"

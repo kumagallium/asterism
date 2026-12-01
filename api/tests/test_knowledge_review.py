@@ -276,3 +276,41 @@ def test_状態_all_は全部の状態を返す(tmp_path: Path) -> None:
         states = {r["state"] for r in every.values()}
         assert {"relation", "none"} <= states
         assert client.get(_URL, params={"state": "maybe"}).status_code == 422
+
+
+class _DownMirror:
+    """外側を持つ形で、外側が落ちている代役。"""
+
+    async def ensure_reachable(self) -> None:
+        from asterism.outer_mirror import OuterWithdrawError
+
+        raise OuterWithdrawError("outer down")
+
+    async def apply_removal(self, update: str, graphs: Any = ()) -> None:
+        from asterism.outer_mirror import OuterWithdrawError
+
+        raise OuterWithdrawError("outer down")
+
+    async def sync_after(self, graphs: Any = (), *, hub: bool = False) -> None:
+        return None
+
+
+def test_review_は外側が落ちていれば台帳を保存する前に_503_で戻れば確認できる(
+    tmp_path: Path,
+) -> None:
+    # 変異: 台帳を保存する前の outer_marks.require_outer を消す → 台帳だけ変わって同期が失敗する
+    env, client = _ready(tmp_path)
+    with client:
+        row = _first(_rows(client), state="relation", rel="makes")
+        before = pr.load_ledger(env.root, "lab")
+        store_client = env.app.state.client
+        store_client.outer_mirror = _DownMirror()
+        r = _review(client, "confirm", [row["key"]])
+        assert r.status_code == 503, r.text
+        assert r.json()["detail"]["code"] == "outer_store.withdraw_failed"
+        assert pr.load_ledger(env.root, "lab") == before  # 台帳は変わらない
+        store_client.outer_mirror = None  # 外側が戻った
+        r2 = _review(client, "confirm", [row["key"]])
+        assert r2.status_code == 200, r2.text
+        assert r2.json()["changed"] == [row["key"]]
+        assert _rows(client)[row["key"]]["confirmed"] is True  # 戻れば、そのまま確認できる

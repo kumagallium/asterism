@@ -1,3 +1,4 @@
+import { apiFetch } from '../apiFetch'
 // Model listing for the picker (#②): POST /api/models/available with the user's
 // provider + key (+ base URL for openai-compatible). The key is sent in the body
 // and never persisted server-side (D7). Goes through the /api proxy, so it is
@@ -32,7 +33,7 @@ export async function fetchAvailableModels(
   apiKey: string,
   apiBase?: string | null,
 ): Promise<AvailableModel[]> {
-  const res = await fetch(`${API_BASE}/api/models/available`, {
+  const res = await apiFetch(`${API_BASE}/api/models/available`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ provider, api_key: apiKey || null, api_base: apiBase || null }),

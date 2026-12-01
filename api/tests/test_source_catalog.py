@@ -380,3 +380,25 @@ async def test_concurrent_saves_leave_the_store_matching_the_last_settings(tmp_p
     rows = await source_store.read_catalog(client)
     assert rows == source_catalog.describe(SETTINGS)
     assert rows[0]["enabled"] is True
+
+
+def test_saving_settings_succeeds_even_when_the_outer_store_cannot_be_cleared(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """設定の保存は成功のまま。目録の写しは、外側から外せなければ内側も変えずに警告して続ける。"""
+    from asterism.outer_mirror import OuterWithdrawError
+
+    app, settings_obj = _single_user_app(tmp_path)
+    calls: list[int] = []
+
+    async def down(client: Any, rows: list[dict[str, Any]], *, at: str) -> bool:
+        calls.append(1)
+        raise OuterWithdrawError("outer down")
+
+    auth = {"Authorization": f"Bearer {_TEST_TOKEN}"}
+    with TestClient(app, base_url=_LOCAL_URL) as client:
+        monkeypatch.setattr(source_store, "replace", down)
+        r = client.put("/api/appdata/settings", headers=auth, json=SETTINGS)
+        assert r.status_code == 200 and r.json() == {"saved": True}
+    assert calls
+    assert appdata.read_settings(settings_obj.appdata_root)["mcpServers"]  # 設定は保存された

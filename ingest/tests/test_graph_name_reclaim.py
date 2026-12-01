@@ -36,6 +36,7 @@ import pytest
 import rdflib
 
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.substrate import (
     CONTROL_GRAPH_IRI,
     LIVE_GRAPH_PREDICATE,
@@ -234,9 +235,9 @@ async def test_swept_version_is_not_requeued_on_the_next_startup(store: _Store) 
     await _put(store, v1, "v1")
     await _put(store, v2, "v2")
     await set_staged_graph(store.client, key, v1)
-    await promote_to_canonical(store.client, key, v1)
+    await promote_to_canonical(store.client, key, v1, ticket=_testing_ticket())
     await set_staged_graph(store.client, key, v2)
-    assert await promote_to_canonical(store.client, key, v2) == v1
+    assert await promote_to_canonical(store.client, key, v2, ticket=_testing_ticket()) == v1
     assert await sweep_pending_drops(store.client) == [v1]
 
     for _ in range(2):  # 2 回目・3 回目の起動

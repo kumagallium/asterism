@@ -13,6 +13,9 @@
 #   サーバ → GHCR への outbound pull のみ（プル型の要・ADR production-deployment.md）。
 # - 既存 compose スタック（asterism-prod_*）には触れない。コンテナは専用の
 #   dewy-poc ネットワークに入り、使い捨て oxigraph とだけ通信する。
+#   外側のストア（ASTERISM_OUTER_STORE_URL）は渡していない PoC なので、外側の口（/outer/query・
+#   /api/sparql・/describe・/mcp）は 503「準備中」を返す（PoC は /health だけを見る。/health の
+#   outer_store は unset）。本配線の段で、外側のストアと読むだけの中継を足す。
 # - :18080 は Dewy 内蔵プロキシ。PoC では caddy に配線しない（本配線は次段）。
 
 [Unit]

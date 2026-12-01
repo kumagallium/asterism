@@ -30,7 +30,8 @@ from pathlib import Path
 
 import yaml
 
-from asterism import relation_catalog, substrate
+from asterism import outer_marks, relation_catalog, substrate
+from asterism import record_ticket as _rt
 from asterism.crosswalk import (
     RECIPE_PRIMITIVES,
     XW,
@@ -585,10 +586,13 @@ async def build_hub(
     built_at: str,
     perspective_id: str = DEFAULT_PERSPECTIVE_ID,
     concept_labels: Mapping[str, str] | None = None,
+    ticket: _rt.RecordTicket,
 ) -> BuildOutcome:
     """Rebuild ONE crosswalk perspective from the live store (read FROM the promoted
     canonical graphs, write the perspective's graph + control flag). Idempotent (drop +
     replace).
+
+    ``ticket`` (必須) — 記録の札。旗は版の事実ではないので、置かれているかの写しには入らない。
 
     ``perspective_id`` selects which perspective (its own graph) to (re)build — the
     default is the legacy ``composition`` perspective. ``client`` is an
@@ -599,6 +603,7 @@ async def build_hub(
     human-readable display name, forwarded as-is to :func:`asterism.crosswalk.
     build_turtle` — see there for the fallback when absent/empty.
     """
+    ticket = _rt.require_ticket(ticket, "build_hub")
     hub_graph = crosswalk_graph_iri(perspective_id)
     activity_iri = perspective_activity_iri(perspective_id)
     promoted = set(await substrate.canonical_graphs(client))
@@ -715,7 +720,8 @@ async def build_hub(
     # FROM-merge unions it. drop_graph is safe here — the hub is small (bounded to shared).
     await substrate.drop_graph(client, hub_graph)
     await client.post_turtle_bytes(result.turtle.encode("utf-8"), graph_iri=hub_graph)
-    await substrate.mark_graph_promoted(client, hub_graph)
+    await substrate.mark_graph_promoted(client, hub_graph, ticket=ticket)
+    ticket.touch(outer_marks.MIRROR_HUB)  # 外側のハブも作り直す（札を閉じるとき）
 
     return BuildOutcome(
         built_at=built_at,
@@ -731,11 +737,19 @@ async def build_hub(
 async def remove_hub(client, perspective_id: str = DEFAULT_PERSPECTIVE_ID) -> None:
     """Tear down a perspective: drop its graph and clear its control ``promoted`` flag."""
     hub_graph = crosswalk_graph_iri(perspective_id)
+    mirror = outer_marks.mirror_of(client)
+    if mirror is not None:
+        # 外す向き: 外側のハブを先に外す（外せなければ操作も失敗）
+        await mirror.apply_removal(
+            f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{hub_graph}> ?p ?o }} }} ; "
+            f"DROP SILENT GRAPH <{hub_graph}>"
+        )
     await substrate.drop_graph(client, hub_graph)
     await client.sparql_update(
         f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ "
         f"<{hub_graph}> <{substrate.STATUS_PREDICATE}> ?o }} }}"
     )
+    await outer_marks.after_write(client, [hub_graph])
 
 
 # ---------------------------------------------------------------------------
@@ -1003,6 +1017,7 @@ async def assert_alignment(
     batch: str | None = None,
     reason: str | None = None,
     evidence: list[str] | None = None,
+    ticket: _rt.RecordTicket,
 ) -> dict:
     """Assert a schema relationship (``relation`` from :data:`ALIGN_RELATIONS`) between
     two terms (``source`` -> ``target``, both absolute IRIs). Additive, idempotent
@@ -1032,7 +1047,10 @@ async def assert_alignment(
 
     ``evidence`` (12b) = absolute IRIs of the sentences (``doco:Sentence``) the line was read from;
     each is written on the provenance node as ``prov:wasDerivedFrom`` (a paper's quoted
-    sentence, drawn from the store by the machine — never a string the model wrote)."""
+    sentence, drawn from the store by the machine — never a string the model wrote).
+
+    ``ticket`` (必須) — 記録の札。何も書く前に確かめ、置いた事実を札に知らせる。"""
+    ticket = _rt.require_ticket(ticket, "assert_alignment")
     if relation not in relation_catalog.align_relations():
         names = sorted(relation_catalog.align_relations())
         raise ValueError(f"relation must be one of {names}, got {relation!r}")
@@ -1084,7 +1102,9 @@ async def assert_alignment(
         extra += f'<{XW}reason> "{_sparql_str(reason_text)}" ; '
     for e in evidence_iris:
         extra += f"<{_PROV}wasDerivedFrom> <{e}> ; "
-    await client.sparql_update(
+    ticket.touch(_rt.KIND_LINES)  # 最初の書き込みの前に（書いたあとの更新が落ちても写しが拾う）
+    await outer_marks.write_update(
+        client,
         # 来歴は作り直すが、既にある根拠の文（別の論文が束ねたもの）は残す（13a）
         f"DELETE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} }} "
         f"WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} "
@@ -1097,9 +1117,11 @@ async def assert_alignment(
         f"{extra}"
         f'<{XW}fromPerspective> "{_sparql_str(from_perspective)}" ; '
         f'<{XW}toPerspective> "{_sparql_str(to_perspective)}" ; '
-        f'<{_PROV}endedAtTime> "{at}"^^<{_XSD}dateTime> }} }}'
+        f'<{_PROV}endedAtTime> "{at}"^^<{_XSD}dateTime> }} }}',
+        [ALIGNMENT_GRAPH],
     )
-    await substrate.mark_graph_promoted(client, ALIGNMENT_GRAPH)
+    await substrate.mark_graph_promoted(client, ALIGNMENT_GRAPH, ticket=ticket)
+    ticket.note_placed(_rt.line_fact(source, relation, target), reason_text)
     return {
         "alignment_iri": align_iri,
         "source": source,
@@ -1136,6 +1158,18 @@ def _perspective_terms(registry_root: Path | str) -> set[str]:
             terms.add(concept.class_iri)
             terms.add(concept.link_predicate)
     return terms
+
+
+async def alignment_exists(client, source: str, relation: str, target: str) -> bool:
+    """その線（端点は呼び手が並べ済み）が、線のグラフに今あるか。読むだけ。"""
+    from asterism import shared_vocab
+
+    pred = relation_catalog.align_relations().get(relation)
+    if not pred:
+        return False
+    return await shared_vocab._ask(
+        client, f"ASK {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{source}> <{pred}> <{target}> }} }}"
+    )
 
 
 async def list_alignments(
@@ -1252,9 +1286,12 @@ async def list_alignments(
     return out
 
 
-async def remove_alignment(client, source: str, target: str, relation: str) -> None:
+async def remove_alignment(
+    client, source: str, target: str, relation: str, *, ticket: _rt.RecordTicket
+) -> None:
     """Withdraw a previously asserted alignment (the semantic triple + its provenance
     node). Reversible counterpart of :func:`assert_alignment`."""
+    ticket = _rt.require_ticket(ticket, "remove_alignment")
     if relation not in relation_catalog.align_relations():
         names = sorted(relation_catalog.align_relations())
         raise ValueError(f"relation must be one of {names}, got {relation!r}")
@@ -1263,10 +1300,15 @@ async def remove_alignment(client, source: str, target: str, relation: str) -> N
     _check_iri(target)
     rel_iri = relation_catalog.align_relations()[relation]
     align_iri = _alignment_iri(source, relation, target)
-    await client.sparql_update(
+    ticket.touch(_rt.KIND_LINES)  # 最初の書き込みの前に
+    await outer_marks.write_update(
+        client,
         f"DELETE DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{source}> <{rel_iri}> <{target}> }} }} ;"
-        f"DELETE WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} }}"
+        f"DELETE WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} }}",
+        [ALIGNMENT_GRAPH],
+        outer_first=True,  # 外す向き: 外側が先。外せなければ操作も失敗
     )
+    ticket.note_removed(_rt.line_fact(source, relation, target))
 
 
 _EVIDENCE_IRI_RE = re.compile(r'https?://[^\s<>"{}|\\^`]+')
@@ -1284,11 +1326,19 @@ def _evidence_list(evidence: list[str]) -> list[str]:
 
 
 async def add_evidence(
-    client, source: str, target: str, relation: str, evidence: list[str]
+    client,
+    source: str,
+    target: str,
+    relation: str,
+    evidence: list[str],
+    *,
+    ticket: _rt.RecordTicket,
 ) -> int:
     """既にある線の来歴ノードに ``prov:wasDerivedFrom`` を **足すだけ**（13a）。
     ``draftedBy`` / ``batch`` / ``at`` / ``reason`` は変えない。既に付いている IRI は数えない。
     返り = 新しく付いた数。来歴ノードが無ければ 0（何も書かない）。"""
+    ticket = _rt.require_ticket(ticket, "add_evidence")
+    ticket.touch(_rt.KIND_LINES)
     if relation not in relation_catalog.align_relations():
         names = sorted(relation_catalog.align_relations())
         raise ValueError(f"relation must be one of {names}, got {relation!r}")
@@ -1311,14 +1361,26 @@ async def add_evidence(
     if not fresh:
         return 0
     triples = " ".join(f"<{align_iri}> <{_PROV}wasDerivedFrom> <{e}> ." for e in fresh)
-    await client.sparql_update(f"INSERT DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ {triples} }} }}")
+    await outer_marks.write_update(
+        client,
+        f"INSERT DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ {triples} }} }}",
+        [ALIGNMENT_GRAPH],
+    )  # 純粋な足す更新: 外側が先にしない（内側のあとの合わせで届く）
     return len(fresh)
 
 
 async def remove_evidence(
-    client, source: str, target: str, relation: str, evidence: list[str]
+    client,
+    source: str,
+    target: str,
+    relation: str,
+    evidence: list[str],
+    *,
+    ticket: _rt.RecordTicket,
 ) -> None:
     """指定の ``prov:wasDerivedFrom`` だけを来歴ノードから外す（線そのものは残す）。"""
+    ticket = _rt.require_ticket(ticket, "remove_evidence")
+    ticket.touch(_rt.KIND_LINES)
     if relation not in relation_catalog.align_relations():
         names = sorted(relation_catalog.align_relations())
         raise ValueError(f"relation must be one of {names}, got {relation!r}")
@@ -1330,7 +1392,12 @@ async def remove_evidence(
         return
     align_iri = _alignment_iri(source, relation, target)
     triples = " ".join(f"<{align_iri}> <{_PROV}wasDerivedFrom> <{e}> ." for e in wanted)
-    await client.sparql_update(f"DELETE DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ {triples} }} }}")
+    await outer_marks.write_update(
+        client,
+        f"DELETE DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ {triples} }} }}",
+        [ALIGNMENT_GRAPH],
+        outer_first=True,
+    )
 
 
 async def move_provenance(
@@ -1342,12 +1409,15 @@ async def move_provenance(
     batch: str,
     drafted_by: str | None = None,
     at: str | None = None,
+    ticket: _rt.RecordTicket,
 ) -> bool:
     """既にある線の来歴の meta（``batch`` / ``draftedBy`` / ``endedAtTime``）だけを書き換える
     （13d: 足した手番を取り消すとき、ほかの論文が支える線を残して、来歴をその論文の手番へ移す）。
     ``drafted_by`` / ``at`` が ``None`` なら今の値を変えない。``reason`` は足した手番のものなので
     外す。根拠（``wasDerivedFrom``）・3 つ組・種類の記録はそのまま。来歴ノードが無ければ
     ``False``（何も書かない）。"""
+    ticket = _rt.require_ticket(ticket, "move_provenance")
+    ticket.touch(_rt.KIND_LINES)
     if relation not in relation_catalog.align_relations():
         names = sorted(relation_catalog.align_relations())
         raise ValueError(f"relation must be one of {names}, got {relation!r}")
@@ -1384,17 +1454,24 @@ async def move_provenance(
         f"WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> ?p ?o }} "
         f"VALUES ?p {{ {' '.join(meta)} }} }}"
     )
+    removal = update  # 外側へ先に流すのは、消す部分だけ
     if ins:
         joined = " ; ".join(ins)
         update += f" ; INSERT DATA {{ GRAPH <{ALIGNMENT_GRAPH}> {{ <{align_iri}> {joined} }} }}"
-    await client.sparql_update(update)
+    await outer_marks.write_update(
+        client, update, [ALIGNMENT_GRAPH], outer_removal=removal
+    )
     return True
 
 
-async def drop_evidence_in_graphs(client, graphs: list[str]) -> int:
+async def drop_evidence_in_graphs(
+    client, graphs: list[str], *, ticket: _rt.RecordTicket
+) -> int:
     """指定の graph（論文の版 graph）にある文（``doco:Sentence``）を指す ``prov:wasDerivedFrom``
     を、ALIGNMENT_GRAPH から外す（13a: 論文を消すとき。関係そのものは残す）。graph が消える前に
     呼ぶ。文 IRI を先に引いて VALUES で 1 回の UPDATE にする。返り = 外した文の数。"""
+    ticket = _rt.require_ticket(ticket, "drop_evidence_in_graphs")
+    ticket.touch(_rt.KIND_LINES)
     gs = [g for g in dict.fromkeys(graphs) if _EVIDENCE_IRI_RE.fullmatch(g)]
     if not gs:
         return 0
@@ -1409,10 +1486,13 @@ async def drop_evidence_in_graphs(client, graphs: list[str]) -> int:
     if not sentences:
         return 0
     vals = " ".join(f"<{e}>" for e in sentences)
-    await client.sparql_update(
+    await outer_marks.write_update(
+        client,
         f"DELETE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ ?a <{_PROV}wasDerivedFrom> ?e }} }} "
         f"WHERE {{ GRAPH <{ALIGNMENT_GRAPH}> {{ ?a <{_PROV}wasDerivedFrom> ?e }} "
-        f"VALUES ?e {{ {vals} }} }}"
+        f"VALUES ?e {{ {vals} }} }}",
+        [ALIGNMENT_GRAPH],
+        outer_first=True,
     )
     return len(sentences)
 

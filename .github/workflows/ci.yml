@@ -9,6 +9,10 @@ on:
   push:
     branches: [main]
 
+# GITHUB_TOKEN is read-only for every job (checkout only).
+permissions:
+  contents: read
+
 # 各ジョブの timeout-minutes は、固まったジョブを既定の 360 分まで走らせないための上限。
 # 2026-10-09 に ingest の pytest が 1 件のテストで 70 分固まった（Morph-KGC が Linux でだけ
 # fork で作る mp.Pool の子が固まった。substrate.py の number_of_processes: 1 で直した）。
@@ -68,6 +72,19 @@ jobs:
         working-directory: ingest
         run: uv run ruff check src tests
 
+      # 本物の Oxigraph（つないだ先の印の検査は、代役の rdflib だけでは通って本物で落ちる差が
+      # ありうる）。取得元・版は desktop/scripts/bundle-backend.sh と同じ（GitHub の release の
+      # 単体の実行ファイル・v0.5.13）。新しい action は足さない。
+      - name: Install Oxigraph binary (for the real-store tests)
+        run: |
+          OXI_VERSION="v0.5.13"
+          mkdir -p "$RUNNER_TEMP/oxigraph-bin"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/oxigraph-bin/oxigraph" \
+            "https://github.com/oxigraph/oxigraph/releases/download/${OXI_VERSION}/oxigraph_${OXI_VERSION}_x86_64_linux_gnu"
+          chmod +x "$RUNNER_TEMP/oxigraph-bin/oxigraph"
+          "$RUNNER_TEMP/oxigraph-bin/oxigraph" --version
+          echo "ASTERISM_OXIGRAPH_BIN=$RUNNER_TEMP/oxigraph-bin/oxigraph" >> "$GITHUB_ENV"
+
       - name: Pytest
         working-directory: ingest
         run: uv run pytest tests/ -v
@@ -126,7 +143,7 @@ jobs:
     runs-on: ubuntu-latest
     # 実測 10.2〜15.6 分（2026-11-18・テストが 2,100 件を超えた。10 月は 3.0〜4.9 分）。
     # 20 分の上限のとき、同じ中身が遅いランナーで 20 分を超えて切れた（#811 の 20c2444b）。
-    timeout-minutes: 45
+    timeout-minutes: 75 # 実測 31〜45 分（走らせる機械で幅がある。45 分の上限で、全部通ったあとに止められた事がある）
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -163,9 +180,99 @@ jobs:
         working-directory: api
         run: uv run ruff check src tests
 
+      # 外側のストアの検査（起動の順・外す向き・口と道具）は、本物の Oxigraph を 2 つ起こす。
+      # ingest のジョブと同じ入れ方（ASTERISM_OXIGRAPH_BIN）。新しい action は足さない。
+      - name: Install Oxigraph binary (for the outer-store tests)
+        run: |
+          OXI_VERSION="v0.5.13"
+          mkdir -p "$RUNNER_TEMP/oxigraph-bin"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/oxigraph-bin/oxigraph" \
+            "https://github.com/oxigraph/oxigraph/releases/download/${OXI_VERSION}/oxigraph_${OXI_VERSION}_x86_64_linux_gnu"
+          chmod +x "$RUNNER_TEMP/oxigraph-bin/oxigraph"
+          "$RUNNER_TEMP/oxigraph-bin/oxigraph" --version
+          echo "ASTERISM_OXIGRAPH_BIN=$RUNNER_TEMP/oxigraph-bin/oxigraph" >> "$GITHUB_ENV"
+
+      # demo-agent（Ask）の検査。今まで CI に入っておらず、Step 2 の変更で期待が古くなっても気づけな
+      # かった。api の venv（ingest・step0・mcp・api が入っている）で走る。
+      - name: demo-agent tests
+        working-directory: api
+        run: uv run pytest ../demo-agent/test_app.py -v
+
       - name: Pytest
         working-directory: api
         run: uv run pytest tests/ -v
+
+  # 外側の Oxigraph を HTTP クライアントなしで組み、本物の 2 種類（公式の物・組んだ物）で
+  # 起動時の確かめ（外へつなげないか）を走らせる（P0 Step 4d）。api ジョブの pytest では、組んだ物が
+  # 要る検査は理由つきで飛ばされる（ASTERISM_OXIGRAPH_OUTER_BIN が無い）ので、ここで実際に走らせる。
+  # 新しい action は足さない（GitHub のランナーに入っている cargo・clang を使う）。キャッシュ無し
+  # （毎回組む。実測は初回の実行のあとにここへ書く）。
+  outer-nohttp:
+    name: outer store without HTTP client (build + net check)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30 # 組むのに約 3〜8 分の見込み（未実測）。固まったときの上限
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # 外側用の Oxigraph を組む Rust の版（build-outer-oxigraph.sh の OUTER_RUST_VERSION と同じ）。
+      # 既に desktop の workflow が使っている Action（同じ SHA）。
+      - name: Install Rust (pinned)
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.94.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+
+      - name: Set up Python 3.11
+        run: uv python install 3.11
+
+      - name: Create venv and install api package
+        working-directory: api
+        run: |
+          uv venv .venv --python 3.11
+          uv pip install -e '../ingest[substrate]'
+          uv pip install -e '../mcp'
+          uv pip install -e '.[dev]'
+
+      - name: Install the official Oxigraph binary
+        run: |
+          OXI_VERSION="v0.5.13"
+          mkdir -p "$RUNNER_TEMP/oxigraph-bin"
+          curl -fL --retry 3 -o "$RUNNER_TEMP/oxigraph-bin/oxigraph" \
+            "https://github.com/oxigraph/oxigraph/releases/download/${OXI_VERSION}/oxigraph_${OXI_VERSION}_x86_64_linux_gnu"
+          chmod +x "$RUNNER_TEMP/oxigraph-bin/oxigraph"
+          echo "ASTERISM_OXIGRAPH_BIN=$RUNNER_TEMP/oxigraph-bin/oxigraph" >> "$GITHUB_ENV"
+
+      # 外側用の Oxigraph（HTTP クライアントなし）の組みの cache。鍵が**完全に一致**したときだけ使う
+      # （restore-keys は付けない＝古い物を拾わない）。cache から出した物も、置く前に必ず
+      # build-outer-oxigraph.sh が verify_no_http を通す。cache が無くても組める。
+      - name: Cache the outer-store Oxigraph build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/outer-oxigraph-cache
+          key: outer-oxigraph-${{ runner.os }}-${{ runner.arch }}-oxigraph-0.5.13-rust-1.94.1-features-geosparql+rdf-12-${{ hashFiles('desktop/scripts/build-outer-oxigraph.sh') }}
+
+      # 組んだ後（cache から出した物も）、スクリプトが実際に起こして LOAD／SERVICE が届かない事を確かめてから置く。
+      - name: Build Oxigraph without the HTTP client
+        env:
+          OUTER_OXIGRAPH_CACHE_DIR: ${{ runner.temp }}/outer-oxigraph-cache
+        run: |
+          bash desktop/scripts/build-outer-oxigraph.sh "$RUNNER_TEMP/oxigraph-outer-bin/oxigraph"
+          echo "ASTERISM_OXIGRAPH_OUTER_BIN=$RUNNER_TEMP/oxigraph-outer-bin/oxigraph" >> "$GITHUB_ENV"
+
+      - name: Net check tests (both Oxigraph builds)
+        working-directory: api
+        # -rs: 飛ばされた検査を出す。**1 件でも飛ばされたら失敗にする**（HTTP クライアントなしの物が要る
+        # 検査が、黙って飛ばされない）。
+        run: |
+          set -o pipefail
+          uv run pytest tests/test_outer_netcheck.py tests/test_outer_netcheck_packaging.py tests/test_outer_launch.py -v -rs | tee "$RUNNER_TEMP/netcheck.log"
+          if grep -qE "^SKIPPED|[0-9]+ skipped" "$RUNNER_TEMP/netcheck.log"; then
+            echo "::error::skipped tests found in the net check job (the outer-store build must run all of them)"
+            grep -E "^SKIPPED" "$RUNNER_TEMP/netcheck.log" || true
+            exit 1
+          fi
 
   mcp:
     name: asterism tools (ruff + pytest)

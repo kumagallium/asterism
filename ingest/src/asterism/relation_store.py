@@ -39,6 +39,7 @@ import re
 import secrets
 import unicodedata
 import weakref
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -46,7 +47,8 @@ from typing import Any
 import rdflib
 from rdflib import RDF, RDFS, XSD, Literal, URIRef
 
-from asterism import relation_catalog, substrate
+from asterism import outer_marks, relation_catalog, substrate
+from asterism import record_ticket as _rt
 from asterism.crosswalk import XW
 from asterism.term_match import merge_key
 
@@ -375,12 +377,13 @@ _DELETE_BUILTIN = (
 _ISO_AT = re.compile(r"^\d{4}-\d{2}-\d{2}T[0-9:.]+(?:Z|[+-]\d{2}:\d{2})?\Z")
 
 
-async def seed_builtin(client: Any, *, at: str) -> bool:
+async def seed_builtin(client: Any, *, at: str, ticket: _rt.RecordTicket) -> bool:
     """組み込みの目録をストアに置く。置いたら ``True``、何も書かなかったら ``False``。
 
     冪等: ストアの組み込みの項目（``xw:builtin true``）が今の目録と同じなら何も書かない。
     違えば組み込みの項目だけを置き換える（組み込みでない項目＝人が足した関係には触らない）。
-    時刻（``at``）は置いたときだけ付く。"""
+    時刻（``at``）は置いたときだけ付く。``ticket`` (必須) — 記録の札。"""
+    ticket = _rt.require_ticket(ticket, "seed_builtin")
     if not _ISO_AT.match(at):
         raise ValueError(f"at must be an ISO-8601 datetime: {at!r}")
     target = relation_catalog.catalog_to_json()
@@ -389,9 +392,17 @@ async def seed_builtin(client: Any, *, at: str) -> bool:
     nt = catalog_triples(target, builtin=True, at=at).serialize(format="nt")
     if isinstance(nt, bytes):
         nt = nt.decode()
-    await client.sparql_update(
-        f"{_DELETE_BUILTIN} ;\nINSERT DATA {{ GRAPH <{CATALOG_GRAPH}> {{\n{nt}\n}} }}"
+    ticket.touch(_rt.KIND_CATALOG)  # 最初の書き込みの前に
+    await outer_marks.write_update(
+        client,
+        f"{_DELETE_BUILTIN} ;\nINSERT DATA {{ GRAPH <{CATALOG_GRAPH}> {{\n{nt}\n}} }}",
+        [CATALOG_GRAPH],
     )
+    with ticket.origin_as(rec_origin_built_in()):
+        for entry in target.get("relations", []):
+            name = entry.get("name")
+            if isinstance(name, str) and name:
+                ticket.note_placed(_rt.catalog_fact(str(relation_iri(name))), "built-in")
     return True
 
 
@@ -694,7 +705,13 @@ async def _write(
     if replace:
         parts += [_delete_entry(relation_iri(rel.name)), _delete_entry(predicate_iri(pred.name))]
     parts.append(f"INSERT DATA {{ GRAPH <{CATALOG_GRAPH}> {{\n{_nt(g_rel)}\n{_nt(g_pred)}\n}} }}")
-    await client.sparql_update(" ;\n".join(parts))
+    # 直す（先に同じ項目を消す）更新は、外側の答えが変わる向きなので外側が先
+    await outer_marks.write_update(
+        client,
+        " ;\n".join(parts),
+        [CATALOG_GRAPH],
+        outer_removal=" ;\n".join(parts[:-1]) if replace else None,  # 消す部分だけ
+    )
 
 
 async def _read_human_raw(
@@ -777,7 +794,20 @@ async def _human_pair(
     return rel, pred
 
 
-async def _add_relation_locked(client: Any, spec: dict[str, Any], *, at: str) -> relation_catalog.Relation:
+def rec_origin_built_in() -> str:
+    from asterism import records
+
+    return records.ORIGIN_BUILT_IN
+
+
+async def _add_relation_locked(
+    client: Any,
+    spec: dict[str, Any],
+    *,
+    at: str,
+    ticket: _rt.RecordTicket,
+    before_write: Callable[[str], Awaitable[None]] | None = None,
+) -> relation_catalog.Relation:
     """人が関係を足す。名前（``u_<8 桁の 16 進>``）と述語は機械が作る。
 
     ``spec``: ``label {ja?, en?}``（どちらか必須）・``definition {ja?, en?}``（どちらか必須・AI への 1 文）・
@@ -823,7 +853,10 @@ async def _add_relation_locked(client: Any, spec: dict[str, Any], *, at: str) ->
         unstated_key=unstated_key,
         added_at=at,
     )
+    if before_write is not None:  # 名前が決まったあと・最初の書き込みの前（確かめの①）
+        await before_write(name)
     await _write(client, rel, pred, order=await _next_orders(client), replace=False)
+    ticket.note_placed(_rt.catalog_fact(str(relation_iri(name)), name), "")
     return rel
 
 
@@ -976,7 +1009,12 @@ async def _delete_relation_locked(
     if any(counts.values()):
         raise RelationInUse(counts)
     tops = [relation_iri(name), *(predicate_iri(rule.name) for rule in rel.predicates)]
-    await client.sparql_update(" ;\n".join(_delete_entry(t) for t in tops))
+    await outer_marks.write_update(
+        client,
+        " ;\n".join(_delete_entry(t) for t in tops),
+        [CATALOG_GRAPH],
+        outer_first=True,  # 外す向き: 外側が先
+    )
 
 
 _LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
@@ -1000,26 +1038,54 @@ def _write_lock() -> asyncio.Lock:
     return lock
 
 
-async def add_relation(client: Any, spec: dict[str, Any], *, at: str) -> relation_catalog.Relation:
+async def add_relation(
+    client: Any,
+    spec: dict[str, Any],
+    *,
+    at: str,
+    ticket: _rt.RecordTicket,
+    before_write: Callable[[str], Awaitable[None]] | None = None,
+) -> relation_catalog.Relation:
+    """``before_write(name)`` は、機械が名前を決めたあと・最初の書き込みの前に呼ぶ（確かめの①。
+    失敗したら足さない）。"""
+    ticket = _rt.require_ticket(ticket, "add_relation")
+    ticket.touch(_rt.KIND_CATALOG)  # 最初の書き込みの前に
     async with _write_lock():
-        return await _add_relation_locked(client, spec, at=at)
+        return await _add_relation_locked(
+            client, spec, at=at, ticket=ticket, before_write=before_write
+        )
 
 
-async def update_relation(client: Any, name: str, **kw: Any) -> relation_catalog.Relation:
+async def update_relation(
+    client: Any, name: str, *, ticket: _rt.RecordTicket, **kw: Any
+) -> relation_catalog.Relation:
+    ticket = _rt.require_ticket(ticket, "update_relation")
+    ticket.touch(_rt.KIND_CATALOG)
     async with _write_lock():
         return await _update_relation_locked(client, name, **kw)
 
 
-async def retire_relation(client: Any, name: str, *, at: str) -> relation_catalog.Relation:
+async def retire_relation(
+    client: Any, name: str, *, at: str, ticket: _rt.RecordTicket
+) -> relation_catalog.Relation:
+    ticket = _rt.require_ticket(ticket, "retire_relation")
+    ticket.touch(_rt.KIND_CATALOG)
     async with _write_lock():
         return await _retire_relation_locked(client, name, at=at)
 
 
 async def delete_relation(
-    client: Any, name: str, *, registry_root: str | Path | None = None
+    client: Any,
+    name: str,
+    *,
+    registry_root: str | Path | None = None,
+    ticket: _rt.RecordTicket,
 ) -> None:
+    ticket = _rt.require_ticket(ticket, "delete_relation")
+    ticket.touch(_rt.KIND_CATALOG)  # 最初の書き込みの前に
     async with _write_lock():
         await _delete_relation_locked(client, name, registry_root=registry_root)
+        ticket.note_removed(_rt.catalog_fact(str(relation_iri(name)), name), "deleted")
 
 
 async def refresh_human(client: Any, *, startup: bool = False) -> int:

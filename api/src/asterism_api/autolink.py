@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from asterism import crosswalk_discover, crosswalk_runtime
+from asterism import crosswalk_discover, crosswalk_runtime, record_store, record_ticket
 
 from asterism_api import crosswalk_existing, crosswalk_names, registry
 from asterism_api import handles as handles_mod
@@ -209,13 +209,15 @@ async def _default_build(
             return {"created": False, "participants_added": []}
 
     crosswalk_runtime.save_config(registry_root, config, perspective_id)
-    outcome = await crosswalk_runtime.build_hub(
-        client,
-        config,
-        built_at=datetime.now(UTC).isoformat(),
-        perspective_id=perspective_id,
-        concept_labels=_concept_labels_for_config(registry_root, config, label_resolvers),
-    )
+    async with record_store.machine_ticket(client, record_ticket.ENTRY_HUB_REBUILD) as ticket:
+        outcome = await crosswalk_runtime.build_hub(
+            client,
+            config,
+            built_at=datetime.now(UTC).isoformat(),
+            perspective_id=perspective_id,
+            concept_labels=_concept_labels_for_config(registry_root, config, label_resolvers),
+            ticket=ticket,
+        )
     crosswalk_runtime.write_registry_scaffold(
         registry_root,
         config,

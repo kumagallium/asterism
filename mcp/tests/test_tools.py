@@ -12,6 +12,7 @@ import json
 import httpx
 import pytest
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.starrydata import DEFAULT_ONTOLOGY, DEFAULT_RESOURCE
 
 from asterism_mcp.tools import (
@@ -1080,7 +1081,7 @@ async def _seed_shared_store(*, answering: bool = True) -> _StoreClient:
         g = c.ds.graph(u(data))
         for s, p, o in rows:
             g.add((u(s), u(p), u(o) if o.startswith("http") else rdflib.Literal(o)))
-        await substrate.mark_graph_promoted(c, key, live_graph=data)
+        await substrate.mark_graph_promoted(c, key, live_graph=data, ticket=_testing_ticket())
 
     if answering:
         await publish("xrd-a", [("urn:a1", _RDF_NS + "type", _A_REC), ("urn:a1", _A_PROP, "12")])
@@ -1119,7 +1120,7 @@ async def _seed_shared_store(*, answering: bool = True) -> _StoreClient:
         (_B_REC, _OWL_NS + "equivalentClass", _A_REC),
     ):
         ag.add((u(s), u(p), u(o)))
-    await substrate.mark_graph_promoted(c, ALIGNMENT_GRAPH)
+    await substrate.mark_graph_promoted(c, ALIGNMENT_GRAPH, ticket=_testing_ticket())
     return c
 
 

@@ -1,6 +1,7 @@
 // 「知識グラフ」の場所（PR 14e-1・設計 §23.11）: 中央の絞り込み（GraphFilters）と、右の「関係・用語・候補」の一覧（GraphPlaceSide）。
 // 図は ChatApp の mapBlock が描く（台帳の下書きを足して 3 つの場所で同じ）。ここは台帳の絞り込み・一覧・確認と「違う」。
 // 確認の意味: 台帳に「人が確認した」と書くだけ（ストアに置くのは 14e-1b）。「全部まとめて確認」は置かない（語ごとの確認だけ）。
+import { skippedNoteOf } from './skippedNote'
 import { useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { reloadRelationCatalog, useCatalog } from '../../relations/catalog'
@@ -228,11 +229,8 @@ export function GraphPlaceSide({ api, lang, focus, onOpenImport, point, onCloseP
   }
   /** review の `skipped`（変えられなかった分）を、行のそばの 1 行で知らせる。黙って捨てない。 */
   const skippedNote = (res: ReviewResult | void): string | null => {
-    if (!res || res.skipped.length === 0) return null
-    const r = res.skipped[0].reason
-    if (r === 'pair_has_relation' || r === 'cycle' || r === 'unknown') return t(`skipped.${r}`)
-    if (/^(already_|not_)/.test(r)) return t('skipped.stale')
-    return t('skipped.other', { n: res.skipped.length })
+    const n = skippedNoteOf(res)
+    return n ? t(n.key, n.n === undefined ? undefined : { n: n.n }) : null
   }
   const noteStore = (store: StoreReport | null | undefined) => setNotice(storeText.noteText(store))
   const review = (id: string, source: string, action: ReviewAction, keys: string[]) =>

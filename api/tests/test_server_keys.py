@@ -106,7 +106,7 @@ def test_none_when_unset() -> None:
 def test_server_keys_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ASTERISM_LLM_KEY_ANTHROPIC", "sk-op")
     app = build_app(_settings(tmp_path), oxigraph_client=_healthy(tmp_path), start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         r = client.get("/api/llm/server-keys")
         assert r.status_code == 200
         provs = r.json()["providers"]
@@ -118,7 +118,7 @@ def test_server_keys_endpoint_advertises_default_models(tmp_path: Path) -> None:
     """A browser with an empty model registry needs a model id to go with a
     shared key; openai-compatible has no built-in one (endpoint-specific)."""
     app = build_app(_settings(tmp_path), oxigraph_client=_healthy(tmp_path), start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         defaults = client.get("/api/llm/server-keys").json()["default_models"]
     assert defaults["anthropic"]
     assert defaults["openai"]
@@ -130,7 +130,7 @@ def test_default_model_can_be_pinned_by_env(
 ) -> None:
     monkeypatch.setenv("ASTERISM_LLM_MODEL_OPENAI_COMPATIBLE", "gpt-oss-120b")
     app = build_app(_settings(tmp_path), oxigraph_client=_healthy(tmp_path), start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         defaults = client.get("/api/llm/server-keys").json()["default_models"]
     assert defaults["openai-compatible"] == "gpt-oss-120b"
 
@@ -147,7 +147,7 @@ def test_models_available_uses_server_key(
 
     monkeypatch.setattr(main_mod, "list_available_models", fake)
     app = build_app(_settings(tmp_path), oxigraph_client=_healthy(tmp_path), start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         r = client.post("/api/models/available", json={"provider": "anthropic"})  # no api_key
         assert r.status_code == 200
         assert seen["key"] == "sk-op"  # fell back to the operator key
@@ -200,7 +200,7 @@ def test_coords_pins_openai_compatible_base(tmp_path: Path) -> None:
 
 def test_post_sets_key_and_get_reflects(tmp_path: Path) -> None:
     app = build_app(_settings(tmp_path), oxigraph_client=_healthy(tmp_path), start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         r = client.post(
             "/api/llm/server-keys",
             json={"provider": "anthropic", "api_key": "sk-op"},
@@ -227,7 +227,7 @@ def test_post_requires_write_auth(tmp_path: Path) -> None:
 
 def test_post_openai_compatible_requires_base(tmp_path: Path) -> None:
     app = build_app(_settings(tmp_path), oxigraph_client=_healthy(tmp_path), start_watcher=False)
-    with TestClient(app) as client:
+    with TestClient(app, headers=_AUTH) as client:
         r = client.post(
             "/api/llm/server-keys",
             json={"provider": "openai-compatible", "api_key": "sk-c"},  # no api_base

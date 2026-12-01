@@ -31,6 +31,7 @@
 
 mod settings;
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -458,7 +459,7 @@ fn asterism_at(port: u16) -> bool {
 struct BackendCmd {
     program: PathBuf,
     prefix_args: Vec<String>,
-    envs: Vec<(String, PathBuf)>,
+    envs: Vec<(String, OsString)>,
 }
 
 /// Self-contained layout: the .app ships `Resources/backend/` (standalone
@@ -487,18 +488,28 @@ fn bundled_backend(app: &tauri::AppHandle) -> Option<BackendCmd> {
     Some(BackendCmd {
         program: python,
         prefix_args: vec!["-m".into(), "asterism_api.local".into()],
-        envs: vec![
-            ("ASTERISM_UI_DIST".into(), backend.join("ui-dist")),
-            ("ASTERISM_OXIGRAPH_BIN".into(), backend.join("oxigraph")),
-            ("ASTERISM_PANDOC_BIN".into(), backend.join("pandoc")),
-            ("ASTERISM_DEMO_AGENT_DIR".into(), backend.join("demo-agent")),
-            (
-                "ASTERISM_DOCLING_SIDECAR_DIR".into(),
-                backend.join("docling-sidecar"),
-            ),
-            ("ASTERISM_DATASETS_ROOT".into(), backend.join("datasets")),
-        ],
+        envs: bundle_envs(&backend),
     })
+}
+
+/// The env the bundled layout hands the backend. Set with `Command::env`, so each value
+/// overrides whatever the parent (the user's shell) has. `ASTERISM_OUTER_NET_POLICY=require`
+/// in particular cannot be loosened from outside (P0 Step 4d).
+fn bundle_envs(backend: &Path) -> Vec<(String, OsString)> {
+    let p = |name: &str| -> OsString { backend.join(name).into_os_string() };
+    vec![
+        ("ASTERISM_UI_DIST".into(), p("ui-dist")),
+        ("ASTERISM_OXIGRAPH_BIN".into(), p("oxigraph")),
+        // 外側のストア用: HTTP クライアントなしで組んだ Oxigraph（SERVICE／LOAD で他のサーバへ
+        // 届かない）。api はこれで外側の子を起こし、起動のたびに本当に届かないかを確かめる。
+        ("ASTERISM_OXIGRAPH_OUTER_BIN".into(), p("oxigraph-outer")),
+        // 製品の形: 外へつなげないと確かめられたときだけ外側の口を開ける（明示して求める）。
+        ("ASTERISM_OUTER_NET_POLICY".into(), "require".into()),
+        ("ASTERISM_PANDOC_BIN".into(), p("pandoc")),
+        ("ASTERISM_DEMO_AGENT_DIR".into(), p("demo-agent")),
+        ("ASTERISM_DOCLING_SIDECAR_DIR".into(), p("docling-sidecar")),
+        ("ASTERISM_DATASETS_ROOT".into(), p("datasets")),
+    ]
 }
 
 /// Does this build carry its own backend? Decides which failure the user is
@@ -511,11 +522,35 @@ fn is_bundled_build(app: &tauri::AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-fn checkout_backend() -> Option<BackendCmd> {
+/// Is the running shell a distributed `.app` (it lives inside a `*.app` bundle, or carries its own
+/// `backend/` payload)? Only a developer's `cargo run` / `tauri dev` is neither.
+fn is_distributed(app: &tauri::AppHandle) -> bool {
+    is_bundled_build(app)
+        || std::env::current_exe()
+            .map(|exe| exe_in_app_bundle(&exe))
+            .unwrap_or(false)
+}
+
+fn exe_in_app_bundle(exe: &Path) -> bool {
+    exe.ancestors()
+        .any(|a| a.extension().map(|e| e == "app").unwrap_or(false))
+}
+
+/// The env of the fallback launch (a launcher found on PATH / in a checkout). A distributed `.app`
+/// demands `require` on every path (P0 Step 4d); only a developer's own run keeps the old default.
+fn checkout_envs(distributed: bool) -> Vec<(String, OsString)> {
+    if distributed {
+        vec![("ASTERISM_OUTER_NET_POLICY".into(), "require".into())]
+    } else {
+        vec![]
+    }
+}
+
+fn checkout_backend(distributed: bool) -> Option<BackendCmd> {
     find_launcher().map(|program| BackendCmd {
         program,
         prefix_args: vec![],
-        envs: vec![],
+        envs: checkout_envs(distributed),
     })
 }
 
@@ -1140,7 +1175,8 @@ fn restart_backend_blocking(app: &tauri::AppHandle) -> Result<u16, RestartError>
         }
     }
 
-    let Some(backend) = bundled_backend(app).or_else(checkout_backend) else {
+    let Some(backend) = bundled_backend(app).or_else(|| checkout_backend(is_distributed(app)))
+    else {
         let err = "no backend runtime found".to_string();
         append_log(app, &format!("restart_backend: failed: {err}"));
         return Err(RestartError::Failed(err));
@@ -1673,7 +1709,8 @@ fn boot_once(app: &tauri::AppHandle) -> Flow {
     set_status(app, Status::working("starting"));
     let bundled = is_bundled_build(app);
 
-    let Some(backend) = bundled_backend(app).or_else(checkout_backend) else {
+    let Some(backend) = bundled_backend(app).or_else(|| checkout_backend(is_distributed(app)))
+    else {
         // A distributed .app that cannot find its own payload is not missing a
         // dev setup — it is damaged, and the fix is to install it again.
         return if bundled {
@@ -2241,6 +2278,73 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 親の環境に `warn` が在っても、渡した env の `ASTERISM_OUTER_NET_POLICY` が子に見えるか。
+    #[cfg(unix)]
+    fn child_policy_with_parent_warn(envs: &[(String, OsString)]) -> String {
+        std::env::set_var("ASTERISM_OUTER_NET_POLICY", "warn");
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "printf %s \"$ASTERISM_OUTER_NET_POLICY\""]);
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().expect("sh runs");
+        std::env::remove_var("ASTERISM_OUTER_NET_POLICY");
+        String::from_utf8_lossy(&out.stdout).to_string()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_env_overrides_the_parents_outer_net_policy() {
+        // 利用者の環境が warn を持っていても、殻が渡す require が勝つ（束ねた形・配布した .app の代替の起動）。
+        // 環境変数を触る検査は 1 本にまとめる（並列で走ると互いの親の環境を壊す）。
+        assert_eq!(
+            child_policy_with_parent_warn(&bundle_envs(Path::new("/b"))),
+            "require"
+        );
+        assert_eq!(
+            child_policy_with_parent_warn(&checkout_envs(true)),
+            "require"
+        );
+        // 開発で殻を cargo run / tauri dev で動かす形は、今までどおり（何も渡さない＝親の環境のまま）
+        assert_eq!(child_policy_with_parent_warn(&checkout_envs(false)), "warn");
+    }
+
+    #[test]
+    fn distributed_app_demands_require_on_the_fallback_launch_too() {
+        assert_eq!(
+            checkout_envs(true),
+            vec![(
+                "ASTERISM_OUTER_NET_POLICY".to_string(),
+                OsString::from("require")
+            )]
+        );
+        assert!(checkout_envs(false).is_empty());
+    }
+
+    #[test]
+    fn app_bundle_detection_by_exe_path() {
+        assert!(exe_in_app_bundle(Path::new(
+            "/Applications/Asterism.app/Contents/MacOS/asterism"
+        )));
+        assert!(!exe_in_app_bundle(Path::new(
+            "/home/dev/asterism/desktop/src-tauri/target/debug/asterism"
+        )));
+    }
+
+    #[test]
+    fn bundle_envs_pass_the_outer_binary_and_never_warn() {
+        let envs = bundle_envs(Path::new("/b"));
+        let get = |k: &str| envs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
+        assert_eq!(
+            get("ASTERISM_OUTER_NET_POLICY"),
+            Some(OsString::from("require"))
+        );
+        assert_eq!(
+            get("ASTERISM_OXIGRAPH_OUTER_BIN"),
+            Some(OsString::from("/b/oxigraph-outer"))
+        );
+    }
 
     #[test]
     fn plain_hint_only_names_causes_the_log_states() {

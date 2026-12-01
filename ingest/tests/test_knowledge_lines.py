@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """孤立の定義の改訂 — 確定した知識の関係の本数（利用者裁定 2026-10-20・PR 6a の A4）。"""
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from asterism.crosswalk_runtime import (
     remove_alignment,
 )
 from asterism.query_tools import QueryTool, prune_unwired_tools
+from asterism.records_testing import testing_ticket as _testing_ticket
 
 AT = "2026-10-20T00:00:00+00:00"
 RDFS = "http://www.w3.org/2000/01/rdf-schema#"
@@ -63,18 +65,18 @@ def seeded() -> _Client:
 
 async def _lay(client: _Client, tmp_path: Path) -> None:
     kw = {"at": AT, "drafted_by": "ai", "batch": "b1"}
-    await assert_alignment(client, T("lattice_tc"), T("thermal_conductivity"), "isPartOf", **kw)
-    await assert_alignment(client, T("electronic_tc"), T("thermal_conductivity"), "isPartOf", **kw)
+    await assert_alignment(client, T("lattice_tc"), T("thermal_conductivity"), "isPartOf", **kw, ticket=_testing_ticket())
+    await assert_alignment(client, T("electronic_tc"), T("thermal_conductivity"), "isPartOf", **kw, ticket=_testing_ticket())
     await assert_alignment(
         client,
         T("grain_boundary_scattering"),
         T("lattice_tc"),
         "lowers",
         reason="粒が細かいほど",
-        **kw,
+        **kw, ticket=_testing_ticket(),
     )
-    await assert_alignment(client, T("point_defect"), T("thermal_conductivity"), "lowers", **kw)
-    await assert_alignment(client, T("carrier_concentration"), T("electronic_tc"), "raises", **kw)
+    await assert_alignment(client, T("point_defect"), T("thermal_conductivity"), "lowers", **kw, ticket=_testing_ticket())
+    await assert_alignment(client, T("carrier_concentration"), T("electronic_tc"), "raises", **kw, ticket=_testing_ticket())
 
 
 # ---------------------------------------------------------------------------
@@ -86,7 +88,7 @@ async def test_knowledge_counts_and_json_beside_wired(seeded: _Client, tmp_path:
     assert await sv.knowledge_counts(seeded) == {}
     await _lay(seeded, tmp_path)
     cc, lt = T("carrier_concentration"), T("lattice_tc")
-    await assert_alignment(seeded, cc, lt, "subPropertyOf", at=AT)
+    await assert_alignment(seeded, cc, lt, "subPropertyOf", at=AT, ticket=_testing_ticket())
     k = await sv.knowledge_counts(seeded)
     # 熱伝導率: 格子・電子の isPartOf と 点欠陥 lowers = 3（subPropertyOf は数えない）
     assert k[T("thermal_conductivity")] == 3
@@ -99,7 +101,7 @@ async def test_knowledge_counts_and_json_beside_wired(seeded: _Client, tmp_path:
     raw = json.loads((tmp_path / sv.REGISTRY_ID / "knowledge.json").read_text())
     assert raw["at"] == AT and raw["terms"][T("thermal_conductivity")] == 3
     # 線を外すと本数が減る（数え直し）
-    await remove_alignment(seeded, T("point_defect"), T("thermal_conductivity"), "lowers")
+    await remove_alignment(seeded, T("point_defect"), T("thermal_conductivity"), "lowers", ticket=_testing_ticket())
     await sv.recompute_wired(seeded, tmp_path)
     assert sv.load_knowledge(tmp_path)[T("thermal_conductivity")] == 2
     assert T("point_defect") not in sv.load_knowledge(tmp_path)  # 線が 0 の語は載らない
@@ -169,13 +171,13 @@ async def test_mint_without_cqs_needs_a_theme(tmp_path: Path) -> None:
     c = _Client()
     with pytest.raises(sv.TermError):
         await sv.mint_term(
-            c, tmp_path, slug="grain", kind="class", label="粒界散乱", cqs=[], at=AT
+            c, tmp_path, slug="grain", kind="class", label="粒界散乱", cqs=[], at=AT, ticket=_testing_ticket()
         )
     out = await sv.mint_term(
-        c, tmp_path, slug="grain", kind="class", label="粒界散乱", cqs=[], at=AT, theme_id="tc"
+        c, tmp_path, slug="grain", kind="class", label="粒界散乱", cqs=[], at=AT, theme_id="tc", ticket=_testing_ticket()
     )
     assert out["slug"] == "grain"
     assert sv.term_iri("grain") in await sv.minted_iris(c)
     # CQ は作らない（要因の概念は問い 0 件）
     assert sv._read_cq_tools(tmp_path) == []
-    await sv.remove_term(c, tmp_path, "grain")  # 消せる
+    await sv.remove_term(c, tmp_path, "grain", ticket=_testing_ticket())  # 消せる

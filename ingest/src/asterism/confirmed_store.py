@@ -32,6 +32,7 @@ from typing import Any
 
 from asterism import knowledge_sources as ks
 from asterism import pair_relations as pr
+from asterism import record_ticket as _rt
 from asterism import shared_vocab as sv
 from asterism import substrate
 from asterism.crosswalk import XW
@@ -44,6 +45,7 @@ from asterism.crosswalk_runtime import (
     remove_alignment,
 )
 from asterism.knowledge_bundle import KN_NS, KnowledgeCopy
+from asterism.outer_mirror import OuterWithdrawError
 from asterism.themes import ThemeError, _match_existing, load_themes_file, relation_predicate
 
 logger = logging.getLogger(__name__)
@@ -186,6 +188,8 @@ class Plan:
     #: この回に試した件数
     attempted: int = 0
     at: str = ""
+    #: 回した件の関係の名前 ``key → rel``（台帳の組の事実の鍵に使う）
+    rels: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -319,6 +323,7 @@ def plan(
         frm, to, rel = str(c.get("from")), str(c.get("to")), str(c.get("rel"))
         at = str(c.get("at") or out.at)
         out.of[key] = c.get("at")
+        out.rels[key] = rel
         a, b = resolve(frm, at), resolve(to, at)
         if a is None or b is None:
             out.failed[key] = "error"
@@ -418,19 +423,26 @@ async def apply(
     source: str,
     claim_graph: str | None = None,
     verify_claims: bool = True,
+    ticket: _rt.RecordTicket,
 ) -> Report:
     """計画をストアに書く。外す → 語を作る → 置く → 要らなくなったこの段の語（``kt_…``）を外す →
     線が変わったら ``recompute_wired``。1 件の失敗は ``Report.failed`` に入れて続ける（何度流しても
     同じ・次の回でやり直せる）。根拠の知見は、置く件の分だけを 1 回で確かめ、公開中の写しに無い物は
-    外す（``verify_claims``）。"""
+    外す（``verify_claims``）。
+
+    ``ticket`` (必須) — 記録の札（機械の札）。置いた・外した事実を知らせる。置けないと断った組は
+    台帳の組の事実に「断られた」を、置いた・既にある組には結び先の線を知らせる。"""
+    ticket = _rt.require_ticket(ticket, "confirmed_store.apply")
     rep = Report(remaining=plan.remaining, attempted=plan.attempted, cleared=list(plan.cleared))
     at = plan.at
     wanted = set(plan.wanted)
 
     for line in plan.drops:
         try:
-            await remove_alignment(client, line[0], line[2], line[1])
+            await remove_alignment(client, line[0], line[2], line[1], ticket=ticket)
             rep.removed.append(_line_str(line))
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:
             logger.warning("confirmed_store: could not remove a line", exc_info=True)
 
@@ -449,10 +461,13 @@ async def apply(
                 theme_id=f"knowledge:{source}",
                 role=m.role,
                 role_by="machine" if m.role else None,
+                ticket=ticket,
             )
             rep.minted.append(m.slug)
         except sv.TermExists:
             pass
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:
             logger.warning("confirmed_store: could not mint a term", exc_info=True)
             bad_terms.add(m.slug)
@@ -486,21 +501,30 @@ async def apply(
                 batch=p.batch,
                 reason=p.reason,
                 evidence=p.evidence,
+                ticket=ticket,
             )
             rep.placed.append(p.key)
+            _note_resolution(ticket, plan, source, p.key, p.line)
             wanted.add(p.line)
             rep.store[p.key] = {
                 "ok": True, "at": at, "of": p.at, "line": _line_str(p.line)
             }
         except ValueError as exc:
             failed[p.key] = _reason_of(exc)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:
             logger.warning("confirmed_store: could not place a line", exc_info=True)
             failed[p.key] = "error"
 
+    for key, line in plan.kept.items():
+        _note_resolution(ticket, plan, source, key, line)
     for key, st in plan.unchanged.items():
         rep.store.setdefault(key, st)
     for key, reason in failed.items():
+        if reason != "error" and key in plan.rels:
+            # 置けないと断った（輪・種類・役割・自分自身）。台帳の組の事実に「断られた」を知らせる
+            ticket.note_refused(_rt.ledger_pair_fact(source, key, plan.rels[key]), reason)
         st = {"ok": False, "reason": reason, "at": at, "of": plan.of.get(key)}
         if reason == "error":
             st["tries"] = plan.tries.get(key, 0) + 1  # 確認が変わらないまま落ちた回数
@@ -512,12 +536,14 @@ async def apply(
     used_slugs = {s for ln in wanted for s in (sv.slug_of(ln[0]), sv.slug_of(ln[2])) if s}
     for slug in sorted(plan.stage_slugs - used_slugs - plan.protected - bad_terms):
         try:
-            await sv.remove_term(client, root, slug)
+            await sv.remove_term(client, root, slug, ticket=ticket)
             rep.removed_terms.append(slug)
         except sv.TermNotFound:
             pass
         except sv.TermHasLines:
             pass
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:
             logger.warning("confirmed_store: could not remove a term", exc_info=True)
     if rep.placed or rep.removed:
@@ -529,6 +555,18 @@ async def apply(
     rep.used = sorted({v["slug"] for v in mapping.values() if not v["minted"]} & used_slugs)
     rep.mapping = mapping
     return rep
+
+
+def _note_resolution(
+    ticket: _rt.RecordTicket, plan: Plan, source: str, key: str, line: Line
+) -> None:
+    """台帳の組の結び先の線を札に知らせる（結び先が変わったときだけ書く判定は写しがする）。"""
+    rel = plan.rels.get(key)
+    if rel is None:
+        return
+    ticket.note_resolution(
+        _rt.ledger_pair_fact(source, key, rel), _rt.line_fact(line[0], line[1], line[2])
+    )
 
 
 # ---- 台帳へ写す ---------------------------------------------------------------------------------
@@ -633,6 +671,7 @@ async def sync(
     now: str | None = None,
     title: str | None = None,
     save: Callable[[dict], Any] | None = None,
+    ticket: _rt.RecordTicket,
 ) -> tuple[dict, Report]:
     """ほかの台帳を読む → :func:`plan` → :func:`apply`（置く・外す）→ :func:`record` →
     ``save``（自分の台帳の保存）→ ``knowledge_sources.json`` の作り直し。
@@ -654,7 +693,7 @@ async def sync(
         limit=limit,
         now=now,
     )
-    rep = await apply(client, root, p, source=source, claim_graph=claim_graph)
+    rep = await apply(client, root, p, source=source, claim_graph=claim_graph, ticket=ticket)
     new = record(ledger, rep)
     if save is not None:
         res = save(new)

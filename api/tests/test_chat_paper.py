@@ -7,7 +7,7 @@ JATS は ``datasets/papers/`` の実物（Docling 不要）、AI は固定応答
 AI 無し・失敗は 12a のまま／問いの提案を二重に呼ばない。
 """
 
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001, E501
 from __future__ import annotations
 
 import functools
@@ -20,6 +20,7 @@ import pytest
 import rdflib
 from asterism import chat_sessions, crosswalk_runtime, shared_vocab, themes
 from asterism.crosswalk_runtime import ALIGNMENT_GRAPH, list_alignments
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.shared_vocab import SharedTerm
 from fastapi.testclient import TestClient
 
@@ -1264,7 +1265,7 @@ def test_reverting_a_confirmed_turn_takes_off_only_the_evidence_it_added(tmp_pat
         _turn, undone, _ids = _run(
             chat_turns.revert_confirmed(
                 session, "t1", client=app.state.client, root=tmp_path / "registry",
-                at="2026-11-06T00:00:00+00:00",
+                at="2026-11-06T00:00:00+00:00", ticket=_testing_ticket(),
             )
         )  # fmt: skip
         assert undone["evidence"] == 3 and not undone["failed"]
@@ -1286,7 +1287,7 @@ def _revert_commit(app: Any, root: Path, commit: dict) -> dict:
     }  # fmt: skip
     _t, undone, _ids = _run(
         chat_turns.revert_confirmed(
-            session, "t1", client=app.state.client, root=root, at="2026-11-06T00:00:00+00:00"
+            session, "t1", client=app.state.client, root=root, at="2026-11-06T00:00:00+00:00", ticket=_testing_ticket()
         )
     )  # fmt: skip
     return undone
@@ -1395,7 +1396,7 @@ def _humanize(ds: Any, client: Any) -> None:
         _run(
             crosswalk_runtime.move_provenance(
                 client, x["source"], x["target"], x["relation"],
-                batch=x["batch"], drafted_by="human",
+                batch=x["batch"], drafted_by="human", ticket=_testing_ticket(),
             )
         )  # fmt: skip
 
@@ -1460,7 +1461,7 @@ def test_reverting_still_removes_a_line_nobody_else_supports(tmp_path: Path) -> 
         _t, undone, _ids = _run(
             chat_turns.revert_confirmed(
                 session, "t1", client=app.state.client, root=tmp_path / "registry",
-                at="2026-11-06T00:00:00+00:00",
+                at="2026-11-06T00:00:00+00:00", ticket=_testing_ticket(),
             )
         )  # fmt: skip
         assert undone["lines"] == 5 and undone["kept_lines"] == 0  # 根拠つき 3 本＋根拠の無い 2 本
@@ -1587,7 +1588,7 @@ def test_a_truncated_paper_keeps_the_first_sentences_in_order(tmp_path: Path, mo
         turn = _paper(client, sid)
         dsid = turn["attachment"]["dataset_id"]
         full = client.get("/api/chat/paper", params={"dataset_id": dsid}).json()
-        every = [x["iri"] for s in full["sections"] for p in s["paragraphs"] for x in p["sentences"]]  # noqa: E501
+        every = [x["iri"] for s in full["sections"] for p in s["paragraphs"] for x in p["sentences"]]
         monkeypatch.setattr(chat_reader, "MAX_SENTENCES", 5)
         cut = client.get("/api/chat/paper", params={"dataset_id": dsid}).json()
         got = [x["iri"] for s in cut["sections"] for p in s["paragraphs"] for x in p["sentences"]]
@@ -1663,7 +1664,7 @@ def test_mark_supports_finds_a_competes_line_whichever_way_the_proposal_puts_it(
         _run(
             crosswalk_runtime.assert_alignment(
                 app.state.client, shared_vocab.term_iri("aaa"), shared_vocab.term_iri("zzz"),
-                "competesWith", at="2026-11-18T00:00:00+00:00", evidence=[ev],
+                "competesWith", at="2026-11-18T00:00:00+00:00", evidence=[ev], ticket=_testing_ticket(),
             )
         )  # fmt: skip
 

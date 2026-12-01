@@ -7,12 +7,25 @@ import json
 import re
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
+from asterism_api import main as main_mod
 from asterism_api.main import CONSULT_MANUAL_TEXT, CONSULT_SYSTEM_PROMPT, Settings, build_app
 
 _TEST_TOKEN = "test-token"
 _AUTH = {"X-Asterism-Token": _TEST_TOKEN}
+
+
+@pytest.fixture(autouse=True)
+def _no_store_role_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """この経路はストアに触れない（つながらない URL のまま起動する）。起動時の印の検査
+    （URL からクライアントを作ったときの検査）は、ここでは対象にしない。"""
+
+    async def _skip(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr(main_mod, "verify_stores", _skip)
 
 # api/tests -> api -> repo root. The manual (D8: single source of truth for
 # both the human help text and the AI's navigation knowledge) and the ja UI

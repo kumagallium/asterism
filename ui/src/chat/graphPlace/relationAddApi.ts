@@ -4,6 +4,7 @@
 import { authHeaders } from '../../authToken'
 import { KnowledgeApiError } from './knowledgeRelationsApi'
 
+import { apiFetch } from '../../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 type Lang = 'ja' | 'en'
@@ -80,7 +81,7 @@ async function failure(res: Response): Promise<KnowledgeApiError> {
 export const READ_TIMEOUT_MS = 15000
 
 export async function send(method: string, path: string, body?: unknown): Promise<unknown> {
-  const res = await fetch(`${API_BASE}${path}`, {
+  const res = await apiFetch(`${API_BASE}${path}`, {
     method,
     headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...authHeaders() },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),

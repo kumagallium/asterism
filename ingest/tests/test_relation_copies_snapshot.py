@@ -260,6 +260,12 @@ def _digest() -> str:
         items, total = pr.questions(ld, copy, lang="ja", limit=100000)
         got = la.ledger_questions(ld, copy, lang="ja")
         ans = [la.answer(ld, copy, q, lang="ja") for q in got]
+        # 確かめの記録のために足した欄（名前が出たか・関係の 3 つ組）は、「前と同じ結果」の比べから外す
+        for a in ans:
+            for it in a["items"]:
+                for u in it["uses"]:
+                    for extra in ("named", "rel", "from", "to"):
+                        u.pop(extra, None)
         dropped = pr.drop_cycles([dict(e) for e in ld["pairs"].values()], ())
         cyc = [
             pr._would_cycle(ld, e["key"], rel, str(e["from"]), str(e["to"]))

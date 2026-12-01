@@ -136,11 +136,12 @@ def test_mint_same_slug_is_409(tmp_path: Path) -> None:
         assert len(client.get("/api/vocab/shared").json()["terms"]) == 1
 
 
-def test_vocab_writes_need_the_write_token_but_reads_do_not(tmp_path: Path) -> None:
+def test_vocab_writes_and_reads_need_the_token(tmp_path: Path) -> None:
     app, _ = _app(tmp_path)
-    with TestClient(app) as anon:  # トークン無し
-        assert anon.get("/api/vocab/shared").status_code == 200
-        assert anon.get("/api/vocab/upper").status_code == 200
+    with TestClient(app) as anon:  # トークン無し（P0 Step 4c: 読みも鍵が要る）
+        assert anon.get("/api/vocab/shared").status_code == 401
+        assert anon.get("/api/vocab/upper").status_code == 401
+        assert anon.get("/api/vocab/shared", headers=_AUTH).status_code == 200
         assert anon.post("/api/vocab/shared", json={}).status_code == 401
         assert anon.delete("/api/vocab/shared/x").status_code == 401
         assert anon.post("/api/vocab/shared/x/cq", json={}).status_code == 401
@@ -773,9 +774,9 @@ def test_decide_preview_matches_the_saved_count_and_writes_nothing(tmp_path: Pat
         quads_before = len(list(ds.quads((None, None, None, None))))
         wired_before = (tmp_path / "registry" / "vocab-shared" / "wired.json").read_text("utf-8")
 
-        # anonymous でも試算は読める（書き込みではない）
+        # 試算は書き込みではないが、鍵が要る（P0 Step 4c）
         with TestClient(app) as anon:
-            assert _preview(anon, PRED, term).status_code == 200
+            assert _preview(anon, PRED, term).status_code == 401
         p = _preview(client, PRED, term).json()
         assert p["valid"] is True and p["reason"] is None
         assert [(t["iri"], t["before"], t["after"]) for t in p["terms"]] == [(term, 0, 2)]

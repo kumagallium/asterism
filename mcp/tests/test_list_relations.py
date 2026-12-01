@@ -7,6 +7,7 @@ from typing import Any
 import pyoxigraph
 from asterism import relation_catalog, relation_store
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+from asterism.records_testing import testing_ticket as _testing_ticket
 from fastmcp import Client
 
 from asterism_mcp.server import Settings, build_server
@@ -47,7 +48,7 @@ class _Broken:
 
 async def test_reads_the_store_catalog_in_the_api_shape() -> None:
     client = _Store()
-    await relation_store.seed_builtin(client, at=AT)
+    await relation_store.seed_builtin(client, at=AT, ticket=_testing_ticket())
     out = await list_relations(client)  # type: ignore[arg-type]
     assert out["source"] == "store"
     code = relation_catalog.catalog_to_json()
@@ -79,14 +80,14 @@ async def test_malformed_read_back_falls_back_to_code(monkeypatch) -> None:
 async def test_tool_is_registered_in_both_exposure_profiles() -> None:
     client = OxigraphClient(OxigraphConfig(base_url="http://127.0.0.1:1"))
     for env in ({}, {"ASTERISM_EXPOSE_RAW_SPARQL": "0"}):
-        mcp = build_server(Settings(env), oxigraph_client=client)
+        mcp = build_server(Settings(env), store=client)
         assert "list_relations" in {t.name for t in await mcp.list_tools()}
 
 
 async def test_tool_call_returns_the_catalog_with_source() -> None:
     client = _Store()
-    await relation_store.seed_builtin(client, at=AT)
-    mcp = build_server(Settings({}), oxigraph_client=client)  # type: ignore[arg-type]
+    await relation_store.seed_builtin(client, at=AT, ticket=_testing_ticket())
+    mcp = build_server(Settings({}), store=client)  # type: ignore[arg-type]
     async with Client(mcp) as c:
         res = await c.call_tool("list_relations", {})
     body = res.structured_content

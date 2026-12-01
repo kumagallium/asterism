@@ -38,6 +38,7 @@ from asterism_api.pdf_runtime import (
 REPO = Path(__file__).resolve().parents[2]
 REQUIREMENTS = PACKAGE_DIR / "requirements-macos-arm64.txt"
 _TOKEN = "pdf-runtime-token"
+_KEY = {"X-Asterism-Token": _TOKEN}
 # ローカルモードの門は Host がループバックの名前でないと断る(TestClient の既定は testserver)。
 _LOCAL_URL = "http://127.0.0.1:8765"
 GB = 1024**3
@@ -680,7 +681,9 @@ def _local_app(tmp_path: Path, rt: PdfRuntime) -> Any:
 def test_api_get_is_open_and_reports_state(tmp_path: Path, sidecar_dir: Path) -> None:
     rt, _ = make_runtime(tmp_path, sidecar_dir)
     with TestClient(_local_app(tmp_path, rt), base_url=_LOCAL_URL) as client:
-        res = client.get("/api/pdf-runtime")  # 認証なし
+        # 鍵が要る（失敗時に絶対パスを返すため・P0 Step 4c）。鍵なしは 401
+        assert client.get("/api/pdf-runtime").status_code == 401
+        res = client.get("/api/pdf-runtime", headers=_KEY)
         assert res.status_code == 200
         body = res.json()
         assert body["state"] == "absent"
@@ -716,32 +719,32 @@ def test_api_install_and_delete_go_through_the_write_gate(
         assert res.status_code == 200
         assert res.json()["state"] == "installing"
         rt.join(10)
-        assert client.get("/api/pdf-runtime").json()["state"] == "ready"
+        assert client.get("/api/pdf-runtime", headers=_KEY).json()["state"] == "ready"
 
         res = client.delete("/api/pdf-runtime", headers=headers)
         assert res.status_code == 200
         assert res.json()["state"] == "absent"
-        assert client.get("/api/pdf-runtime").json()["state"] == "absent"
+        assert client.get("/api/pdf-runtime", headers=_KEY).json()["state"] == "absent"
 
 
 def test_api_unsupported_and_external_refuse_changes(tmp_path: Path, sidecar_dir: Path) -> None:
     headers = {"X-Asterism-Token": _TOKEN}
     rt, _ = make_runtime(tmp_path / "a", None)
     with TestClient(_local_app(tmp_path, rt), base_url=_LOCAL_URL) as client:
-        assert client.get("/api/pdf-runtime").json()["state"] == "unsupported"
+        assert client.get("/api/pdf-runtime", headers=_KEY).json()["state"] == "unsupported"
         assert client.post("/api/pdf-runtime/install", headers=headers).status_code == 409
         assert client.delete("/api/pdf-runtime", headers=headers).status_code == 409
 
     rt2, _ = make_runtime(tmp_path / "b", sidecar_dir, external_url="http://docling:8090")
     with TestClient(_local_app(tmp_path, rt2), base_url=_LOCAL_URL) as client:
-        assert client.get("/api/pdf-runtime").json()["state"] == "external"
+        assert client.get("/api/pdf-runtime", headers=_KEY).json()["state"] == "external"
         assert client.post("/api/pdf-runtime/install", headers=headers).status_code == 409
 
 
 def test_server_app_has_no_pdf_runtime_routes(tmp_path: Path) -> None:
     app = build_app(_settings(tmp_path), oxigraph_client=_fake_oxigraph(), start_watcher=False)
     with TestClient(app, base_url=_LOCAL_URL) as client:
-        assert client.get("/api/pdf-runtime").status_code == 404
+        assert client.get("/api/pdf-runtime", headers=_KEY).status_code == 404
         headers = {"X-Asterism-Token": _TOKEN}
         assert client.post("/api/pdf-runtime/install", headers=headers).status_code == 404
         assert client.delete("/api/pdf-runtime", headers=headers).status_code == 404
@@ -1064,7 +1067,7 @@ def test_cross_site_post_and_delete_are_refused_by_the_local_guard(
         assert client.post("/api/pdf-runtime/install", headers=auth).status_code == 200
         rt.join(10)
         assert client.delete("/api/pdf-runtime", headers=auth).status_code == 200
-        evil_get = client.get("/api/pdf-runtime", headers={"Origin": "https://evil.example"})
+        evil_get = client.get("/api/pdf-runtime", headers={**auth, "Origin": "https://evil.example"})
         assert evil_get.status_code == 200  # 読むだけの GET は対象外
 
 
@@ -1099,6 +1102,7 @@ def _run_main(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, extra: list[st
         return None
 
     monkeypatch.setattr(local, "run_startup_sample", _noop)
+    monkeypatch.setattr(local, "verify_stores", _noop)  # つながらない URL のまま通す
     monkeypatch.setenv("CSV2RDF_OXIGRAPH_URL", "http://127.0.0.1:9")
     monkeypatch.delenv("ASTERISM_API_TOKEN", raising=False)
     saved = dict(os.environ)
@@ -1136,6 +1140,6 @@ def test_main_survives_the_runtime_blowing_up(
     # 部品の経路は無い。SPA（ui/dist）が在る環境ではその index.html（200・HTML）が、
     # 無い環境（CI の api ジョブ）では 404（JSON）が返る。どちらでも「状態の JSON が
     # 200 で返る」ことは無い。
-    res = client.get("/api/pdf-runtime")
+    res = client.get("/api/pdf-runtime", headers=_KEY)
     serves_status = res.status_code == 200 and "json" in res.headers.get("content-type", "")
     assert not serves_status

@@ -5,9 +5,13 @@
 #   backend/uv-python/cpython-3.11*/   standalone CPython (uv-managed,
 #                                      python-build-standalone: relocatable)
 #   backend/…/site-packages            asterism api+ingest[substrate]+step0+mcp
-#   backend/oxigraph                   single-binary Oxigraph server
+#   backend/oxigraph                   single-binary Oxigraph server (official release; the INNER store)
+#   backend/oxigraph-outer             the same Oxigraph 0.5.13 built WITHOUT the HTTP client (the OUTER
+#                                      store; SERVICE/LOAD cannot reach other servers). Built from source by
+#                                      build-outer-oxigraph.sh — needs cargo + clang (P0 Step 4d)
 #   backend/pandoc                     pandoc (unmodified official release; Word -> JATS)
-#   backend/licenses/                  third-party license texts (pandoc: GPL-2.0-or-later)
+#   backend/licenses/                  third-party license texts (pandoc: GPL-2.0-or-later;
+#                                      oxigraph: MIT OR Apache-2.0 + the dependency list of the outer build)
 #   backend/demo-agent/app.py          Ask agent (spawned by asterism-local)
 #   backend/docling-sidecar/app.py     PDF sidecar (infra/docling-sidecar/app.py, unmodified).
 #                                      Docling itself is NOT bundled: the user installs it on
@@ -21,7 +25,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."          # desktop/
 REPO="$(cd .. && pwd)"
 DEST="$PWD/src-tauri/backend"
-OXI_VERSION="v0.5.9"
+OXI_VERSION="v0.5.13"
 PANDOC_VERSION="3.12"
 
 mkdir -p "$DEST"
@@ -108,6 +112,11 @@ if grep -rlE '^#!/.*(runner|/home/|/Users/)' "$BINDIR" 2>/dev/null | grep -q .; 
 fi
 
 # --- oxigraph single binary ------------------------------------------------
+# 手元に残った別の版の物をそのまま束ねない: 在る物の --version が OXI_VERSION と違えば取り直す。
+if [ -x "$DEST/oxigraph" ] && [ "$("$DEST/oxigraph" --version 2>/dev/null)" != "oxigraph ${OXI_VERSION#v}" ]; then
+  echo "bundled oxigraph is not ${OXI_VERSION} — re-downloading"
+  rm -f "$DEST/oxigraph"
+fi
 if [ ! -x "$DEST/oxigraph" ]; then
   case "$(uname -sm)" in
     "Darwin arm64")  ASSET="oxigraph_${OXI_VERSION}_aarch64_apple" ;;
@@ -122,7 +131,17 @@ if [ ! -x "$DEST/oxigraph" ]; then
   chmod +x "$DEST/oxigraph.tmp"
   mv "$DEST/oxigraph.tmp" "$DEST/oxigraph"
 fi
-"$DEST/oxigraph" --version >/dev/null
+[ "$("$DEST/oxigraph" --version)" = "oxigraph ${OXI_VERSION#v}" ] \
+  || { echo "bundled oxigraph is not ${OXI_VERSION}" >&2; exit 1; }
+
+# --- oxigraph for the OUTER store: built without the HTTP client -------------
+# 外側のストアは、SPARQL の SERVICE／LOAD で他のサーバ（内側のストアを含む）へ届いてはならない。
+# 公式の配布物には HTTP クライアントが入っているので、同じ版を機能なしで組んだ物を別に束ねる。
+# 組み方（版・--locked・機能）と、組んだ物が実際に外へつなげないかの確かめは build-outer-oxigraph.sh。
+# 組めない（cargo／clang が無い）ときは、ここで失敗にする（外側用が無いまま束ねない）。
+# Windows の分岐はこのスクリプトに無い（上の分岐と同じ。Windows 版を出すときに足す）。
+bash "$PWD/scripts/build-outer-oxigraph.sh" "$DEST/oxigraph-outer"
+[ -x "$DEST/oxigraph-outer" ] || { echo "oxigraph-outer missing from the bundle" >&2; exit 1; }
 
 # --- pandoc (Word -> JATS; GPL-2.0-or-later, run as a child process only) ---
 # Pinned official release, sha256-verified. Only bin/pandoc is taken from the
@@ -169,6 +188,9 @@ fi
 rm -rf "$DEST/licenses"
 mkdir -p "$DEST/licenses/pandoc"
 cp third-party/pandoc/COPYING.md third-party/pandoc/COPYRIGHT third-party/pandoc/README.md "$DEST/licenses/pandoc/"
+# Oxigraph（MIT OR Apache-2.0）: 外側用に自前で組んだ物と、その依存の一覧（P0 Step 4d）
+mkdir -p "$DEST/licenses/oxigraph"
+cp third-party/oxigraph/LICENSE-MIT third-party/oxigraph/LICENSE-APACHE third-party/oxigraph/THIRD-PARTY.md "$DEST/licenses/oxigraph/"
 
 # --- repo payloads ---------------------------------------------------------
 rm -rf "$DEST/demo-agent" "$DEST/docling-sidecar" "$DEST/datasets" "$DEST/ui-dist" "$DEST/manual"

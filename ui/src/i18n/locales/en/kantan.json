@@ -511,6 +511,8 @@
     "askOpen": "Open the Ask screen",
     "shareTitle": "Show this data to someone",
     "shareBody": "Send this link and they can see for themselves where the value came from.",
+    "sharePreparing": "The published data is still being prepared. Until it is ready, opening this link shows “Getting ready”. Please wait a moment before opening it.",
+    "shareClosed": "The published data cannot be read. Waiting will not change this. Tell the administrator this word:",
     "shareOpen": "Open the page to share",
     "shareCopy": "Copy the link",
     "growTitle": "Growing this dataset",

@@ -10,10 +10,10 @@ from asterism import substrate
 from fastapi.testclient import TestClient
 
 from asterism_api import registry
-from asterism_api.main import _accumulate_source_batch
+from asterism_api.main import _accumulate_source_batch, build_app
 from asterism_api.mcp_write_tools import register_write_tools
 
-from .test_ingest import _fake_nt_materializer, _FeedOxi
+from .test_ingest import _fake_nt_materializer, _FeedOxi, _settings
 from .test_local import _LOCAL_URL
 from .test_local_mcp import _INITIALIZE, _MCP_HEADERS, _app, _initialize_result
 
@@ -69,18 +69,23 @@ def _promoted_json_dataset(tmp: Path) -> tuple[str, str]:
     return dataset_id, live
 
 
+def _inbox_app(tmp: Path, oxi):  # type: ignore[no-untyped-def]
+    """単一ユーザーの形のアプリ。MCP の書き込みは、鍵なしで受け口（/api/inbox/rows）へ届く。"""
+    settings = _settings(tmp)
+    settings.single_user = True
+    return build_app(settings, oxigraph_client=oxi.client, start_watcher=False), settings
+
+
 async def _call(tmp: Path, args: dict, jobs: list | None = None) -> dict:
     dataset_id = args["dataset_id"]
     oxi = _FeedOxi(substrate.versioned_graph_iri(dataset_id, 1))
+    app, settings = _inbox_app(tmp, oxi)
     server = fastmcp.FastMCP("t")
-    register_write_tools(
-        server,
-        registry_root=tmp / "registry",
-        get_client=lambda: oxi.client,
-        log_job=(jobs.append if jobs is not None else None),
-    )
-    async with fastmcp.Client(server) as c:
+    register_write_tools(server, get_app=lambda: app)
+    async with app.router.lifespan_context(app), fastmcp.Client(server) as c:
         res = await c.call_tool("append_rows", args)
+    if jobs is not None and settings.jobs_log.is_file():
+        jobs[:] = [json.loads(ln) for ln in settings.jobs_log.read_text().splitlines() if ln]
     return res.data
 
 
@@ -184,7 +189,7 @@ def _tool_names(client: TestClient) -> set[str]:
 
 
 def test_append_rows_only_on_the_app_mcp(tmp_path: Path) -> None:
-    with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as client:
+    with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=("127.0.0.1", 50000)) as client:
         assert "append_rows" in _tool_names(client)
 
     import asyncio
@@ -232,3 +237,25 @@ def test_accumulate_json_lone_object_is_one_more_row(tmp_path: Path) -> None:
     (sdir / "o.json").write_text('[{"a": 1}]')
     _accumulate_source_batch(sdir, "o.json", b'{"a": 2}')
     assert json.loads((sdir / "o.json").read_text()) == [{"a": 1}, {"a": 2}]
+
+
+@pytest.mark.asyncio
+async def test_append_rows_writes_only_a_batch_record(tmp_path: Path, monkeypatch) -> None:
+    """追記は、まとまり（入口・送り手・件数・回の種類）だけを書く。確かめは作らない。"""
+    from asterism import record_store, records
+
+    dataset_id, _ = _promoted_json_dataset(tmp_path)
+    monkeypatch.setattr(substrate, "materialize_to_nt_file", _fake_nt_materializer(triples=2))
+    seen: list[dict] = []
+
+    async def spy(client, **kw):
+        seen.append(kw)
+
+    monkeypatch.setattr(record_store, "try_record_batch", spy)
+    args = {"dataset_id": dataset_id, "file_name": "judgments.json", "rows": [{"id": "c"}]}
+    await _call(tmp_path, args)
+    assert len(seen) == 1
+    got = seen[0]
+    assert got["entry"] == records.ENTRY_OUTSIDE and got["round_kind"] == records.ROUND_APPEND
+    assert got["sender"] == (records.AGENT_UNKNOWN, "unknown") and got["self_reported"] is True
+    assert got["count"] == 2 and got["batch_key"].startswith(f"append:{dataset_id}:")

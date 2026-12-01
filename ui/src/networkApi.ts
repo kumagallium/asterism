@@ -2,6 +2,7 @@
 import { throwApiError } from './api'
 import type { SetSpec } from './cards/cardsApi'
 
+import { apiFetch } from './apiFetch'
 export type NetworkNodeKind = 'entity' | 'value' | 'bundle' | 'hub'
 
 export interface NetworkNode {
@@ -59,7 +60,7 @@ export interface NetworkResponse {
 }
 
 export async function getNetwork(includeProv: boolean): Promise<NetworkResponse> {
-  const res = await fetch(`/api/network?include_prov=${includeProv ? 'true' : 'false'}`)
+  const res = await apiFetch(`/api/network?include_prov=${includeProv ? 'true' : 'false'}`)
   if (!res.ok) await throwApiError(res, 'network')
   return (await res.json()) as NetworkResponse
 }

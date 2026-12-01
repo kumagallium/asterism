@@ -261,7 +261,7 @@ def test_place_commit_calls_materialize_then_ingest_then_promote_in_order(
         assert registry.load_dataset(cfg.registry_root, dataset_id) is not None
         return {"job_id": "job-fake-1"}
 
-    async def fake_promote_own(fastapi_app, dataset_id):
+    async def fake_promote_own(fastapi_app, dataset_id, ticket):
         call_order.append("promote")
         assert dataset_id == committed_id["id"]
         # ingest が先に呼ばれていることを呼び順で確認する。
@@ -328,7 +328,7 @@ def test_place_commit_choices_override_match_state(
     async def fake_ingest_own(fastapi_app, dataset_id):
         return {"job_id": "job-fake-2"}
 
-    async def fake_promote_own(fastapi_app, dataset_id):
+    async def fake_promote_own(fastapi_app, dataset_id, ticket):
         return {}
 
     monkeypatch.setattr(place_routes, "_materialize_own", fake_materialize_own)
@@ -397,7 +397,7 @@ def test_place_commit_remembers_what_the_file_was_called(
     async def fake_ingest_own(fastapi_app, dataset_id):
         return {"job_id": "job-fake-names"}
 
-    async def fake_promote_own(fastapi_app, dataset_id):
+    async def fake_promote_own(fastapi_app, dataset_id, ticket):
         return {}
 
     monkeypatch.setattr(place_routes, "_materialize_own", fake_materialize_own)
@@ -432,7 +432,7 @@ def test_place_commit_relocates_signature_map_when_template_is_curie(
     async def fake_ingest_own(fastapi_app, dataset_id):
         return {"job_id": "job-fake-curie"}
 
-    async def fake_promote_own(fastapi_app, dataset_id):
+    async def fake_promote_own(fastapi_app, dataset_id, ticket):
         return {}
 
     monkeypatch.setattr(place_routes, "_ingest_own", fake_ingest_own)
@@ -470,7 +470,7 @@ def test_place_commit_partial_columns_prunes_the_copied_mapping(
     async def fake_ingest_own(fastapi_app, dataset_id):
         return {"job_id": "job-fake-partial"}
 
-    async def fake_promote_own(fastapi_app, dataset_id):
+    async def fake_promote_own(fastapi_app, dataset_id, ticket):
         return {}
 
     monkeypatch.setattr(place_routes, "_ingest_own", fake_ingest_own)

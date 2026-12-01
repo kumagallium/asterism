@@ -50,7 +50,7 @@ ROW = {
 
 async def test_empty_store_lists_nothing(monkeypatch) -> None:
     monkeypatch.delenv("CSV2RDF_REGISTRY_ROOT", raising=False)
-    mcp = build_server(Settings({}), oxigraph_client=_Store())  # type: ignore[arg-type]
+    mcp = build_server(Settings({}), store=_Store())  # type: ignore[arg-type]
     async with Client(mcp) as c:
         body = (await c.call_tool("list_sources", {})).structured_content
     assert body == {"sources": [], "count": 0}
@@ -60,7 +60,7 @@ async def test_rows_come_from_the_store_with_only_the_descriptive_fields(monkeyp
     monkeypatch.delenv("CSV2RDF_REGISTRY_ROOT", raising=False)
     client = _Store()
     await source_store.replace(client, [ROW], at=AT)
-    mcp = build_server(Settings({}), oxigraph_client=client)  # type: ignore[arg-type]
+    mcp = build_server(Settings({}), store=client)  # type: ignore[arg-type]
     async with Client(mcp) as c:
         body = (await c.call_tool("list_sources", {})).structured_content
         names = {t.name for t in await c.list_tools()}

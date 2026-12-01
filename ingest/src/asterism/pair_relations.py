@@ -1366,6 +1366,42 @@ def _entry_is(e: Mapping[str, Any], tri: tuple[str, str, str]) -> bool:
     )
 
 
+def key_triple(ledger: Mapping[str, Any], key: str) -> tuple[str, str, str] | None:
+    """鍵が指す関係の今の ``(rel, from, to)``。取り込み元の行の鍵（``o:…``）は鍵の 3 つ組、
+    組の鍵は見せている件の関係（無ければ ``None``）。確認の前に、画面が出した関係と突き合わせる。"""
+    tri = _parse_origin_key(key)
+    if tri is not None:
+        return (tri[1], tri[0], tri[2])
+    e = (ledger.get("pairs") or {}).get(key)
+    if _live(e):
+        return (str(e.get("rel")), str(e.get("from")), str(e.get("to")))  # type: ignore[union-attr]
+    return None
+
+
+def confirmed_triple(ledger: Mapping[str, Any], key: str) -> tuple[str, str, str] | None:
+    """組の確認済みの ``(rel, from, to)``（無ければ ``None``）。"""
+    pk = key if _parse_origin_key(key) is None else _pair_key(_parse_origin_key(key))  # type: ignore[arg-type]
+    c = ((ledger.get("pairs") or {}).get(pk) or {}).get("confirmed")
+    if not c:
+        return None
+    return (str(c.get("rel")), str(c.get("from")), str(c.get("to")))
+
+
+def removed_rejection_triple(
+    before: Mapping[str, Any], after: Mapping[str, Any], key: str
+) -> tuple[str, str, str] | None:
+    """戻したとき（:func:`restore`）に外れた「違う」の記録の ``(rel, from, to)``。"""
+    tri = _parse_origin_key(key)
+    pk = key if tri is None else _pair_key(tri)
+    old = list(((before.get("pairs") or {}).get(pk) or {}).get("rejected") or [])
+    new = list(((after.get("pairs") or {}).get(pk) or {}).get("rejected") or [])
+    for r in old:
+        if r not in new:
+            return (str(r.get("rel")), str(r.get("from")), str(r.get("to")))
+        new.remove(r)
+    return None
+
+
 def confirm(ledger: Mapping[str, Any], keys: Iterable[str], *, at: str) -> tuple[dict, dict]:
     """見せている関係に ``confirmed = {rel, from, to, at, by: "user", evidence}`` を書く。
 

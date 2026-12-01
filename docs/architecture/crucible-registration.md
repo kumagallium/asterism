@@ -21,7 +21,10 @@ Crucible に載せない — 稼働中の Asterism 本番スタックのもの�
 │  ┌── compose #1: Asterism 本番スタック ──────────────────────────┐      │
 │  │  caddy(443) → api / demo-agent / authgate                     │      │
 │  │  ┌─ network: asterism-prod_data（外部公開なし）──────────┐   │      │
-│  │  │   oxigraph:7878   ← store。ここが唯一の真実            │   │      │
+│  │  │   oxigraph-inner:7878 ← 内側のストア（外の MCP は載せない）│   │      │
+│  │  └────────────────────────────────────────────────────────┘   │      │
+│  │  ┌─ network: asterism-prod_reader ────────────────────────┐   │      │
+│  │  │   oxigraph（nginx の中継・/query だけ）→ api の戸口    │   │      │
 │  │  └────────────────────────────────────────────────────────┘   │      │
 │  └───────────────────────────────────────────────────────────────┘      │
 │                              ▲                                           │
@@ -116,7 +119,7 @@ Crucible UI（`http://127.0.0.1:8081`）の登録フォーム、または API �
 
 | env | 値 | 意味 |
 |---|---|---|
-| `CSV2RDF_OXIGRAPH_URL` | `http://asterism_prod_oxigraph:7878` | store の在り処。既定は `http://oxigraph:7878`（本番 compose のサービス名と同じ）なので省略しても当たるが、明示する |
+| `CSV2RDF_OXIGRAPH_URL` | `http://asterism_prod_oxigraph:7878` | 外側の読むだけの戸口（`asterism_prod_oxigraph` は `/query` だけを返す中継）。**内側のストアの名前（`…_oxigraph_inner`）は渡さない**。この MCP のコンテナは網 `reader`（compose.prod.yaml）に載せる。内側の網 `data` には載せない |
 | `ASTERISM_EXPOSE_RAW_SPARQL` | `false` | **任意 SPARQL の escape を出さない**。typed tool だけを公開する |
 | `ASTERISM_BUNDLED_TOOLS` | `1` | 同梱データセット（starrydata ほか）の宣言クエリツールを公開する。省略時は出ない（下記「宣言クエリツール」参照） |
 
@@ -157,15 +160,16 @@ curl -X POST http://127.0.0.1:8080/api/servers \
 
 ## 3. store に繋ぐ
 
-deploy されたコンテナは `mcp-net` にだけ載る。store は別ネットワーク（`asterism-prod_data`）に
-あるので、**1 回だけ明示的に接続する**。
+deploy されたコンテナは `mcp-net` にだけ載る。読むだけの戸口（中継 `oxigraph`）は別ネットワーク
+（`asterism-prod_reader`）にあるので、**1 回だけ明示的に接続する**。**内側の網 `asterism-prod_data`
+には載せない**（内側のストアは未確認・下書きを持つ。外の MCP は戸口越しに、公開中の物だけを読む）。
 
 ```bash
-docker network connect asterism-prod_data asterism
+docker network connect asterism-prod_reader asterism
 ```
 
 これを「運用側が明示的に許可する 1 手」として残してある。`MCP_NETWORK` を
-`asterism-prod_data` にすれば自動化できるが、**Crucible が deploy する全コンテナが store と
+`asterism-prod_reader` にすれば自動化できるが、**Crucible が deploy する全コンテナが中継と
 同じネットワークに載る**ことになるので採らない（blast radius を広げない）。
 
 再 deploy（`auto_update` や手動 update）のたびにコンテナは作り直されるため、**接続もやり直す**。
@@ -190,7 +194,7 @@ FastMCP の HTTP transport はパス `/mcp`。SSE ではなく Streamable HTTP�
 
 ```bash
 docker exec asterism python -c "import urllib.request;print(urllib.request.urlopen('http://asterism_prod_oxigraph:7878/query?query=ASK%20%7B%3Fs%20%3Fp%20%3Fo%7D',timeout=8).status)"
-# → 200 なら store に届いている
+# → 200 なら戸口に届いている（503 は外側のストアの準備中。docker logs で api を見る）
 ```
 
 MCP 側は `tools/list` を叩いて**出ているツールの顔ぶれ**を見るのが早い。`sparql_query` が
@@ -237,11 +241,11 @@ vet 済みの typed tool だけを渡す、という姿勢の実体がこれ。
    同梱ツール（`ASTERISM_BUNDLED_TOOLS=1`）はイメージに焼かれているので使える。恒久策は
    Crucible 側に volume mount 対応を足すか、registry を read-only API 越しに読む形にすること。
 2. **store の接続は手作業 1 手**（手順 3）。再 deploy のたびに必要。
-3. **ADR の `/api/sparql` 経由は未実装。** `production-deployment.md` は「Crucible が deploy する
-   フロントは raw oxigraph でなく `/api/sparql`（認証・read-only・scope 済）を叩く」と書いているが、
-   MCP フロントの `OxigraphClient` は素の `/query` を叩く。`/api/sparql` は書き込み認証トークンで
-   ゲートされているため、寄せるにはクライアント改修とトークン配布が要る。**第三者ツールが
-   相乗りする【限定公開】Crucible を立てる段では、この境界を実装すること。**
+3. **外から入る MCP は戸口（中継 `oxigraph` → api の `/outer/query`）越しに読む。** 戸口は問いを読み、
+   `SERVICE` と範囲の外の `FROM` を断り、公開中の物だけに範囲を絞る（鍵は要らない）。MCP フロントは
+   戸口の返事の印（`X-Asterism-Door`）を確かめ、戸口でない先（生の Oxigraph）は使わない。
+   **第三者ツールが相乗りする【限定公開】Crucible を別ホストに立てる段では、戸口（`/outer/query`）だけを
+   TLS・認証つきの経路で出すこと**（外側の Oxigraph・内側のストアは出さない）。
 4. **Asterism 側からの publish UI は未実装**（ROADMAP「Asterism→Crucible publish UI」）。現状は
    Crucible の画面／API を直接触る。
 
@@ -253,7 +257,8 @@ vet 済みの typed tool だけを渡す、という姿勢の実体がこれ。
 |---|---|---|
 | `mcp.json が見つかりません` | `subdir` の中に `mcp.json` が無い | `infra/asterism/mcp.json` を置く／登録時に `name` を明示する |
 | ビルドは通るのに `ヘルスチェックがタイムアウトしました` | コンテナが 8000 以外で listen している | `docker logs <name>` で listen ポートを確認。Dockerfile を `--port 8000` に |
-| `Connection refused` / store が空に見える | `asterism-prod_data` に繋いでいない | `docker network connect asterism-prod_data <name>` |
+| `Connection refused` / 戸口に届かない | `asterism-prod_reader` に繋いでいない | `docker network connect asterism-prod_reader <name>`（`asterism-prod_data` には繋がない） |
+| 道具が全部「準備中」で終わる | 外側のストアがまだ出来ていない・止まっている | api の `/health` の `outer_store`（`building`→`ok`）と `GET /api/outer/check` を見る |
 | ツールが 3 つしか出ない | 検索系は宣言ツール。既定では出ない | `ASTERISM_BUNDLED_TOOLS=1` を env に足して再 deploy |
 | `sparql_query` が出てしまう | 露出プロファイルが緩い | `ASTERISM_EXPOSE_RAW_SPARQL=false` を確認（既定は開いている） |
 | Registry API が 401 | `X-API-Key` 未指定 | `.env` の `REGISTRY_API_KEY` を送る |

@@ -4,6 +4,7 @@
 
 import { authHeaders } from '../authToken'
 
+import { apiFetch } from '../apiFetch'
 // 他のクライアントと同じ API ベース（既定は同一オリジン /api・別ホスト配備は VITE_API_URL）
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
@@ -33,7 +34,7 @@ let pending: Promise<InstanceInfo | null> | null = null
  *  欠けている前提で読む。 */
 export function fetchInstanceInfo(): Promise<InstanceInfo | null> {
   if (!pending) {
-    pending = fetch(`${API_BASE}/api/instance`, { headers: authHeaders() })
+    pending = apiFetch(`${API_BASE}/api/instance`, { headers: authHeaders() })
       .then((res) => (res.ok ? (res.json() as Promise<InstanceInfo>) : null))
       .catch(() => null)
   }

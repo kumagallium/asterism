@@ -48,13 +48,16 @@ from asterism import (
     graph_diff,
     paper_sections,
     question_suggest,
+    records,
     relation_catalog,
     shared_vocab,
     sky_view,
     themes,
 )
+from asterism import record_ticket as rt
 from asterism.grounding import term_display_name
 from asterism.mapping_ir_read import MappingIRView, read_mapping_ir
+from asterism.outer_mirror import OuterWithdrawError
 from asterism_step0.graph_propose import (
     GraphDiffError,
     propose_graph_diff,
@@ -66,7 +69,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
-from asterism_api import chat_turns, registry
+from asterism_api import chat_turns, record_tickets, registry
 from asterism_api.converse_routes import _llm_coords, _llm_max_tokens, _record_usage
 from asterism_api.upper_routes import (
     dump_upper,
@@ -259,6 +262,8 @@ def register_consult_graph(
     async def _terms() -> list[shared_vocab.SharedTerm]:
         try:
             return await shared_vocab._read_terms(_client())
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise HTTPException(502, f"shared vocab read failed: {exc}") from exc
 
@@ -749,7 +754,7 @@ def register_consult_graph(
         return proposal_id if own == proposal_id else f"{proposal_id}:{own}"
 
     @app.post("/api/consult/graph/apply", dependencies=list(write_auth))
-    async def consult_graph_apply(body: ApplyBody) -> JSONResponse:
+    async def consult_graph_apply(body: ApplyBody, request: Request) -> JSONResponse:
         """人の「そう」— 差分を当てる。検査に通らない操作は**落として**理由を返す（残りは当てる）。
         返し ``{applied, dropped[{index, op, reason, ref}], unlinked[], draft?, duplicate?}``
         （home は ``lines[{action, source, target, relation}]`` も — 書いた・外した線の端の IRI）。
@@ -763,7 +768,13 @@ def register_consult_graph(
         if body.screen == "theme":
             return await _apply_theme(body)
         if body.screen == "home":
-            return await _apply_home(body)
+            async with record_tickets.person(
+                request,
+                records.ENTRY_CONSULT,
+                single_user=bool(getattr(cfg, "single_user", True)),
+                auto_decide=True,
+            ) as ticket:
+                return await _apply_home(body, ticket)
         return await _apply_dataset(body)
 
     def _all_duplicate(dropped: list[dict]) -> bool:
@@ -811,7 +822,7 @@ def register_consult_graph(
                 raise HTTPException(exc.status, str(exc)) from exc
         return JSONResponse({**report, "draft": saved})
 
-    async def _apply_home(body: ApplyBody) -> JSONResponse:
+    async def _apply_home(body: ApplyBody, ticket: Any) -> JSONResponse:
         if any(o.get("op") == "add_concept" for o in body.ops):
             raise HTTPException(422, "知りたいことで作ってください（ホームでは概念を足せません）")
         terms = await _terms()
@@ -854,6 +865,54 @@ def register_consult_graph(
             symmetric = relation_catalog.symmetric_pair_predicates()  # 足した関係も
             return back if plan["relation"] in symmetric and back in have else None
 
+        # ①: 画面が無い（ホームの相談の図）— 当てる線ごとに「人が決めた」確かめ（画面なし）を
+        # 先に書く。閉じた規則で断られた線の確かめは、②のあとで取りやめる
+        decl_of: dict[int, str] = {}
+        if ticket.is_person:
+            sim = set(have)
+            idx: list[int] = []
+            decls: list[Any] = []
+            for plan in plans:
+                if plan["action"] == "add":
+                    hit = found(plan)
+                    if hit is not None:
+                        continue
+                    s_, t_ = crosswalk_runtime.canonical_ends(
+                        plan["relation"], plan["source"], plan["target"]
+                    )
+                    sim.add((plan["source"], plan["relation"], plan["target"]))
+                    proposer = (
+                        (records.AGENT_AI, "unknown-model")
+                        if body.drafted_by == "ai"
+                        else None
+                    )
+                    decls.append(
+                        record_tickets.decision(
+                            records.VERB_CONFIRM,
+                            rt.line_fact(s_, plan["relation"], t_),
+                            at,
+                            single_user=bool(getattr(cfg, "single_user", True)),
+                            on="proposal",
+                            says="relation",
+                            proposer=proposer,
+                        )
+                    )
+                else:
+                    here0 = found(plan)
+                    if here0 is None:
+                        continue
+                    decls.append(
+                        record_tickets.decision(
+                            records.VERB_UNCONFIRM,
+                            rt.line_fact(here0[0], here0[1], here0[2]),
+                            at,
+                            single_user=bool(getattr(cfg, "single_user", True)),
+                        )
+                    )
+                idx.append(plan["index"])
+            got = await record_tickets.decide(client, ticket, *decls)
+            decl_of = dict(zip(idx, got, strict=False))
+
         for plan in plans:
             here = found(plan)
             if plan["action"] == "add" and here is not None:
@@ -873,11 +932,14 @@ def register_consult_graph(
                         drafted_by=body.drafted_by,
                         batch=batch,
                         reason=plan["reason"] or None,
+                        ticket=ticket,
                     )
                     have.add((plan["source"], plan["relation"], plan["target"]))
                 else:
                     assert here is not None
-                    await crosswalk_runtime.remove_alignment(client, here[0], here[2], here[1])
+                    await crosswalk_runtime.remove_alignment(
+                        client, here[0], here[2], here[1], ticket=ticket
+                    )
                     have.discard(here)
                 applied += 1
                 written.append(
@@ -889,6 +951,8 @@ def register_consult_graph(
                     }
                 )
             except ValueError as exc:  # 閉じた規則で断られた（循環・種別・まだ作っていない用語 …）
+                if plan["index"] in decl_of:
+                    await record_tickets.drop(client, ticket, [decl_of[plan["index"]]])
                 msg = str(exc)
                 reason = "invalid"
                 if msg == "cycle":
@@ -902,6 +966,8 @@ def register_consult_graph(
                 elif msg == "self relation":
                     reason = "same"
                 drop(plan, reason)
+            except OuterWithdrawError:
+                raise  # 外側から外せなかった: 握らず上げる（503）
             except Exception as exc:
                 logger.warning("consult graph: alignment write failed", exc_info=True)
                 raise HTTPException(502, f"alignment write failed: {exc}") from exc
@@ -909,6 +975,8 @@ def register_consult_graph(
             # 語の「答えるデータセット数」・知識の件数を数え直す（線が変わったので）
             try:
                 await shared_vocab.recompute_wired(client, cfg.registry_root)
+            except OuterWithdrawError:
+                raise  # 外側から外せなかった: 握らず上げる（503）
             except Exception:
                 logger.warning("consult graph: recompute_wired failed", exc_info=True)
         dropped.sort(key=lambda d: d["index"])

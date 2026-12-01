@@ -263,6 +263,21 @@ async def _control_info(
     }
     if not keys:
         return {}
+    live_by_key: dict[str, str | None] = {}
+    if getattr(client, "scoped", False) is True:
+        # 戸口越しの読み手は、旗（control）を読めない。戸口が見せる範囲の中の公開中の版から、鍵と
+        # 指す版を決める（版は ``canonical/{id}/v{n}``・鍵は ``canonical/{id}``）。
+        for g in await substrate.canonical_graphs(client):
+            base = re.sub(r"/v\d+$", "", g)
+            live_by_key[base] = g if g != base else None
+        return {
+            did: {
+                "canonical_graph": key_iri,
+                "live_graph": live_by_key.get(key_iri),
+                "effective_graph": live_by_key.get(key_iri) or key_iri,
+            }
+            for did, key_iri in keys.items()
+        }
     values = " ".join(f"<{iri}>" for iri in keys.values())
     query = (
         "SELECT ?c ?lg WHERE { "
@@ -273,7 +288,6 @@ async def _control_info(
         "} }"
     )
     raw = await client.sparql_select(query)
-    live_by_key: dict[str, str | None] = {}
     for row in _rows(raw):
         c = _cell_value(row, "c")
         if c is None:

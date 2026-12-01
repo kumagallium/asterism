@@ -27,8 +27,11 @@ Asterism を「本番と同じように運用」するための構成。`compose
               ▼         ▼             ▼          (caddy は data 網に居ない)
         ┌──────────┐ ┌──────────┐
         │ oxigraph │ │ docling  │   ← どちらも内部のみ・ホストポートなし
-        │ (store)  │ │ (PDF ML) │
+        │ -inner   │ │ (PDF ML) │   （内側のストア。網 `data`）
         └──────────┘ └──────────┘
+   api ──(outer・内部)──▶ oxigraph-outer      外側のストア。api の写す役と戸口だけが届く
+   api ──(relay・内部)──▶ oxigraph (nginx)     `/query` だけを返す中継 → api の戸口 /outer/query
+                              └─(reader)── 外から入る MCP（Crucible の MCP・togomcp）
 ```
 
 ## サービスとポート
@@ -37,12 +40,15 @@ Asterism を「本番と同じように運用」するための構成。`compose
 |---|---|---|---|
 | caddy | 80/443 | **80/443** | TLS・`forward_auth`→authgate・`ui/dist` 静的配信・`/api`/`/jobs`→api・`/demo`→demo-agent |
 | authgate | 9000 | なし | セッション Cookie ログイン（標準ライブラリのみ）。caddy が `/__auth/verify` を検証 |
-| api（asterism-api） | 8080 | なし | フルワークベンチ＋watcher。`CSV2RDF_OXIGRAPH_URL`・`ASTERISM_DOCLING_URL` |
+| api（asterism-api） | 8080 | なし | フルワークベンチ＋watcher。`ASTERISM_INNER_STORE_URL`・`ASTERISM_OUTER_STORE_URL`（無ければ `CSV2RDF_OXIGRAPH_URL` を内側として読む）・`ASTERISM_DOCLING_URL` |
 | demo-agent | 8090 | なし | 接地 Ask。registry を read 共有・Anthropic キーは毎リクエスト持参 |
-| oxigraph | 7878 | **なし** | SPARQL ストア。認証なし＝**絶対に公開しない**。`oxigraph-data` volume |
+| oxigraph-inner（コンテナ `asterism_prod_oxigraph_inner`） | 7878 | **なし** | 内側のストア（今までのストア）。認証なし＝**絶対に公開しない**。`oxigraph-data` volume（今のボリュームそのまま）。網 `data` |
+| oxigraph-outer（コンテナ `asterism_prod_oxigraph_outer`） | 7878 | **なし** | 外側のストア（公開済みの写しを置く新しいストア。作られるまでは空）。`oxigraph-outer-data` volume。網 `outer`（内部・api だけが載る） |
+| oxigraph（コンテナ `asterism_prod_oxigraph`） | 7878 | **なし** | 外側の読むだけの中継（nginx）。**今までの名前**。`/query` だけを返し、api の戸口へ流す（Oxigraph ではない）。網 `relay`（api へ）・`reader`（外の MCP が入る） |
 | docling | 8090 | なし | PDF→構造の ML サイドカー（CPU torch・OCR オフ・同時1）。落ちても非PDFは無影響 |
 
-ネットワーク2枚（`web`・`data`）で **oxigraph/docling を公開面（caddy）から隔離**する。
+ネットワーク 5 枚で **oxigraph/docling を公開面（caddy）から隔離**する: `web`＝caddy・api・demo-agent・authgate／`data`＝api・demo-agent・内側のストア・docling／`outer`（内部）＝api と外側のストア／`relay`（内部）＝api と中継／`reader`＝中継と、外から入る MCP（実際の名前は `asterism-prod_reader`）。
+詳しくは [`proposal-confirmation-model.md`](proposal-confirmation-model.md)。
 
 ## TLS / 認証モデル
 
@@ -57,20 +63,19 @@ Asterism を「本番と同じように運用」するための構成。`compose
   **なぜ Basic 認証でないか**：SPA＋自己署名では**ブラウザ native Basic が更新/ナビ毎に再プロンプト**する
   （資格情報を保持しない）。Cookie は全リクエスト（ページ・fetch・SSE）に自動で乗り、IP/自己署名でも
   どこからでも動く。`/__auth/*`（ログイン画面・verify・logout）のみ非ゲート。失敗時ディレイでブルートフォース緩和。
-- **api の write/設計ルートは `ASTERISM_API_TOKEN` で fail-closed**（`X-Asterism-Token` ヘッダ）。
+- **api は読み口も書き込み・設計ルートも `ASTERISM_API_TOKEN` で fail-closed**（`X-Asterism-Token` ヘッダ。鍵なしで答えるのは `/health`・`/describe`・`/outer/query` など許可リストの口だけ。ADR `proposal-confirmation-model.md` §15）。
   **caddy が「Cookie ゲートを通った＝認証済み」リクエストにこのトークンを `header_up` で注入**するので、
   ユーザーはトークンを UI に入れる必要がない（＝**ログイン1回が唯一の認証**）。トークンは caddy↔api の
   サーバ内共有秘密（`asterism.env`）でブラウザには出ない。`header_up` は SET なのでクライアント詐称も不可。
   Anthropic キーは別の `X-API-Key`（ユーザーが毎回持参・Ask/propose 用）。
 - caddy が SPA・`/api`・`/demo` を**同一オリジン**で配るので、ブラウザ↔backend は CORS 不要。
-- **store 境界**：oxigraph は `data` 網のみ。将来 Private Crucible が deploy する公開フロントは
-  raw oxigraph でなく **api の read-only `/api/sparql`** を読む（`ASTERISM_EXPOSE_RAW_SPARQL` 既定 open）。
+- **store 境界**：内側の oxigraph は `data` 網のみ・外側の oxigraph は内部の網 `outer` のみ（api だけが載る）。外から入る MCP（Crucible が deploy する公開フロント・togomcp）は、網 `reader` の中継 `oxigraph`（`/query` だけ）から api の戸口（問いを読み・公開中の物だけに範囲を絞る）経由で外側を読む。内側へは届かない。
 
 ## シークレット / 設定（`asterism.env`）
 
 `asterism.env`（gitignore・テンプレ = `asterism.env.example`）を **`env_file` でコンテナに注入**する。
 **落とし穴**：新しい Compose は **env_file の値も `${}` 補間する**ので、値に `$` があると変数参照と誤解される
-（`$`→`$$` でエスケープ）。必須：`ASTERISM_API_TOKEN`（未設定で write 系 503）・`ASTERISM_GATE_PASSWORD`
+（`$`→`$$` でエスケープ）。必須：`ASTERISM_API_TOKEN`（**未設定なら api は起動を断る**。開発用の鍵 `local-dev` のままでも断る）・`ASTERISM_GATE_PASSWORD`
 （ログインパスワード）・`ASTERISM_GATE_SECRET`（Cookie 署名 HMAC 鍵）。いずれも `openssl rand -hex 32` 等
 **`$` を含まない値**にすればエスケープ不要。
 
@@ -78,13 +83,41 @@ Asterism を「本番と同じように運用」するための構成。`compose
 
 | volume | 内容 |
 |---|---|
-| `oxigraph-data` | SPARQL ストア（昇格済みグラフ等） |
+| `oxigraph-data` | 内側のストア（昇格済みグラフ等。今までのボリュームを名前を変えずに載せる） |
+| `oxigraph-outer-data` | 外側のストア（新しい。作られるまでは空） |
 | `asterism-data` | `/data/sources`：registry・取り込み元・jobs.jsonl・append inbox |
 | `caddy-data` / `caddy-config` | ACME 証明書 / ローカル CA（再起動で証明書を再取得しないため） |
 
+## 2 つのストアへ上げる手順（既存の本番機・初回だけ）
+
+今のコンテナ `asterism_prod_oxigraph` が今のボリューム `oxigraph-data` を開いたまま、新しい `oxigraph-inner` が同じボリュームを開くと、同じ RocksDB を取り合う。**先に止める**。
+
+```bash
+docker compose --env-file asterism.env -f compose.prod.yaml down      # 止める（ボリュームは消えない。-v を付けない）
+docker compose --env-file asterism.env -f compose.prod.yaml up -d --build
+```
+
+**上げる手順のコマンドは、どれも `--env-file asterism.env` を付けて打つ。** 付け忘れると、`up`・`build`・`config` は変数が足りず止まって何も変わらないが、**`ps`・`restart`・`stop`・`start`・`down` は付けなくても通る**（旧い形の上で付け忘れて `down` を打つと、caddy だけが止まる）。
+
+- `oxigraph-inner` が今のボリュームを開き、api が起動時に内側の印を付ける。`oxigraph-outer`（外側）は新しいボリュームで空のまま起きる。`oxigraph`（今までの名前）は nginx の中継に替わる（Oxigraph ではない）
+### Oxigraph の版の固定（上げる手順の最初に）
+
+今までの compose は内側を `ghcr.io/oxigraph/oxigraph:latest` で動かしていた。`0.5.13`（2026-12-01 の最新の安定版）に固定する。**歯止め: 今の内側の版が `0.5.13` より新しければ、ここで止まる**（固定は版を下げる事になる。保存の形式が下がっても開けるかは未確認）。
+
+1. 今の内側のコンテナで版を見る。**上げる前の旧い本番では、内側のコンテナの名前は `asterism_prod_oxigraph`**（上げた後は `asterism_prod_oxigraph_inner`）: `docker exec asterism_prod_oxigraph /usr/local/bin/oxigraph --version`（image に無ければ `docker ps --format '{{.Names}} {{.Image}}'` で名前と image を確かめ、同じ image で `docker run --rm <image> --version`）。
+2. `0.5.13` 以下なら進んでよい（手元の実行では、0.5.9 で作ったストアを 0.5.13 が開けた・0.5.9 で開き直せた。本番の版が 0.5.9〜0.5.12 なら、ボリュームの**写し**で同じ事を 1 回確かめてから）。
+3. `0.5.13` より新しければ**止まる**。次のどちらかを先に済ませる:
+   - (a) ボリューム（`oxigraph-data`）の**写し**を取り、`0.5.13` の image で開けて読めるか確かめる（本番のボリュームで試さない）。
+   - (b) 内側・外側・デスクトップの束ねの版をその新しい版へ**そろえる**: `OXIGRAPH_VERSION`（compose）と `bundle-backend.sh`・`build-outer-oxigraph.sh`・Dockerfile・`ci.yml` の版を直し、外側を組み直し、戸口の突き合わせの検査と確かめの検査を通す（[`oxigraph-upgrade.md`](oxigraph-upgrade.md)）。そろえ忘れは `test_every_oxigraph_version_is_the_same_everywhere` が落とす。
+
+- **Oxigraph の版は固定**（`latest` をやめた）: 内側は `ghcr.io/oxigraph/oxigraph:0.5.13`・外側は自前の `infra/oxigraph-outer/Dockerfile`（Oxigraph 0.5.13 を **HTTP クライアントなし**で組む。SPARQL の `SERVICE`／`LOAD` で内側・api へ届かない）。api は `ASTERISM_OUTER_NET_POLICY=require` で起動し、起動のたびに外側が外へつなげないと確かめられたときだけ外側の口を開ける（確かめられなければ 503・`/health` の `outer_store` が `net_open`／`net_unknown`／`net_pending`）。上げる前に、サーバでは `docker compose --env-file asterism.env -f compose.prod.yaml build oxigraph-outer` を通す（**すべての compose コマンドに `--env-file asterism.env` が要る**: サービスごとに要る物だけを名指しで渡す作りになった）（手順と確かめ: [`oxigraph-upgrade.md`](oxigraph-upgrade.md)・[`proposal-confirmation-model.md`](proposal-confirmation-model.md) §16.8）。**確かめ済み（arm64 の手元の Docker で、この積みの先頭 `9542ae6b`）**: `--env-file` の手順での上げ替え・サービスごとの秘密の分離・確かめの受け口が api の外側の網の住所で届いて「つなげない」と判定される事・公式の物へ差し替えた直後から 503。**amd64 の本番機と、実データの規模では未確認**
+- 外側（`oxigraph-outer`）は `--timeout-s 60` で起こす（`--union-default-graph` は付けない）。api は起動時に外側を内側から作る（出来た印が無ければ全部。裏で走り、画面は先に動く）。巨大なストアで時間が掛かるときは、上げる前に `asterism-outer rebuild`（`--inner-url`・`--outer-url`）で作っておける。`GET /api/outer/check` で食い違い・遅れ・漏れを見る（鍵が要る）。外側へ届かない間、取り下げ・削除・線を外す操作は失敗する（外が答え続けないため）
+- 外に登録済みの MCP（Crucible の `asterism` など）は、**`data` 網から外し、`asterism-prod_reader` につなぎ直す**。向き先 `CSV2RDF_OXIGRAPH_URL=http://asterism_prod_oxigraph:7878` は今までの名前のまま（中継＝戸口）。外側が出来るまでは 503「準備中」を返す（空の答えは返さない）。`asterism_prod_oxigraph_inner` を向けたままにしない（内側の下書きが読めてしまう）。[`crucible-registration.md`](crucible-registration.md) 参照
+- 未確認: 実際の本番機での手順の通し（この文書を書いた時点では手元の compose の構文と、今のボリュームを内側へ載せる定義までを確かめた）
+
 ## ビルド / デプロイ手順（x86_64 ホスト上で）
 
-> **arch 注意**：api/docling は amd64 wheel（CPU torch 等）を焼く。**arm64 ノートでビルドしない**。
+> **arch 注意**：本番の機械は amd64（api/docling は amd64 wheel〈CPU torch 等〉を焼く）。arm64 のノートでも、組めて動いた事は確かめた（2026-12-01・設計側の Docker の確かめ）が、本番の組みは amd64 の機械で行う。
 > 本番機（asterism-prod = Ubuntu 22.04 / amd64）で直接 build & up する。
 
 ```bash
@@ -100,11 +133,11 @@ cd asterism && git checkout <この構成のブランチ/タグ>
 #    （手で作る場合は cp asterism.env.example asterism.env して編集でも可）
 
 # 3. 起動（docling のビルドはモデル DL 込みで初回数分かかる）
-docker compose -f compose.prod.yaml up -d --build
+docker compose --env-file asterism.env -f compose.prod.yaml up -d --build
 
 # 4. 確認（NAT ヘアピンを避け --resolve で自ホストを叩く）
 #    ホスト名は必ず asterism.env の ASTERISM_DOMAIN と一致させる（理由は下の罠）。
-docker compose -f compose.prod.yaml ps
+docker compose --env-file asterism.env -f compose.prod.yaml ps
 HOST=$(grep -oP '^ASTERISM_DOMAIN=\K.*' asterism.env)
 curl -sk --resolve "$HOST:443:127.0.0.1" "https://$HOST/"   # -> 302 (/__auth/login へ)
 ```
@@ -114,8 +147,8 @@ curl -sk --resolve "$HOST:443:127.0.0.1" "https://$HOST/"   # -> 302 (/__auth/lo
 ```bash
 cd ~/asterism
 git pull --ff-only origin main
-docker compose -f compose.prod.yaml up -d --build   # 変更のない層はキャッシュで即終了
-docker compose -f compose.prod.yaml ps              # 全コンテナ Up を確認
+docker compose --env-file asterism.env -f compose.prod.yaml up -d --build   # 変更のない層はキャッシュで即終了
+docker compose --env-file asterism.env -f compose.prod.yaml ps              # 全コンテナ Up を確認
 docker logs --since 5m asterism_prod_api | grep -iE 'error|traceback' # 空なら健全
 ```
 
@@ -149,7 +182,7 @@ PY
 2. 設定で `ASTERISM_API_TOKEN` を入力 → CSV/JSON を設計→materialize→ingest→promote。
 3. **PDF をアップロード → docling 変換 → 文まで構造化 → 引用**（PDF 経路の本番確認）。
 4. Ask（Anthropic キー入力）で接地回答＋使用 SPARQL 開示。
-5. `docker compose restart` 後もデータ（昇格済み・証明書）が残ること。
+5. `docker compose --env-file asterism.env -f compose.prod.yaml restart` 後もデータ（昇格済み・証明書）が残ること。
 
 ## プル型自動デプロイ（Dewy・api で PoC 稼働中）
 
@@ -187,3 +220,10 @@ PY
 - 全 starrydata 数百万トリプルの一括取り込みは対話 ingest 向きでない（本番バッチ側）。
 - authgate のセッション Cookie ログインは MVP。組織 SSO/forward-auth へ寄せる余地あり。
 - root 実行（upload-api イメージのコメント参照）の非 root 化は別途。
+
+## 外側のストアと読むだけの戸口（Step 4b）
+
+- `oxigraph-outer`（外側の Oxigraph）は内部の網 `outer` にだけ在り、ホストのポートを持たない。届くのは api（写す役と戸口）だけ。
+- 今までの名前 `oxigraph` は nginx の中継で、`/query` だけを api の戸口 `/outer/query` へ流す。外から入る MCP（Crucible に登録した物・togomcp）は、網 `reader` に載せ、`CSV2RDF_OXIGRAPH_URL=http://asterism_prod_oxigraph:7878` を向ける（内側の網 `data` には載せない）。
+- 外側が出来るまで（既存のインスタンスを上げた最初の起動）、外側の口は 503「準備中」。進み具合は `GET /api/outer/check`、`/health` の `outer_store`（`building`→`ok`）。大きいストアは上げる前に `asterism-outer rebuild` で作っておける。
+- **確かめていない**: Docker を走らせての `down`→`up`（今のボリュームを持つ作り物）。構文と引数は `api/tests/test_outer_launch.py` で固定した。

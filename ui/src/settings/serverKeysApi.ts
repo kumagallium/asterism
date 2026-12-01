@@ -5,6 +5,7 @@
 
 import { authHeaders } from '../authToken'
 
+import { apiFetch } from '../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 /** provider id -> whether the server has a fallback key for it. */
@@ -32,7 +33,7 @@ export interface ServerKeyInfo {
  */
 export async function fetchServerKeyInfo(): Promise<ServerKeyInfo> {
   try {
-    const res = await fetch(`${API_BASE}/api/llm/server-keys`)
+    const res = await apiFetch(`${API_BASE}/api/llm/server-keys`)
     if (!res.ok) return { providers: {}, defaultModels: {} }
     const body = (await res.json()) as {
       providers?: ServerKeyProviders
@@ -67,7 +68,7 @@ export async function setServerKey(
   apiKey: string,
   apiBase?: string | null,
 ): Promise<ServerKeyProviders> {
-  const res = await fetch(`${API_BASE}/api/llm/server-keys`, {
+  const res = await apiFetch(`${API_BASE}/api/llm/server-keys`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ provider, api_key: apiKey, api_base: apiBase || null }),

@@ -5,7 +5,7 @@ runtime tests use, so the REAL SPARQL (minting, the aggregate that counts answer
 datasets, the upward path, the upper map) runs end to end without a triplestore.
 """
 
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001, E501
 from __future__ import annotations
 
 import json
@@ -25,6 +25,7 @@ from asterism.query_tools import (
     parse_query_tools,
     remove_registry_query_tools_by_name,
 )
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.shared_vocab import (
     CQSpec,
     SharedTerm,
@@ -84,7 +85,7 @@ async def _publish(
     for s, p, o in rows:
         obj = rdflib.URIRef(o) if o.startswith("http") else rdflib.Literal(o)
         g.add((rdflib.URIRef(s), rdflib.URIRef(p), obj))
-    await substrate.mark_graph_promoted(client, key, live_graph=data if version else None)
+    await substrate.mark_graph_promoted(client, key, live_graph=data if version else None, ticket=_testing_ticket())
     return data
 
 
@@ -121,7 +122,7 @@ async def _mint_class(client: _Client, root: Path, slug: str = "diffraction_poin
         kind="class",
         label="回折点",
         cqs=[CQSpec("回折点は、どのデータセットに何件あるか", "count")],
-        at=AT,
+        at=AT, ticket=_testing_ticket(),
     )
 
 
@@ -327,7 +328,7 @@ async def test_mint_writes_tbox_scaffold_cq_and_wired(tmp_path: Path) -> None:
         declined_standard="https://w3id.org/cmso/Foo",
         declined_reason="粒度が違う",
         cqs=[CQSpec("回折点は何件か", "count")],
-        at=AT,
+        at=AT, ticket=_testing_ticket(),
     )
     iri = sv.SV + "diffraction_point"
     assert out["iri"] == iri and out["kind"] == "class" and out["created_at"] == AT
@@ -366,7 +367,7 @@ async def test_term_provenance_reads_who_and_when_and_writes_nothing(tmp_path: P
     client = _Client()
     cq = [CQSpec("回折点は何件か", "count")]
     await sv.mint_term(
-        client, tmp_path, slug="by_human", kind="class", label="人の語", cqs=cq, at=AT
+        client, tmp_path, slug="by_human", kind="class", label="人の語", cqs=cq, at=AT, ticket=_testing_ticket()
     )
     await sv.mint_term(
         client,
@@ -376,7 +377,7 @@ async def test_term_provenance_reads_who_and_when_and_writes_nothing(tmp_path: P
         label="AI の語",
         cqs=cq,
         drafted_by="ai",
-        at="2026-10-22T00:00:00+00:00",
+        at="2026-10-22T00:00:00+00:00", ticket=_testing_ticket(),
     )
     before = len(client.ds)
     assert await sv.term_provenance(client, sv.SV + "by_human") == {
@@ -396,7 +397,7 @@ async def test_term_provenance_reads_who_and_when_and_writes_nothing(tmp_path: P
 async def test_mint_without_cq_is_refused_and_writes_nothing(tmp_path: Path) -> None:
     client = _Client()
     with pytest.raises(TermError):
-        await sv.mint_term(client, tmp_path, slug="x_y", kind="class", label="語", cqs=[], at=AT)
+        await sv.mint_term(client, tmp_path, slug="x_y", kind="class", label="語", cqs=[], at=AT, ticket=_testing_ticket())
     assert len(client.ds.graph(rdflib.URIRef(sv.SHARED_VOCAB_GRAPH))) == 0
     assert not (tmp_path / "vocab-shared").exists()
 
@@ -416,13 +417,13 @@ async def test_mint_same_slug_is_term_exists_and_bad_input_is_value_error(tmp_pa
         {"slug": "ok", "kind": "class", "label": "  "},
     ):
         with pytest.raises(ValueError):
-            await sv.mint_term(client, tmp_path, cqs=cq, at=AT, **kwargs)
+            await sv.mint_term(client, tmp_path, cqs=cq, at=AT, **kwargs, ticket=_testing_ticket())
     with pytest.raises(ValueError):
         await sv.mint_term(
-            client, tmp_path, slug="ok", kind="class", label="語", cqs=cq, at="yesterday"
+            client, tmp_path, slug="ok", kind="class", label="語", cqs=cq, at="yesterday", ticket=_testing_ticket()
         )
     with pytest.raises(TermError):  # op does not fit the kind
-        await sv.mint_term(client, tmp_path, slug="ok", kind="property", label="語", cqs=cq, at=AT)
+        await sv.mint_term(client, tmp_path, slug="ok", kind="property", label="語", cqs=cq, at=AT, ticket=_testing_ticket())
 
 
 async def test_mint_rolls_back_the_cq_when_the_store_insert_fails(tmp_path: Path) -> None:
@@ -488,19 +489,19 @@ async def test_remove_refused_while_a_line_or_a_multi_term_question_uses_it(tmp_
     multi.update(name="cq_both", for_terms=[a, b])
     sv._write_cq_tools(tmp_path, [multi])
 
-    await assert_alignment(client, A_REC, a, "subClassOf", at=AT)
+    await assert_alignment(client, A_REC, a, "subClassOf", at=AT, ticket=_testing_ticket())
     with pytest.raises(TermHasLines):
-        await sv.remove_term(client, tmp_path, "alpha")
-    await remove_alignment(client, A_REC, a, "subClassOf")
+        await sv.remove_term(client, tmp_path, "alpha", ticket=_testing_ticket())
+    await remove_alignment(client, A_REC, a, "subClassOf", ticket=_testing_ticket())
 
     # 2 語にまたがる問いが使っている語は外せない（壊れた問いを残さない）
     with pytest.raises(TermHasLines, match=r"問い『.+』が使っています"):
-        await sv.remove_term(client, tmp_path, "alpha")
+        await sv.remove_term(client, tmp_path, "alpha", ticket=_testing_ticket())
     g = client.ds.graph(rdflib.URIRef(sv.SHARED_VOCAB_GRAPH))
     assert (rdflib.URIRef(a), None, None) in g  # 何も消えていない
     remove_registry_query_tools_by_name(tmp_path, sv.REGISTRY_ID, ["cq_both"])
 
-    await sv.remove_term(client, tmp_path, "alpha")
+    await sv.remove_term(client, tmp_path, "alpha", ticket=_testing_ticket())
     g = client.ds.graph(rdflib.URIRef(sv.SHARED_VOCAB_GRAPH))
     assert (rdflib.URIRef(a), None, None) not in g and (rdflib.URIRef(b), None, None) in g
     tools = {
@@ -512,7 +513,7 @@ async def test_remove_refused_while_a_line_or_a_multi_term_question_uses_it(tmp_
     assert set(tools) == {"cq_beta_count"}  # alpha's own CQ is gone
     assert set(sv.load_wired(tmp_path)) == {b}
     with pytest.raises(TermNotFound):
-        await sv.remove_term(client, tmp_path, "alpha")
+        await sv.remove_term(client, tmp_path, "alpha", ticket=_testing_ticket())
 
 
 async def test_list_terms_standards_are_same_as_lines_only(tmp_path: Path) -> None:
@@ -520,10 +521,10 @@ async def test_list_terms_standards_are_same_as_lines_only(tmp_path: Path) -> No
     await _mint_class(client, tmp_path)
     iri = sv.term_iri("diffraction_point")
     std = sv.known_namespaces()[0] + "Thing"
-    await assert_alignment(client, iri, std, "isPartOf", at=AT)  # 一致ではない線
+    await assert_alignment(client, iri, std, "isPartOf", at=AT, ticket=_testing_ticket())  # 一致ではない線
     (term,) = await sv.list_terms(client, tmp_path)
     assert term["standards"] == []
-    await assert_alignment(client, iri, std, "equivalentClass", at=AT)
+    await assert_alignment(client, iri, std, "equivalentClass", at=AT, ticket=_testing_ticket())
     (term,) = await sv.list_terms(client, tmp_path)
     assert term["standards"] == [{"iri": std, "relation": "equivalentClass"}]
 
@@ -536,9 +537,9 @@ async def test_list_terms_reports_narrower_standards_cqs_and_wired(tmp_path: Pat
     await _mint_class(client, tmp_path)
     iri = sv.term_iri("diffraction_point")
     std = sv.known_namespaces()[0] + "Thing"
-    await assert_alignment(client, A_REC, iri, "subClassOf", at=AT)
-    await assert_alignment(client, iri, B_REC, "equivalentClass", at=AT)  # sv -> dataset
-    await assert_alignment(client, iri, std, "equivalentClass", at=AT)
+    await assert_alignment(client, A_REC, iri, "subClassOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, iri, B_REC, "equivalentClass", at=AT, ticket=_testing_ticket())  # sv -> dataset
+    await assert_alignment(client, iri, std, "equivalentClass", at=AT, ticket=_testing_ticket())
     await sv.recompute_wired(client, tmp_path)
 
     (term,) = await sv.list_terms(client, tmp_path)
@@ -572,15 +573,15 @@ async def test_answering_datasets_goes_0_1_2_with_mixed_lines(tmp_path: Path) ->
     assert (await sv.recompute_wired(client, tmp_path)) == {iri: 0}
     assert not sv.is_wired(sv.load_wired(tmp_path)[iri])
 
-    await assert_alignment(client, A_REC, iri, "subClassOf", at=AT)  # one ⊂ line
+    await assert_alignment(client, A_REC, iri, "subClassOf", at=AT, ticket=_testing_ticket())  # one ⊂ line
     assert await sv.answering_datasets(client, [iri]) == {iri: 1}
     assert (await sv.recompute_wired(client, tmp_path)) == {iri: 1}
     assert sv.is_wired(sv.load_wired(tmp_path)[iri])
 
-    await assert_alignment(client, iri, B_REC, "equivalentClass", at=AT)  # one ≡ line, reversed
+    await assert_alignment(client, iri, B_REC, "equivalentClass", at=AT, ticket=_testing_ticket())  # one ≡ line, reversed
     assert await sv.answering_datasets(client, [iri]) == {iri: 2}
 
-    await remove_alignment(client, A_REC, iri, "subClassOf")  # reversible
+    await remove_alignment(client, A_REC, iri, "subClassOf", ticket=_testing_ticket())  # reversible
     assert await sv.answering_datasets(client, [iri]) == {iri: 1}
 
 
@@ -592,9 +593,9 @@ async def test_answering_datasets_is_one_aggregate_query_for_all_terms_and_count
     c, p, lonely = sv.term_iri("cls"), sv.term_iri("prop"), sv.term_iri("lonely")
     _declare(client, c, lonely)
     _declare(client, p, kind="property")
-    await assert_alignment(client, A_REC, c, "subClassOf", at=AT)
-    await assert_alignment(client, A_PROP, p, "subPropertyOf", at=AT)
-    await assert_alignment(client, p, B_PROP, "equivalentProperty", at=AT)
+    await assert_alignment(client, A_REC, c, "subClassOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, A_PROP, p, "subPropertyOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, p, B_PROP, "equivalentProperty", at=AT, ticket=_testing_ticket())
     before = len(client.selects)
     out = await sv.answering_datasets(client, [c, p, lonely])
     assert out == {c: 1, p: 2, lonely: 0}
@@ -617,7 +618,7 @@ async def test_answering_datasets_ignores_both_hub_forms_and_never_double_counts
     client = _Client()
     iri = sv.term_iri("diffraction_point")
     _declare(client, iri)
-    await assert_alignment(client, A_REC, iri, "subClassOf", at=AT)
+    await assert_alignment(client, A_REC, iri, "subClassOf", at=AT, ticket=_testing_ticket())
     # A hub graph holding an entity of the aligned class (new form AND the legacy
     # unslashed form, whose "id" `crosswalk` is a valid dataset id) is not a dataset.
     for hub in ("crosswalk", "crosswalk/composition"):
@@ -635,7 +636,7 @@ async def test_no_published_graph_sends_no_aggregate_and_counts_zero(tmp_path: P
     iri = sv.term_iri("diffraction_point")
     _declare(client, iri)
     # a promoted alignment graph alone is not a dataset
-    await assert_alignment(client, A_REC, iri, "subClassOf", at=AT)
+    await assert_alignment(client, A_REC, iri, "subClassOf", at=AT, ticket=_testing_ticket())
     client.selects.clear()
     assert await sv.answering_datasets(client, [iri]) == {iri: 0}
     assert len(client.selects) == 1 and "VALUES ?t" not in client.selects[0]
@@ -681,11 +682,11 @@ async def test_upper_map_collapses_to_the_topmost_shared_term() -> None:
         (c5, "subClassOf", std),  # nothing shared above -> itself
         (s("loop"), "equivalentClass", c6),  # ≡ written sv -> dataset
     ]:
-        await assert_alignment(client, src, tgt, rel, at=AT)
-    await assert_alignment(client, NS_A + "p1", s("pp"), "subPropertyOf", at=AT)
-    await assert_alignment(client, B_PROP, NS_A + "p1", "equivalentProperty", at=AT)
+        await assert_alignment(client, src, tgt, rel, at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, NS_A + "p1", s("pp"), "subPropertyOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, B_PROP, NS_A + "p1", "equivalentProperty", at=AT, ticket=_testing_ticket())
     await assert_alignment(
-        client, B_PROP, "http://qudt.org/schema/qudt/Q", "hasQuantityKind", at=AT
+        client, B_PROP, "http://qudt.org/schema/qudt/Q", "hasQuantityKind", at=AT, ticket=_testing_ticket()
     )
 
     out = await sv.upper_map(client)
@@ -761,7 +762,7 @@ async def test_preview_matches_the_real_assert_and_recompute_0_1_2(tmp_path: Pat
         ]
         assert p["questions"][0]["title"] == "回折点は、どのデータセットに何件あるか"
         # 保存して数え直した値と一致する
-        await assert_alignment(client, source, target, rel, at=AT)
+        await assert_alignment(client, source, target, rel, at=AT, ticket=_testing_ticket())
         real = await sv.recompute_wired(client, tmp_path)
         assert real[iri] == p["terms"][0]["after"] == want_after
 
@@ -800,11 +801,11 @@ async def test_preview_counts_properties_and_equivalence_both_ways(tmp_path: Pat
     p_term = sv.term_iri("peak_intensity")
     _declare(client, p_term, kind="property")
     await sv.recompute_wired(client, tmp_path)
-    await assert_alignment(client, A_PROP, p_term, "subPropertyOf", at=AT)
+    await assert_alignment(client, A_PROP, p_term, "subPropertyOf", at=AT, ticket=_testing_ticket())
     # 実際に足す前の試算（B の項目を ≡ で結ぶ）= 実際の数え直し
     pre = await sv.preview_alignment(client, tmp_path, p_term, B_PROP, "equivalentProperty")
     assert pre["valid"] is True
-    await assert_alignment(client, p_term, B_PROP, "equivalentProperty", at=AT)
+    await assert_alignment(client, p_term, B_PROP, "equivalentProperty", at=AT, ticket=_testing_ticket())
     real = await sv.recompute_wired(client, tmp_path)
     assert real[p_term] == 2
     assert [t["after"] for t in pre["terms"] if t["iri"] == p_term] == [2]
@@ -815,13 +816,13 @@ async def test_preview_remove_is_the_reverse_direction(tmp_path: Path) -> None:
     await _seed_two_datasets(client)
     await _mint_class(client, tmp_path)
     iri = sv.term_iri("diffraction_point")
-    await assert_alignment(client, A_REC, iri, "subClassOf", at=AT)
+    await assert_alignment(client, A_REC, iri, "subClassOf", at=AT, ticket=_testing_ticket())
     await sv.recompute_wired(client, tmp_path)
     p = await sv.preview_alignment(client, tmp_path, A_REC, iri, "subClassOf", remove=True)
     assert p["valid"] is True
     assert [(t["before"], t["after"]) for t in p["terms"]] == [(1, 0)]
     assert [(q["before"], q["after"]) for q in p["questions"]] == [(1, 0)]
-    await remove_alignment(client, A_REC, iri, "subClassOf")
+    await remove_alignment(client, A_REC, iri, "subClassOf", ticket=_testing_ticket())
     assert (await sv.recompute_wired(client, tmp_path))[iri] == 0
 
 
@@ -835,8 +836,8 @@ async def test_preview_refuses_with_a_reason_and_empty_lists(tmp_path: Path) -> 
     iri = sv.term_iri("diffraction_point")
     up = sv.term_iri("upper_word")
     _declare(client, up)
-    await assert_alignment(client, A_REC, up, "subClassOf", at=AT)
-    await assert_alignment(client, up, iri, "subClassOf", at=AT)
+    await assert_alignment(client, A_REC, up, "subClassOf", at=AT, ticket=_testing_ticket())
+    await assert_alignment(client, up, iri, "subClassOf", at=AT, ticket=_testing_ticket())
 
     async def reason(s: str, t: str, rel: str) -> str | None:
         p = await sv.preview_alignment(client, tmp_path, s, t, rel)

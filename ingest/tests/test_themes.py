@@ -5,7 +5,7 @@ uses, so minting, the alignment lines and the answering count run for real. The 
 never called here: an AI draft is a plain dict (what ``theme_propose`` validates).
 """
 
-# ruff: noqa: RUF001
+# ruff: noqa: RUF001, E501
 from __future__ import annotations
 
 import json
@@ -24,6 +24,7 @@ from asterism.crosswalk_runtime import (
     assert_alignment,
     list_alignments,
 )
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.shared_vocab import CQSpec
 from asterism.themes import ThemeError
 
@@ -130,7 +131,7 @@ async def test_mint_term_writes_aliases_and_ai_provenance(tmp_path: Path) -> Non
         cqs=[CQSpec("セルは何件？", "count")],
         aliases=["cell", "Cell ", "battery_cell", "  "],
         drafted_by="ai",
-        at=AT,
+        at=AT, ticket=_testing_ticket(),
     )
     assert out["aliases"] == ["cell", "battery_cell"]  # trimmed, case-folded duplicates once
     g = c.triples(sv.SHARED_VOCAB_GRAPH)
@@ -144,14 +145,14 @@ async def test_mint_term_writes_aliases_and_ai_provenance(tmp_path: Path) -> Non
     with pytest.raises(ValueError):
         await sv.mint_term(
             c, tmp_path, slug="x", kind="class", label="x", cqs=[CQSpec("q", "count")],
-            drafted_by="human", at=AT,
+            drafted_by="human", at=AT, ticket=_testing_ticket(),
         )  # fmt: skip
 
 
 async def test_a_human_minted_term_has_no_draft_mark(tmp_path: Path) -> None:
     c = _Client()
     await sv.mint_term(
-        c, tmp_path, slug="a", kind="class", label="あ", cqs=[CQSpec("あは？", "count")], at=AT
+        c, tmp_path, slug="a", kind="class", label="あ", cqs=[CQSpec("あは？", "count")], at=AT, ticket=_testing_ticket()
     )
     g = c.triples(sv.SHARED_VOCAB_GRAPH)
     assert not any(p in (XW + "draftedBy", XW + "confirmedAt") for _, p, _ in g)
@@ -212,10 +213,10 @@ def test_describe_selection_is_deterministic_and_phrases_each_way() -> None:
 async def test_migration_makes_one_first_theme_and_is_idempotent(tmp_path: Path) -> None:
     c = _Client()
     await sv.mint_term(
-        c, tmp_path, slug="a", kind="class", label="あ", cqs=[CQSpec("あは？", "count")], at=AT
+        c, tmp_path, slug="a", kind="class", label="あ", cqs=[CQSpec("あは？", "count")], at=AT, ticket=_testing_ticket()
     )
     await sv.mint_term(
-        c, tmp_path, slug="b", kind="property", label="い", cqs=[CQSpec("いは？", "values")], at=AT
+        c, tmp_path, slug="b", kind="property", label="い", cqs=[CQSpec("いは？", "values")], at=AT, ticket=_testing_ticket()
     )
     assert themes.load_themes_file(tmp_path) is None
     first = themes.ensure_migrated(tmp_path, at=AT)
@@ -226,7 +227,7 @@ async def test_migration_makes_one_first_theme_and_is_idempotent(tmp_path: Path)
     # a CQ that appears later does not make a second theme, and nothing is rewritten
     before = (tmp_path / "vocab-shared" / "themes.json").read_text(encoding="utf-8")
     await sv.mint_term(
-        c, tmp_path, slug="c", kind="class", label="う", cqs=[CQSpec("うは？", "count")], at=AT
+        c, tmp_path, slug="c", kind="class", label="う", cqs=[CQSpec("うは？", "count")], at=AT, ticket=_testing_ticket()
     )
     again = themes.ensure_migrated(tmp_path, at="2030-01-01T00:00:00+00:00")
     assert again == first
@@ -805,7 +806,7 @@ def _knowledge(root: Path) -> dict:
 
 async def test_a_knowledge_theme_is_placed_by_relations_alone(tmp_path: Path) -> None:
     c = _Client()
-    out = await themes.commit_theme(c, tmp_path, _heat(), at=AT)
+    out = await themes.commit_theme(c, tmp_path, _heat(), at=AT, ticket=_testing_ticket())
     assert out["minted"] == [
         "thermal_conductivity", "lattice_tc", "electronic_tc",
         "grain_boundary", "point_defect", "carrier_conc",
@@ -860,18 +861,18 @@ async def test_a_dataset_kind_joined_to_a_factor_does_not_change_wired(tmp_path:
     """A line from a dataset's kind to a knowledge concept is a data line, not knowledge: the
     wired counts do not move (knowledge is never counted as an answering dataset)."""
     c = _Client()
-    await themes.commit_theme(c, tmp_path, _heat(), at=AT)
+    await themes.commit_theme(c, tmp_path, _heat(), at=AT, ticket=_testing_ticket())
     wired_before = dict(_wired(tmp_path))
     k_before = _knowledge(tmp_path)
     sample = "https://example.org/sample-a#Sample"
     await assert_alignment(
-        c, sample, sv.term_iri("grain_boundary"), "subClassOf", at=AT
+        c, sample, sv.term_iri("grain_boundary"), "subClassOf", at=AT, ticket=_testing_ticket()
     )  # a dataset kind under the factor
     await sv.recompute_wired(c, tmp_path)
     assert _wired(tmp_path) == wired_before
     assert _knowledge(tmp_path) == k_before  # subClassOf is no knowledge relation either
     # ...and a knowledge line from that kind adds to the knowledge count only
-    await assert_alignment(c, sample, sv.term_iri("lattice_tc"), "lowers", at=AT)
+    await assert_alignment(c, sample, sv.term_iri("lattice_tc"), "lowers", at=AT, ticket=_testing_ticket())
     await sv.recompute_wired(c, tmp_path)
     assert _wired(tmp_path) == wired_before
     lattice = sv.term_iri("lattice_tc")
@@ -885,7 +886,7 @@ async def test_a_term_with_knowledge_keeps_its_existing_cq_tool(tmp_path: Path) 
     # 熱伝導率 exists with an ordinary question and nothing answers it
     await sv.mint_term(
         c, tmp_path, slug="thermal_conductivity", kind="property", label="熱伝導率",
-        cqs=[CQSpec("熱伝導率はどこに？", "values")], at=AT,
+        cqs=[CQSpec("熱伝導率はどこに？", "values")], at=AT, ticket=_testing_ticket(),
     )  # fmt: skip
     body = _heat(
         concepts=[
@@ -894,7 +895,7 @@ async def test_a_term_with_knowledge_keeps_its_existing_cq_tool(tmp_path: Path) 
             *_heat()["concepts"][1:],
         ]
     )
-    await themes.commit_theme(c, tmp_path, body, at=AT)
+    await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     tools = parse_query_tools({"tools": sv.read_registry_raw_tools(tmp_path, sv.REGISTRY_ID)})
     kept = prune_unwired_tools(tools, tmp_path)
     assert "cq_thermal_conductivity_values" in {t.name for t in kept}
@@ -911,7 +912,7 @@ async def test_a_long_reason_is_cut_and_a_line_break_folded_not_refused(tmp_path
     c = _Client()
     body = _heat()
     body["relations"][2]["reason"] = "あ" * 150 + "\n" + "い" * 150
-    out = await themes.commit_theme(c, tmp_path, body, at=AT)
+    out = await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert out["lines"] == 6
     rows = await list_alignments(c)
     reasons = [r["reason"] for r in rows if r["reason"] and r["reason"].startswith("あ")]
@@ -925,13 +926,13 @@ async def test_a_human_line_is_recorded_as_human_with_a_default_batch(tmp_path: 
     c = _Client()
     body = _heat(ai_drafted=False)
     del body["batch"]
-    out = await themes.commit_theme(c, tmp_path, body, at=AT)
+    out = await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert out["batch"] == f"{out['theme']['id']}@{AT}"
     rows = await list_alignments(c)
     assert {r["drafted_by"] for r in rows} == {"human"}
     assert {r["batch"] for r in rows} == {out["batch"]}
     with pytest.raises(ThemeError, match="batch"):
-        await themes.commit_theme(c, tmp_path, _heat(batch="x" * 101, id="other"), at=AT)
+        await themes.commit_theme(c, tmp_path, _heat(batch="x" * 101, id="other"), at=AT, ticket=_testing_ticket())
 
 
 async def test_a_concept_the_questions_cannot_reach_is_refused(tmp_path: Path) -> None:
@@ -941,16 +942,16 @@ async def test_a_concept_the_questions_cannot_reach_is_refused(tmp_path: Path) -
     body["concepts"].append(_concept("c9", "迷子", "stray", "class", slug="stray"))
     before = _snapshot(c, tmp_path)
     with pytest.raises(ThemeError, match="迷子"):
-        await themes.commit_theme(c, tmp_path, body, at=AT)
+        await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert _snapshot(c, tmp_path) == before
     # tied to the map by one relation, it goes through (a class may lower a property)
     body["relations"].append({"from": "c9", "rel": "lowers", "to": "c3", "reason": ""})
-    out = await themes.commit_theme(c, tmp_path, body, at=AT)
+    out = await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert "stray" in out["minted"]
     # a theme whose questions are all memos cannot place a concept at all
     only_memo = _heat(answers=[_a(Q_LOWER, "memo")])
     with pytest.raises(ThemeError, match="答え方が決まった問いが無いので、まだ承認できません"):
-        await themes.commit_theme(_Client(), tmp_path / "fresh", only_memo, at=AT)
+        await themes.commit_theme(_Client(), tmp_path / "fresh", only_memo, at=AT, ticket=_testing_ticket())
 
 
 async def test_relations_are_checked_against_the_table_at_commit(tmp_path: Path) -> None:
@@ -976,13 +977,13 @@ async def test_relations_are_checked_against_the_table_at_commit(tmp_path: Path)
         body = _heat()
         body["relations"].append({**rel, "reason": ""})
         with pytest.raises(ThemeError, match=match):
-            await themes.commit_theme(c, tmp_path, body, at=AT)
+            await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
         assert _snapshot(c, tmp_path) == before
     # lowers / raises / affects may loop (feedback); part may not
     body = _heat()
     body["relations"].append({"from": "c2", "rel": "lowers", "to": "c3", "reason": ""})
     body["relations"].append({"from": "c3", "rel": "lowers", "to": "c2", "reason": ""})
-    await themes.commit_theme(c, tmp_path, body, at=AT)
+    await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     loop = _heat(id="loopy")
     loop["concepts"] = [loop["concepts"][0], *loop["concepts"][1:3]]
     loop["concepts"] = [
@@ -995,14 +996,14 @@ async def test_relations_are_checked_against_the_table_at_commit(tmp_path: Path)
         {"from": "c2", "rel": "part", "to": "c1", "reason": ""},
     ]
     with pytest.raises(ThemeError, match="循環"):
-        await themes.commit_theme(c, tmp_path, loop, at=AT)
+        await themes.commit_theme(c, tmp_path, loop, at=AT, ticket=_testing_ticket())
 
 
 async def test_an_existing_term_may_be_the_subject_of_a_relation(tmp_path: Path) -> None:
     c = _Client()
     await sv.mint_term(
         c, tmp_path, slug="grain_size", kind="property", label="粒径",
-        cqs=[CQSpec("粒径は？", "values")], at=AT,
+        cqs=[CQSpec("粒径は？", "values")], at=AT, ticket=_testing_ticket(),
     )  # fmt: skip
     body = _heat(
         concepts=[
@@ -1019,12 +1020,12 @@ async def test_an_existing_term_may_be_the_subject_of_a_relation(tmp_path: Path)
         ],
     )  # fmt: skip
     with pytest.raises(ThemeError, match="種類と項目"):
-        await themes.commit_theme(c, tmp_path, wrong, at=AT)
+        await themes.commit_theme(c, tmp_path, wrong, at=AT, ticket=_testing_ticket())
     # (c4 is a class: affects needs a property to — so the line is refused)
     with pytest.raises(ThemeError, match="項目だけ"):
-        await themes.commit_theme(c, tmp_path, body, at=AT)
+        await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     body["relations"][-1] = {"from": "c7", "rel": "affects", "to": "c2", "reason": "粒径"}
-    out = await themes.commit_theme(c, tmp_path, body, at=AT)
+    out = await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert "grain_size" not in out["minted"] and "grain_size" in out["theme"]["uses"]
     lines = c.triples(ALIGNMENT_GRAPH)
     grain, lattice = sv.term_iri("grain_size"), sv.term_iri("lattice_tc")
@@ -1036,7 +1037,7 @@ async def test_a_reserved_slug_is_refused_at_commit(tmp_path: Path) -> None:
     body = _heat()
     body["concepts"][1]["slug"] = "part_of"
     with pytest.raises(ThemeError, match="予約語"):
-        await themes.commit_theme(c, tmp_path, body, at=AT)
+        await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
 
 
 async def test_the_ai_less_path_commits_typed_concepts_with_placeholder_ids(tmp_path: Path) -> None:
@@ -1054,7 +1055,7 @@ async def test_the_ai_less_path_commits_typed_concepts_with_placeholder_ids(tmp_
         "relations": [{"from": "t2", "rel": "part", "to": "t1"}],
         "answers": [{"question": "電池セルは何件？", "mode": "data", "op": "count", "kind": "t1"}],
     }
-    out = await themes.commit_theme(c, tmp_path, body, at=AT)
+    out = await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert out["minted"] == ["t1", "t2"]
     assert out["theme"]["label"] == "電池セルは何件？"  # the first question stands in
     assert out["questions"] == ["cq_t1_count"]
@@ -1064,7 +1065,7 @@ async def test_the_ai_less_path_commits_typed_concepts_with_placeholder_ids(tmp_
 
 async def test_a_data_theme_places_no_default_question(tmp_path: Path) -> None:
     c = _Client()
-    out = await themes.commit_theme(c, tmp_path, _cell(), at=AT)
+    out = await themes.commit_theme(c, tmp_path, _cell(), at=AT, ticket=_testing_ticket())
     assert out["minted"] == ["battery_cell", "capacity", "cathode_material"]
     assert out["lines"] == 1 and out["memo"] == 1
     # only the two answerable questions became CQs; the helper term has none
@@ -1100,7 +1101,7 @@ async def test_a_kind_named_only_in_a_question_is_reached_by_that_question(tmp_p
         answers=[_cell()["answers"][0]],
     )
     body["concepts"] = body["concepts"][:2]
-    out = await themes.commit_theme(c, tmp_path, body, at=AT)
+    out = await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert out["minted"] == ["battery_cell", "capacity"]
 
 
@@ -1125,7 +1126,7 @@ async def test_commit_ties_a_new_term_to_its_standard_and_quantity_kind(tmp_path
     body["questions"].append("容量の範囲は？")
     body["answers"].append({"question": "容量の範囲は？", "mode": "data", "op": "range",
                             "property": "t2"})  # fmt: skip
-    out = await themes.commit_theme(c, tmp_path, body, at=AT)
+    out = await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert out["lines"] == 2
     align = c.triples(ALIGNMENT_GRAPH)
     assert (sv.SV + "material", ALIGN_RELATIONS["equivalentClass"], material.iri) in align
@@ -1143,7 +1144,7 @@ async def test_commit_uses_an_existing_term_without_minting_it(tmp_path: Path) -
     c = _Client()
     await sv.mint_term(
         c, tmp_path, slug="sample", kind="class", label="試料",
-        cqs=[CQSpec("試料は何件？", "count")], at=AT,
+        cqs=[CQSpec("試料は何件？", "count")], at=AT, ticket=_testing_ticket(),
     )  # fmt: skip
     before_terms = c.triples(sv.SHARED_VOCAB_GRAPH)
     body = _cell(
@@ -1158,12 +1159,12 @@ async def test_commit_uses_an_existing_term_without_minting_it(tmp_path: Path) -
         answers=[{"question": "試料の数は？", "mode": "data", "op": "count", "kind": "t1"}],
     )  # fmt: skip
     with pytest.raises(ThemeError, match="種類と項目"):
-        await themes.commit_theme(c, tmp_path, body, at=AT)
+        await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     body["relations"] = [{"from": "t2", "rel": "lowers", "to": "t1"}]  # to must be a property
     with pytest.raises(ThemeError, match="項目だけ"):
-        await themes.commit_theme(c, tmp_path, body, at=AT)
+        await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     body["relations"] = [{"from": "t1", "rel": "affects", "to": "t2"}]  # 試料 changes 容量
-    out = await themes.commit_theme(c, tmp_path, body, at=AT)
+    out = await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert out["minted"] == ["capacity"]
     assert out["questions"] == ["cq_sample_count_2"]  # appended to the existing term's CQs
     assert c.triples(sv.SHARED_VOCAB_GRAPH) >= before_terms
@@ -1213,7 +1214,7 @@ async def test_a_refused_commit_writes_nothing(tmp_path: Path, patch: dict, matc
     themes.ensure_migrated(tmp_path, at=AT)
     before = _snapshot(c, tmp_path)
     with pytest.raises(ThemeError, match=match):
-        await themes.commit_theme(c, tmp_path, _cell(**patch), at=AT)
+        await themes.commit_theme(c, tmp_path, _cell(**patch), at=AT, ticket=_testing_ticket())
     assert _snapshot(c, tmp_path) == before
 
 
@@ -1221,11 +1222,11 @@ async def test_a_taken_slug_is_a_conflict_and_nothing_is_minted(tmp_path: Path) 
     c = _Client()
     await sv.mint_term(
         c, tmp_path, slug="capacity", kind="property", label="既にある容量",
-        cqs=[CQSpec("容量は？", "values")], at=AT,
+        cqs=[CQSpec("容量は？", "values")], at=AT, ticket=_testing_ticket(),
     )  # fmt: skip
     before = _snapshot(c, tmp_path)
     with pytest.raises(ThemeError) as err:
-        await themes.commit_theme(c, tmp_path, _cell(), at=AT)
+        await themes.commit_theme(c, tmp_path, _cell(), at=AT, ticket=_testing_ticket())
     assert err.value.status == 409
     assert _snapshot(c, tmp_path) == before
 
@@ -1235,7 +1236,7 @@ async def test_two_new_concepts_with_one_slug_are_refused(tmp_path: Path) -> Non
     body = _cell()
     body["concepts"][2]["slug"] = "battery_cell"
     with pytest.raises(ThemeError) as err:
-        await themes.commit_theme(c, tmp_path, body, at=AT)
+        await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert err.value.status == 409
 
 
@@ -1246,7 +1247,7 @@ async def test_the_concept_cap_is_per_theme_and_cumulative(tmp_path: Path) -> No
     ]
     body = _cell(concepts=many, relations=[], answers=[], questions=[])
     with pytest.raises(ThemeError, match="120"):
-        await themes.commit_theme(c, tmp_path, body, at=AT)
+        await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
 
 
 async def test_commit_is_atomic_a_failing_line_takes_the_mints_back(
@@ -1267,7 +1268,7 @@ async def test_commit_is_atomic_a_failing_line_takes_the_mints_back(
 
     monkeypatch.setattr(themes, "assert_alignment", flaky)
     with pytest.raises(RuntimeError, match="store went away"):
-        await themes.commit_theme(c, tmp_path, body, at=AT)
+        await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert calls["n"] == 4
     after = _snapshot(c, tmp_path)
     assert after["shared"] == before["shared"] == set()  # no mint left without its lines
@@ -1277,7 +1278,7 @@ async def test_commit_is_atomic_a_failing_line_takes_the_mints_back(
     assert after["knowledge"] == before["knowledge"]
     # and the same body goes through once the store is back
     monkeypatch.setattr(themes, "assert_alignment", real)
-    out = await themes.commit_theme(c, tmp_path, body, at=AT)
+    out = await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert out["lines"] == 6 and len(out["minted"]) == 6
 
 
@@ -1293,28 +1294,28 @@ async def test_commit_failing_at_the_theme_file_also_takes_back_the_lines(
 
     monkeypatch.setattr(themes, "_save_themes", boom)
     with pytest.raises(OSError, match="disk full"):
-        await themes.commit_theme(c, tmp_path, _heat(), at=AT)
+        await themes.commit_theme(c, tmp_path, _heat(), at=AT, ticket=_testing_ticket())
     assert _snapshot(c, tmp_path) == before
 
 
 async def test_commit_deletes_the_draft_it_came_from(tmp_path: Path) -> None:
     c = _Client()
     d = themes.create_draft(tmp_path, "Battery", ["セルは何件？"], at=AT)
-    out = await themes.commit_theme(c, tmp_path, _cell(id=d["id"], label="Battery"), at=AT)
+    out = await themes.commit_theme(c, tmp_path, _cell(id=d["id"], label="Battery"), at=AT, ticket=_testing_ticket())
     assert out["theme"]["id"] == d["id"]
     assert themes.load_draft(tmp_path, d["id"]) is None
     with pytest.raises(ThemeError) as err:  # the id is now a theme
-        await themes.commit_theme(c, tmp_path, _cell(id=d["id"], label="Battery"), at=AT)
+        await themes.commit_theme(c, tmp_path, _cell(id=d["id"], label="Battery"), at=AT, ticket=_testing_ticket())
     assert err.value.status == 409
     with pytest.raises(ThemeError, match="予約"):
-        await themes.commit_theme(c, tmp_path, _cell(id="sky"), at=AT)
+        await themes.commit_theme(c, tmp_path, _cell(id="sky"), at=AT, ticket=_testing_ticket())
 
 
 async def test_questions_can_be_added_to_an_existing_theme_by_a_second_commit(
     tmp_path: Path,
 ) -> None:
     c = _Client()
-    first = await themes.commit_theme(c, tmp_path, _cell(id="battery"), at=AT)
+    first = await themes.commit_theme(c, tmp_path, _cell(id="battery"), at=AT, ticket=_testing_ticket())
     assert first["theme"]["id"] == "battery"
     body = _cell(
         id="battery_more",
@@ -1332,7 +1333,7 @@ async def test_questions_can_be_added_to_an_existing_theme_by_a_second_commit(
              "property": "t2"}
         ],
     )  # fmt: skip
-    out = await themes.commit_theme(c, tmp_path, body, at="2026-10-20T00:00:00+00:00")
+    out = await themes.commit_theme(c, tmp_path, body, at="2026-10-20T00:00:00+00:00", ticket=_testing_ticket())
     assert out["minted"] == []
     saved = themes.load_themes_file(tmp_path)
     assert saved is not None
@@ -1347,7 +1348,7 @@ async def test_questions_can_be_added_to_an_existing_theme_by_a_second_commit(
     assert [m["title"] for m in theme["memo_questions"]] == ["サイクル数ごとの推移は？"]
     assert set(theme["minted"]) == {"battery_cell", "capacity", "cathode_material"}
     with pytest.raises(ThemeError) as err:
-        await themes.commit_theme(c, tmp_path, _cell(id="x", extend="ghost"), at=AT)
+        await themes.commit_theme(c, tmp_path, _cell(id="x", extend="ghost"), at=AT, ticket=_testing_ticket())
     assert err.value.status == 404
 
 
@@ -1355,7 +1356,7 @@ async def test_extending_a_knowledge_theme_reaches_the_old_question_through_the_
     tmp_path: Path,
 ) -> None:
     c = _Client()
-    first = await themes.commit_theme(c, tmp_path, _heat(id="heat"), at=AT)
+    first = await themes.commit_theme(c, tmp_path, _heat(id="heat"), at=AT, ticket=_testing_ticket())
     more = {
         "extend": "heat",
         "id": "heat_more",
@@ -1373,7 +1374,7 @@ async def test_extending_a_knowledge_theme_reaches_the_old_question_through_the_
                        "by": "ai"}],
         "answers": [],
     }  # fmt: skip
-    out = await themes.commit_theme(c, tmp_path, more, at="2026-10-21T00:00:00+00:00")
+    out = await themes.commit_theme(c, tmp_path, more, at="2026-10-21T00:00:00+00:00", ticket=_testing_ticket())
     assert out["minted"] == ["nano"] and out["lines"] == 1
     theme = themes.load_themes_file(tmp_path)["themes"][0]  # type: ignore[index]
     assert theme["questions"] == first["questions"]
@@ -1393,8 +1394,8 @@ async def test_extending_a_knowledge_theme_reaches_the_old_question_through_the_
 
 async def test_removing_a_theme_removes_what_only_it_needed(tmp_path: Path) -> None:
     c = _Client()
-    out = await themes.commit_theme(c, tmp_path, _heat(id="heat"), at=AT)
-    res = await themes.remove_theme_cascade(c, tmp_path, "heat")
+    out = await themes.commit_theme(c, tmp_path, _heat(id="heat"), at=AT, ticket=_testing_ticket())
+    res = await themes.remove_theme_cascade(c, tmp_path, "heat", ticket=_testing_ticket())
     assert {r["slug"] for r in res["removed_concepts"]} == set(out["minted"])
     assert res["kept_concepts"] == []
     assert len(res["removed_relations"]) == 6
@@ -1404,13 +1405,13 @@ async def test_removing_a_theme_removes_what_only_it_needed(tmp_path: Path) -> N
     assert saved is not None and saved["themes"] == []
     assert _knowledge(tmp_path) == {}
     with pytest.raises(ThemeError) as err:
-        await themes.remove_theme_cascade(c, tmp_path, "heat")
+        await themes.remove_theme_cascade(c, tmp_path, "heat", ticket=_testing_ticket())
     assert err.value.status == 404
 
 
 async def test_removing_a_theme_keeps_what_another_theme_or_the_data_uses(tmp_path: Path) -> None:
     c = _Client()
-    await themes.commit_theme(c, tmp_path, _heat(id="heat"), at=AT)
+    await themes.commit_theme(c, tmp_path, _heat(id="heat"), at=AT, ticket=_testing_ticket())
     # another theme reuses 格子熱伝導率 and rides on the line 粒界散乱 → 格子熱伝導率
     other = {
         "id": "other", "label": "別", "lang": "ja", "ai_drafted": False, "questions": ["q?"],
@@ -1423,12 +1424,12 @@ async def test_removing_a_theme_keeps_what_another_theme_or_the_data_uses(tmp_pa
         "answers": [{"question": "q?", "mode": "knowledge", "op": "factors", "target": "a",
                      "direction": "lowers"}],
     }  # fmt: skip
-    await themes.commit_theme(c, tmp_path, other, at=AT)
+    await themes.commit_theme(c, tmp_path, other, at=AT, ticket=_testing_ticket())
     # a dataset's column is joined to 点欠陥散乱: that is the data's use
     await assert_alignment(
-        c, "https://example.org/ds-a#PointDefect", sv.term_iri("point_defect"), "subClassOf", at=AT
+        c, "https://example.org/ds-a#PointDefect", sv.term_iri("point_defect"), "subClassOf", at=AT, ticket=_testing_ticket()
     )
-    res = await themes.remove_theme_cascade(c, tmp_path, "heat")
+    res = await themes.remove_theme_cascade(c, tmp_path, "heat", ticket=_testing_ticket())
     kept = {r["slug"]: r["reason"] for r in res["kept_concepts"]}
     assert kept == {
         "lattice_tc": "other_theme",
@@ -1450,13 +1451,13 @@ async def test_removing_a_theme_keeps_a_term_a_question_outside_it_still_uses(
     tmp_path: Path,
 ) -> None:
     c = _Client()
-    await themes.commit_theme(c, tmp_path, _cell(id="cells"), at=AT)
+    await themes.commit_theme(c, tmp_path, _cell(id="cells"), at=AT, ticket=_testing_ticket())
     # someone adds a question of their own on 容量 (it is not one of the theme's)
     cap = sv.SharedTerm(sv.term_iri("capacity"), "capacity", "property", "容量", None, None, AT)
     sv._write_cq_tools(
         tmp_path, [sv.default_cq_tools(cap, [CQSpec("容量の別の問い", "values")] * 2)[-1]]
     )
-    res = await themes.remove_theme_cascade(c, tmp_path, "cells")
+    res = await themes.remove_theme_cascade(c, tmp_path, "cells", ticket=_testing_ticket())
     kept = {r["slug"]: r["reason"] for r in res["kept_concepts"]}
     assert kept.get("capacity") == "other_question"
     assert {"battery_cell", "cathode_material"} == {r["slug"] for r in res["removed_concepts"]}
@@ -1467,11 +1468,11 @@ async def test_removing_a_theme_that_was_never_a_v2_one_drops_only_the_record(
 ) -> None:
     c = _Client()
     await sv.mint_term(
-        c, tmp_path, slug="a", kind="class", label="あ", cqs=[CQSpec("あは？", "count")], at=AT
+        c, tmp_path, slug="a", kind="class", label="あ", cqs=[CQSpec("あは？", "count")], at=AT, ticket=_testing_ticket()
     )
     themes.ensure_migrated(tmp_path, at=AT)  # the migrated "first" theme has no minted list
     before = c.triples(sv.SHARED_VOCAB_GRAPH)
-    res = await themes.remove_theme_cascade(c, tmp_path, "first")
+    res = await themes.remove_theme_cascade(c, tmp_path, "first", ticket=_testing_ticket())
     assert res == {
         "removed_concepts": [], "kept_concepts": [], "removed_relations": [], "kept_relations": [],
     }  # fmt: skip
@@ -1482,7 +1483,7 @@ async def test_removing_the_record_alone_keeps_its_terms_lines_and_questions(
     tmp_path: Path,
 ) -> None:
     c = _Client()
-    out = await themes.commit_theme(c, tmp_path, _cell(), at=AT)
+    out = await themes.commit_theme(c, tmp_path, _cell(), at=AT, ticket=_testing_ticket())
     before_graph = c.triples(sv.SHARED_VOCAB_GRAPH)
     before_align = c.triples(ALIGNMENT_GRAPH)
     before_tools = (tmp_path / "vocab-shared" / "query_tools.yaml").read_text()
@@ -1500,7 +1501,7 @@ async def test_removing_the_record_alone_keeps_its_terms_lines_and_questions(
 async def test_questions_can_be_added_to_a_theme_later(tmp_path: Path) -> None:
     c = _Client()
     await sv.mint_term(
-        c, tmp_path, slug="a", kind="class", label="あ", cqs=[CQSpec("あは？", "count")], at=AT
+        c, tmp_path, slug="a", kind="class", label="あ", cqs=[CQSpec("あは？", "count")], at=AT, ticket=_testing_ticket()
     )
     themes.ensure_migrated(tmp_path, at=AT)
     t = themes.add_questions_to_theme(
@@ -1521,7 +1522,7 @@ async def test_questions_can_be_added_to_a_theme_later(tmp_path: Path) -> None:
 
 async def test_template_files_are_header_rows_per_kind(tmp_path: Path) -> None:
     c = _Client()
-    out = await themes.commit_theme(c, tmp_path, _cell(), at=AT)
+    out = await themes.commit_theme(c, tmp_path, _cell(), at=AT, ticket=_testing_ticket())
     rows = await sv.list_terms(c, tmp_path)
     tools = sv.read_registry_raw_tools(tmp_path, sv.REGISTRY_ID) or []
     files = themes.template_files(out["theme"], rows, tools)
@@ -1539,7 +1540,7 @@ async def test_a_template_is_made_from_the_questions_targets_not_the_factors(
     tmp_path: Path,
 ) -> None:
     c = _Client()
-    out = await themes.commit_theme(c, tmp_path, _heat(), at=AT)
+    out = await themes.commit_theme(c, tmp_path, _heat(), at=AT, ticket=_testing_ticket())
     rows = await sv.list_terms(c, tmp_path)
     tools = sv.read_registry_raw_tools(tmp_path, sv.REGISTRY_ID) or []
     # only 熱伝導率 (the knowledge question's target): one column, no file per factor
@@ -1593,7 +1594,7 @@ async def test_a_second_knowledge_question_with_one_answer_shape_falls_to_the_me
         {"question": q2, "mode": "knowledge", "op": "factors", "target": "c1",
          "direction": "lowers", "wanted_data": ""}
     )  # fmt: skip
-    out = await themes.commit_theme(c, tmp_path, body, at=AT)
+    out = await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert len(out["theme"]["selections"]) == 1
     (memo,) = out["theme"]["memo_questions"]
     assert memo["title"] == q2
@@ -1617,7 +1618,7 @@ async def test_a_mint_failing_after_its_insert_leaves_no_term_behind(
 
     monkeypatch.setattr(sv, "recompute_wired", flaky)
     with pytest.raises(RuntimeError, match="count went away"):
-        await themes.commit_theme(c, tmp_path, _heat(), at=AT)
+        await themes.commit_theme(c, tmp_path, _heat(), at=AT, ticket=_testing_ticket())
     assert calls["n"] >= 3
     assert _snapshot(c, tmp_path) == before  # 語が 1 つも残らない
 
@@ -1668,7 +1669,7 @@ async def test_a_relation_with_evidence_keeps_the_sentence_iris_in_its_provenanc
     ]
     body = _cell()
     body["relations"] = [{"from": "t1", "rel": "sub", "to": "t3", "reason": "", "evidence": ev}]
-    await themes.commit_theme(c, tmp_path, body, at=AT)
+    await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     rows = await list_alignments(c)
     assert [r["evidence"] for r in rows] == [[_SENT + "0", _SENT + "1"]]
     prov = "http://www.w3.org/ns/prov#wasDerivedFrom"
@@ -1678,7 +1679,7 @@ async def test_a_relation_with_evidence_keeps_the_sentence_iris_in_its_provenanc
 
 async def test_a_relation_without_evidence_commits_as_before(tmp_path: Path) -> None:
     c = _Client()
-    await themes.commit_theme(c, tmp_path, _cell(), at=AT)
+    await themes.commit_theme(c, tmp_path, _cell(), at=AT, ticket=_testing_ticket())
     assert [r["evidence"] for r in await list_alignments(c)] == [[]]
     assert not [1 for _, p, _ in c.triples(ALIGNMENT_GRAPH) if p.endswith("wasDerivedFrom")]
 
@@ -1688,7 +1689,7 @@ async def test_an_existing_line_gets_the_second_papers_evidence_and_keeps_its_pr
 ) -> None:
     c = _Client()
     _publish_sentences(c, "9")
-    first = await themes.commit_theme(c, tmp_path, _cell(), at=AT)  # 根拠の無い線が先にある
+    first = await themes.commit_theme(c, tmp_path, _cell(), at=AT, ticket=_testing_ticket())  # 根拠の無い線が先にある
     before = (await list_alignments(c))[0]
     again = _cell()
     again["concepts"] = [
@@ -1698,7 +1699,7 @@ async def test_an_existing_line_gets_the_second_papers_evidence_and_keeps_its_pr
         {"from": "t1", "rel": "sub", "to": "t3", "reason": "別の理由",
          "evidence": [{"iri": _SENT + "9", "text": "x", "path": None}]},
     ]  # fmt: skip
-    out = await themes.commit_theme(c, tmp_path, again, at="2026-11-06T00:00:00+00:00")
+    out = await themes.commit_theme(c, tmp_path, again, at="2026-11-06T00:00:00+00:00", ticket=_testing_ticket())
     row = (await list_alignments(c))[0]
     assert row["evidence"] == [_SENT + "9"]
     # 来歴（誰が・いつ・どの batch・理由）は 1 本目のまま
@@ -1708,7 +1709,7 @@ async def test_an_existing_line_gets_the_second_papers_evidence_and_keeps_its_pr
     got = [(x["relation"], x["evidence"]) for x in out["supported"]]
     assert got == [("subClassOf", [_SENT + "9"])]
     # もう一度同じ根拠で承認しても二重に足さず、記録にも出ない
-    out2 = await themes.commit_theme(c, tmp_path, again, at="2026-11-07T00:00:00+00:00")
+    out2 = await themes.commit_theme(c, tmp_path, again, at="2026-11-07T00:00:00+00:00", ticket=_testing_ticket())
     assert out2["supported"] == []
     assert (await list_alignments(c))[0]["evidence"] == [_SENT + "9"]
 
@@ -1718,7 +1719,7 @@ async def test_a_failure_after_adding_evidence_takes_the_evidence_back(
 ) -> None:
     c = _Client()
     _publish_sentences(c, "9")
-    await themes.commit_theme(c, tmp_path, _cell(), at=AT)  # 根拠の無い線が先にある
+    await themes.commit_theme(c, tmp_path, _cell(), at=AT, ticket=_testing_ticket())  # 根拠の無い線が先にある
     again = _cell()
     again["concepts"] = [
         {**x, "use": f"existing:{x['slug']}", "slug": ""} for x in again["concepts"]
@@ -1733,13 +1734,13 @@ async def test_a_failure_after_adding_evidence_takes_the_evidence_back(
 
     monkeypatch.setattr(themes, "_save_themes", boom)
     with pytest.raises(OSError, match="disk full"):
-        await themes.commit_theme(c, tmp_path, again, at=AT)
+        await themes.commit_theme(c, tmp_path, again, at=AT, ticket=_testing_ticket())
     assert [r["evidence"] for r in await list_alignments(c)] == [[]]  # 根拠は元に戻る
 
 
 async def test_an_existing_line_with_unpublished_evidence_is_refused(tmp_path: Path) -> None:
     c = _Client()
-    await themes.commit_theme(c, tmp_path, _cell(), at=AT)
+    await themes.commit_theme(c, tmp_path, _cell(), at=AT, ticket=_testing_ticket())
     again = _cell()
     again["concepts"] = [
         {**x, "use": f"existing:{x['slug']}", "slug": ""} for x in again["concepts"]
@@ -1749,7 +1750,7 @@ async def test_an_existing_line_with_unpublished_evidence_is_refused(tmp_path: P
          "evidence": [{"iri": _SENT + "5", "text": "x", "path": None}]},
     ]  # fmt: skip
     with pytest.raises(themes.ThemeError, match="根拠の文"):
-        await themes.commit_theme(c, tmp_path, again, at=AT)
+        await themes.commit_theme(c, tmp_path, again, at=AT, ticket=_testing_ticket())
     assert [r["evidence"] for r in await list_alignments(c)] == [[]]
 
 
@@ -1763,7 +1764,7 @@ async def test_evidence_that_is_not_a_published_sentence_is_refused_before_anyth
     for setup in (lambda: None, lambda: _publish_sentences(c, "8")):  # 未公開／別の文だけ公開
         setup()
         with pytest.raises(themes.ThemeError, match="根拠の文"):
-            await themes.commit_theme(c, tmp_path, body, at=AT)
+            await themes.commit_theme(c, tmp_path, body, at=AT, ticket=_testing_ticket())
     assert not [1 for _, p, _ in c.triples(ALIGNMENT_GRAPH) if p.endswith("wasDerivedFrom")]
     assert await list_alignments(c) == []
 
@@ -1777,3 +1778,20 @@ async def test_check_commit_runs_the_checks_without_writing(tmp_path: Path) -> N
     with pytest.raises(themes.ThemeError):
         await themes.check_commit(c, tmp_path, bad, at=AT)
     assert _snapshot(c, tmp_path) == snap
+
+
+async def test_the_machines_own_grounding_line_is_recorded_as_machine_added(tmp_path: Path) -> None:
+    """論文・設計の ✓ が足す「標準と同じ」の線は、機械が足した物として置いた記録に残る。
+    人の札の中でも、人が引いた線（宣言の無い人の札）とは origin が分かれる。"""
+    from asterism import record_store as rs
+    from asterism import records as rec
+
+    c = _Client()
+    await rs.first_copy(c)  # 印を書いてから（印が無い間は全部 pre-model）
+    async with rs.person_ticket(c, "theme-commit") as t:
+        await themes.commit_theme(c, tmp_path, _heat(), at=AT, ticket=t)
+    rows = await rs.list_placements(c, kind=rec.FACT_LINE, limit=1000)
+    origins = {r["origin"] for r in rows if r["outcome"] == rec.PLACED}
+    assert rec.ORIGIN_MACHINE_ADDED in origins  # 標準と同じ（接地）の線
+    assert rec.ORIGIN_UNDECLARED in origins  # 人の札が置いた、人の線（確かめは宣言していない）
+    assert (await rs.check(c))["mismatches"]["X1"]["count"] == 0

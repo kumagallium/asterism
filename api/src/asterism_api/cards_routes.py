@@ -794,7 +794,7 @@ def register_cards(
     # GET /api/sky — 「星図」（ホーム・pr2-contract.md §B）
     #
     # 公開済みのデータセット・種類・ことば・標準用語・視点・問いを 1 回で返す読み取り専用の
-    # ルート。組み立ては asterism.sky_view.sky_view。`/api/network` と同じくトークン不要。
+    # ルート。組み立ては asterism.sky_view.sky_view。鍵が要る（P0 Step 4c）。
     # sky_view が無い（古い ingest）ときは 503 でなく空の形を返す。
     # ------------------------------------------------------------------
 
@@ -802,34 +802,31 @@ def register_cards(
     async def sky(
         response: Response,
         lang: str = Query(default="ja"),
-        authorization: str | None = Header(default=None),
-        x_asterism_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         out = await _run_read(_sky_impl())
-        # 未確認の提案（話の下書き）は、書き込みの鍵が正しいときだけ。鍵が無い・合わない・
-        # 未設定なら欄ごと無し（公開済みの事実だけの形のまま）。
-        if credential_ok is not None and credential_ok(authorization, x_asterism_token):
-            from asterism import chat_sessions
+        # 鍵が要る 1 本（P0 Step 4c・アプリ全体の読み口の門）。鍵の有無で中身を変えない:
+        # ここへ届いた要求は必ず鍵つきなので、未確認の提案（話の下書き）はいつも足す。
+        from asterism import chat_sessions
 
-            from asterism_api.themes_routes import draft_sky_rows
+        from asterism_api.themes_routes import draft_sky_rows
 
-            rows = draft_sky_rows(cfg.registry_root, lang)
-            owners = await asyncio.to_thread(chat_sessions.draft_session_map, cfg.registry_root)
-            for row in rows:
-                row["session_id"] = owners.get(row["draft_id"])
-            from asterism_api import chat_attach
+        rows = draft_sky_rows(cfg.registry_root, lang)
+        owners = await asyncio.to_thread(chat_sessions.draft_session_map, cfg.registry_root)
+        for row in rows:
+            row["session_id"] = owners.get(row["draft_id"])
+        from asterism_api import chat_attach
 
-            out = {
-                **out,
-                "proposed": rows,
-                # 話に添えた表のうち、取り込み済みで未公開のもの（薄い星座）
-                "proposed_datasets": await asyncio.to_thread(
-                    chat_attach.proposed_datasets, cfg.registry_root
-                ),
-            }
-            # 鍵ごとに中身が違う — 共有キャッシュに残さない
-            response.headers["Cache-Control"] = "private, no-store"
-            response.headers["Vary"] = "X-Asterism-Token, Authorization"
+        out = {
+            **out,
+            "proposed": rows,
+            # 話に添えた表のうち、取り込み済みで未公開のもの（薄い星座）
+            "proposed_datasets": await asyncio.to_thread(
+                chat_attach.proposed_datasets, cfg.registry_root
+            ),
+        }
+        # 鍵の要る口の中身 — 共有キャッシュに残さない
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["Vary"] = "X-Asterism-Token, Authorization"
         return out
 
     async def _sky_impl() -> dict[str, Any]:

@@ -3,6 +3,8 @@
 import { authHeaders } from './authToken'
 import { type LlmCredentials, llmHeaders } from './settings/store'
 
+import { apiFetch } from './apiFetch'
+import { openSse, type SseConnection } from './sseStream'
 /**
  * How to READ one legacy source file (ADR source-dialect.md). `delimiter` is the
  * canonical token the server pins — `,` `\t` `;` `|` or the sentinel `whitespace`
@@ -110,7 +112,7 @@ export async function inspectCsvs(
   const query = params.toString()
   const url = query ? `/api/inspect?${query}` : '/api/inspect'
 
-  const res = await fetch(url, { method: 'POST', body: form })
+  const res = await apiFetch(url, { method: 'POST', body: form })
   if (!res.ok) await throwApiError(res, 'inspect')
   const markdown = await res.text()
   const namesHeader = res.headers.get('X-Asterism-Source-Names') ?? ''
@@ -238,7 +240,7 @@ export async function proposeCsvs(
   const query = params.toString()
   const url = query ? `/api/propose?${query}` : '/api/propose'
 
-  const res = await fetch(url, {
+  const res = await apiFetch(url, {
     method: 'POST',
     body: form,
     headers: llmHeaders(creds),
@@ -557,7 +559,7 @@ export async function generateColumnMeanings(
   if (language) form.append('language', language)
   appendDialects(form, dialects)
 
-  const res = await fetch('/api/design/column-meanings', {
+  const res = await apiFetch('/api/design/column-meanings', {
     method: 'POST',
     body: form,
     headers: llmHeaders(creds),
@@ -613,7 +615,7 @@ export async function proposeSkeleton(
   const query = params.toString()
   const url = query ? `/api/propose/skeleton?${query}` : '/api/propose/skeleton'
 
-  const res = await fetch(url, { method: 'POST', body: form, headers: llmHeaders(creds) })
+  const res = await apiFetch(url, { method: 'POST', body: form, headers: llmHeaders(creds) })
   if (!res.ok) await throwApiError(res, 'skeleton')
   const { job_id } = (await res.json()) as { job_id: string }
   handlers.onStart?.(job_id)
@@ -660,7 +662,7 @@ export async function proposeContinue(
   const query = params.toString()
   const url = query ? `/api/propose/continue?${query}` : '/api/propose/continue'
 
-  const res = await fetch(url, { method: 'POST', body: form, headers: llmHeaders(creds) })
+  const res = await apiFetch(url, { method: 'POST', body: form, headers: llmHeaders(creds) })
   if (!res.ok) await throwApiError(res, 'continue')
   const { job_id } = (await res.json()) as { job_id: string }
   handlers.onStart?.(job_id)
@@ -730,7 +732,7 @@ export async function assembleSkeleton(
   if (opts.subjectBases && Object.keys(opts.subjectBases).length > 0)
     form.append('subject_bases', JSON.stringify(opts.subjectBases))
   appendDialects(form, opts.dialects)
-  const res = await fetch('/api/propose/skeleton/assemble', { method: 'POST', body: form })
+  const res = await apiFetch('/api/propose/skeleton/assemble', { method: 'POST', body: form })
   if (!res.ok) await throwApiError(res, 'assemble')
   return (await res.json()) as {
     skeleton: MappingSkeleton
@@ -749,7 +751,7 @@ export async function validateSkeleton(
   appendSources(form, files, stagingId)
   form.append('skeleton', JSON.stringify(skeleton))
   appendDialects(form, dialects)
-  const res = await fetch('/api/propose/skeleton/validate', { method: 'POST', body: form })
+  const res = await apiFetch('/api/propose/skeleton/validate', { method: 'POST', body: form })
   if (!res.ok) await throwApiError(res, 'skeleton validate')
   return ((await res.json()) as { annotations: SkeletonAnnotations }).annotations
 }
@@ -790,7 +792,7 @@ export async function refineSchema(
    *  being quietly rewritten (N6). */
   source?: { datasetId?: string | null; stagingId?: string | null },
 ): Promise<JobHandle> {
-  const res = await fetch('/api/refine', {
+  const res = await apiFetch('/api/refine', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -825,7 +827,7 @@ export interface ResumeHandlers {
  * Re-subscribe to an already-started job's SSE stream (no new POST). The server
  * JobManager replays started/running/done(/error), so a job that finished while
  * the UI was gone is recovered, and a still-running one keeps streaming. Returns
- * a {@link JobHandle} whose `close()` releases the EventSource.
+ * a {@link JobHandle} whose `close()` releases the stream.
  */
 export function resumeJob(jobId: string, handlers: ResumeHandlers): JobHandle {
   return subscribeJob(jobId, handlers)
@@ -837,7 +839,7 @@ export function resumeJob(jobId: string, handlers: ResumeHandlers): JobHandle {
  * which is what settles the subscribed UI; this call only *requests* the stop.
  */
 export async function cancelJob(jobId: string): Promise<void> {
-  const res = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+  const res = await apiFetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
     method: 'POST',
     headers: authHeaders(),
   })
@@ -1041,7 +1043,7 @@ export async function attachSource(
 ): Promise<AttachSourceResult> {
   const form = new FormData()
   appendSources(form, files, stagingId)
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/source`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/source`, {
     method: 'POST',
     headers: authHeaders(),
     body: form,
@@ -1073,7 +1075,7 @@ export async function createDocumentDataset(
   const form = new FormData()
   form.append('name', name)
   for (const file of files) form.append('files', file)
-  const res = await fetch('/api/documents', { method: 'POST', headers: authHeaders(), body: form })
+  const res = await apiFetch('/api/documents', { method: 'POST', headers: authHeaders(), body: form })
   if (!res.ok) await throwApiError(res, 'create document')
   return (await res.json()) as CreateDocumentResult
 }
@@ -1187,7 +1189,7 @@ export async function startIngestJob(
       body.append('files', file)
     }
   }
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/ingest`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/ingest`, {
     method: 'POST',
     headers: authHeaders(),
     body,
@@ -1340,7 +1342,7 @@ export async function materializeSchema(
     settled,
     upper,
   )
-  const res = await fetch('/api/materialize', {
+  const res = await apiFetch('/api/materialize', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
@@ -1353,7 +1355,7 @@ export async function materializeSchema(
  *  既に取り込み済みの ☑ handles を読み戻すための入口（F15・§1.1 の
  *  `GET /api/datasets/{dataset_id}/handles`）。読み取り専用（トークン不要）。 */
 export async function fetchDatasetHandles(datasetId: string): Promise<MaterializeHandle[]> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/handles`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/handles`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'handles')
@@ -1365,7 +1367,7 @@ export async function saveDatasetHandles(
   datasetId: string,
   handles: MaterializeHandle[],
 ): Promise<MaterializeHandle[]> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/handles`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/handles`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ handles }),
@@ -1396,7 +1398,7 @@ export async function removeDatasetUpper(
   datasetId: string,
   items: readonly Pick<UpperItem, 'subject' | 'term' | 'relation'>[],
 ): Promise<UpperItem[]> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/upper`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/upper`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ upper: items.map((i) => ({ ...i, remove: true })) }),
@@ -1421,7 +1423,7 @@ export interface UpperQuestionsReport {
 
 /** 当てはめの一覧を読み戻す（見直しの開始時）。読み取り専用。 */
 export async function fetchDatasetUpper(datasetId: string): Promise<UpperItem[]> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/upper`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/upper`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'upper')
@@ -1443,7 +1445,7 @@ export interface QuestionDraft {
 }
 
 export async function fetchDatasetQuestions(datasetId: string): Promise<QuestionDraft[]> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/questions`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/questions`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'questions')
@@ -1455,7 +1457,7 @@ export async function saveDatasetQuestions(
   datasetId: string,
   questions: QuestionDraft[],
 ): Promise<QuestionDraft[]> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/questions`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/questions`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ questions }),
@@ -1477,7 +1479,7 @@ export async function runTrialQuestion(
   datasetId: string,
   selection: QuestionSelection,
 ): Promise<TrialQueries> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/trial-queries/run`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/trial-queries/run`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(selection),
@@ -1501,7 +1503,7 @@ export interface DraftStats {
 }
 
 export async function fetchDraftStats(datasetId: string): Promise<DraftStats> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/draft-stats`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/draft-stats`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'draft stats')
@@ -1516,7 +1518,7 @@ export async function fetchDraftStats(datasetId: string): Promise<DraftStats> {
  *  saving the older one over the newer (DETAIL-GAP-05). The server's copy
  *  settles it. Empty string when the dataset has no stored design. */
 export async function fetchDatasetProposal(datasetId: string): Promise<string> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/proposal`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/proposal`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'proposal')
@@ -1553,7 +1555,7 @@ export interface SourceSamples {
  *  parsed the file itself — a review reopened from the catalog, a resume after a
  *  reload, or any .xlsx (KZ-B-25). */
 export async function fetchSourceSamples(datasetId: string): Promise<SourceSamples> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/source-samples`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/source-samples`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'source samples')
@@ -1585,7 +1587,7 @@ export async function saveDisplayMeta(
   datasetId: string,
   edits: DisplayMetaEdit[],
 ): Promise<string[]> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/display-meta`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/display-meta`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ edits }),
@@ -1596,7 +1598,7 @@ export async function saveDisplayMeta(
 
 /** Read what the columns of THIS dataset were settled to mean. */
 export async function fetchColumnMeanings(datasetId: string): Promise<ColumnMeaning[]> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/column-meanings`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/column-meanings`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'column meanings')
@@ -1611,7 +1613,7 @@ export async function saveColumnMeanings(
   datasetId: string,
   meanings: ColumnMeaning[],
 ): Promise<string[]> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/column-meanings`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/column-meanings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ meanings }),
@@ -1642,7 +1644,7 @@ export interface ColumnDecisionResult {
 }
 
 export async function fetchColumnDecisions(datasetId: string): Promise<ColumnDecision[]> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/column-decisions`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/column-decisions`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'column decisions')
@@ -1671,7 +1673,7 @@ export async function saveColumnDecisions(
   const body: Record<string, unknown> = { decisions }
   if (stagingId) body.staging_id = stagingId
   if (withdrawnExclusions.length > 0) body.withdrawn_exclusions = withdrawnExclusions
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/column-decisions`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/column-decisions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify(body),
@@ -1734,7 +1736,7 @@ export interface TrialQueries {
 }
 
 export async function fetchTrialQueries(datasetId: string): Promise<TrialQueries> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/trial-queries`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/trial-queries`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'trial queries')
@@ -1765,7 +1767,7 @@ export interface PublishedNames {
 }
 
 export async function fetchPublishedNames(datasetId: string): Promise<PublishedNames> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/published-names`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/published-names`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'published names')
@@ -1781,7 +1783,7 @@ export async function publishDatasetNames(
   changes: PublishedNameChange[]
   upper_questions?: UpperQuestionsReport
 }> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/publish-names`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/publish-names`, {
     method: 'POST',
     headers: authHeaders(),
   })
@@ -1810,7 +1812,7 @@ export interface RecountMaterials {
  *  the wizard has neither the skeleton nor a readable source when someone asks
  *  to go back to the counting. The server holds both; this fetches them. */
 export async function recountDataset(datasetId: string): Promise<RecountMaterials> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/recount`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/recount`, {
     method: 'POST',
     headers: authHeaders(),
   })
@@ -1864,7 +1866,7 @@ export interface IdMove {
 /** Read before publishing an update: which already-cited ids move, and whether
  *  every one of them can be forwarded (K10 — the consequence is shown first). */
 export async function fetchIdMove(datasetId: string): Promise<IdMove> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/id-move`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/id-move`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'id move')
@@ -1886,7 +1888,7 @@ export interface DatasetProposal {
  * user to recreate instead of reopen).
  */
 export async function fetchProposal(datasetId: string): Promise<DatasetProposal> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/proposal`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/proposal`, {
     headers: authHeaders(),
   })
   if (!res.ok) await throwApiError(res, 'load design')
@@ -1909,7 +1911,7 @@ export interface DesignCheck {
 }
 
 export async function validateDesign(datasetId: string): Promise<DesignCheck> {
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/datasets/${encodeURIComponent(datasetId)}/validate-design`,
     { headers: authHeaders() },
   )
@@ -1918,7 +1920,7 @@ export async function validateDesign(datasetId: string): Promise<DesignCheck> {
   return { issues: data.validation_issues ?? [], advisories: data.advisories ?? [] }
 }
 
-/** Live handle on a subscribed job: `close()` releases the EventSource (the
+/** Live handle on a subscribed job: `close()` releases the stream (the
  *  server-side job keeps running); `cancel()` asks the server to stop the job
  *  (the stream then ends with the terminal `cancelled` event). */
 export interface JobHandle {
@@ -1928,7 +1930,7 @@ export interface JobHandle {
 }
 
 // Shared SSE subscription for background jobs (propose/refine/ingest/discover).
-// Returns a JobHandle whose close() releases the EventSource. Exported so other
+// Returns a JobHandle whose close() releases the stream. Exported so other
 // api modules (crosswalkApi) reuse the reconnect handling below rather than
 // growing a second, subtly different EventSource client.
 export function subscribeJob<T>(
@@ -1946,53 +1948,70 @@ export function subscribeJob<T>(
     onRunning?: (data: Record<string, unknown>) => void
   },
 ): JobHandle {
-  const es = new EventSource(`/api/jobs/${jobId}/stream`)
-  const close = () => es.close()
-
-  es.addEventListener('started', () => {
-    handlers.onPulse?.()
-    handlers.onStatus?.('started')
-  })
-  es.addEventListener('running', (e) => {
-    handlers.onPulse?.()
-    const data = JSON.parse((e as MessageEvent).data)
-    handlers.onRunning?.(data)
-    handlers.onStatus?.(data.message ?? 'running')
-  })
-  // Keep-alive sent every ~15s while the job is idle (a minutes-long LLM call):
-  // no state change — just proof the server and the stream are alive.
-  es.addEventListener('heartbeat', () => handlers.onPulse?.())
-  es.addEventListener('done', (e) => {
-    handlers.onPulse?.()
-    const data = JSON.parse((e as MessageEvent).data)
-    handlers.onDone(data.result as T)
-    close()
-  })
-  // Terminal user-requested cancel: the server stopped the job; the stream ends.
-  es.addEventListener('cancelled', () => {
-    handlers.onPulse?.()
-    if (handlers.onCancelled) handlers.onCancelled()
-    else handlers.onError('cancelled')
-    close()
-  })
-  es.addEventListener('error', (e) => {
-    const msg = (e as MessageEvent).data
-    if (msg) {
-      handlers.onPulse?.()
-      // A server-sent `error` event: the job genuinely failed. Fatal.
-      handlers.onError(JSON.parse(msg).message ?? 'unknown error')
-      close()
-    } else if (es.readyState === EventSource.CLOSED) {
-      // The browser gave up reconnecting — a real, permanent loss.
-      handlers.onError('connection lost')
-      close()
-    }
-    // Otherwise readyState === CONNECTING: a *transient* drop (common on
-    // long-lived SSE through a dev proxy during a multi-minute LLM call). Do
-    // NOT close — let EventSource auto-reconnect. The server's JobManager
+  // `EventSource` はヘッダを足せず、鍵の要る口（P0 Step 4c）に使えない。同じ動き（途中で切れたら
+  // 繋ぎ直し・サーバが毎回最初から再生）の `fetch` のストリームで読む（`sseStream.ts`）。
+  let finished = false
+  const conn: SseConnection = openSse(`/api/jobs/${jobId}/stream`, {
+    onEvent: (name, raw) => {
+      if (finished) return
+      switch (name) {
+        case 'started':
+          handlers.onPulse?.()
+          handlers.onStatus?.('started')
+          break
+        case 'running': {
+          handlers.onPulse?.()
+          const data = JSON.parse(raw)
+          handlers.onRunning?.(data)
+          handlers.onStatus?.(data.message ?? 'running')
+          break
+        }
+        // Keep-alive sent every ~15s while the job is idle (a minutes-long LLM call):
+        // no state change — just proof the server and the stream are alive.
+        case 'heartbeat':
+          handlers.onPulse?.()
+          break
+        case 'done': {
+          handlers.onPulse?.()
+          const data = JSON.parse(raw)
+          handlers.onDone(data.result as T)
+          close()
+          break
+        }
+        // Terminal user-requested cancel: the server stopped the job; the stream ends.
+        case 'cancelled':
+          handlers.onPulse?.()
+          if (handlers.onCancelled) handlers.onCancelled()
+          else handlers.onError('cancelled')
+          close()
+          break
+        case 'error':
+          // A server-sent `error` event: the job genuinely failed. Fatal.
+          if (raw) {
+            handlers.onPulse?.()
+            handlers.onError(JSON.parse(raw).message ?? 'unknown error')
+            close()
+          }
+          break
+        default:
+          break
+      }
+    },
+    // A *transient* drop (common on long-lived SSE through a dev proxy during a
+    // multi-minute LLM call): the stream reconnects by itself. The server's JobManager
     // replays started/running/done on reconnect, so the in-flight job (and its
     // result) is recovered without losing progress or clearing the saved job.
+    // A permanent loss (the server answers non-200, e.g. 401/404) is `onFatal`.
+    onFatal: () => {
+      if (finished) return
+      handlers.onError('connection lost')
+      close()
+    },
   })
+  function close() {
+    finished = true
+    conn.close()
+  }
 
   return { jobId, close, cancel: () => cancelJob(jobId) }
 }
@@ -2020,7 +2039,7 @@ export interface StagedSources {
 export async function stageSources(files: File[]): Promise<StagedSources> {
   const form = new FormData()
   for (const file of files) form.append('files', file)
-  const res = await fetch('/api/staging', { method: 'POST', headers: authHeaders(), body: form })
+  const res = await apiFetch('/api/staging', { method: 'POST', headers: authHeaders(), body: form })
   if (!res.ok) await throwApiError(res, 'staging')
   const body = (await res.json()) as {
     staging_id: string
@@ -2042,7 +2061,7 @@ export async function selectStagingSources(
   stagingId: string,
   sources: string[],
 ): Promise<string[]> {
-  const res = await fetch(`/api/staging/${encodeURIComponent(stagingId)}/sources`, {
+  const res = await apiFetch(`/api/staging/${encodeURIComponent(stagingId)}/sources`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ sources }),
@@ -2063,7 +2082,7 @@ export type StagingLiveness = 'alive' | 'gone' | 'unknown'
 /** Is a remembered staging id still live? (asked on reload before trusting it) */
 export async function stagingAlive(stagingId: string): Promise<StagingLiveness> {
   try {
-    const res = await fetch(`/api/staging/${encodeURIComponent(stagingId)}`)
+    const res = await apiFetch(`/api/staging/${encodeURIComponent(stagingId)}`)
     if (res.ok) return 'alive'
     return res.status === 404 || res.status === 410 ? 'gone' : 'unknown'
   } catch {
@@ -2074,7 +2093,7 @@ export async function stagingAlive(stagingId: string): Promise<StagingLiveness> 
 /** Forget a staged source (a fresh start). Best-effort. */
 export async function unstageSources(stagingId: string): Promise<void> {
   try {
-    await fetch(`/api/staging/${encodeURIComponent(stagingId)}`, {
+    await apiFetch(`/api/staging/${encodeURIComponent(stagingId)}`, {
       method: 'DELETE',
       headers: authHeaders(),
     })
@@ -2328,7 +2347,7 @@ export interface DatasetReshapeLedger {
 
 /** GET /api/staging/{id}/reshape — 表の形画面が開くたびに読む（R12）。 */
 export async function getStagingReshape(stagingId: string): Promise<StagingReshape> {
-  const res = await fetch(`/api/staging/${encodeURIComponent(stagingId)}/reshape`)
+  const res = await apiFetch(`/api/staging/${encodeURIComponent(stagingId)}/reshape`)
   if (!res.ok) await throwApiError(res, 'reshape')
   const body = (await res.json()) as StagingReshape & { source_columns?: Record<string, string[]> }
   return { ...body, sourceColumns: body.source_columns ?? {} }
@@ -2341,7 +2360,7 @@ export async function applyStagingReshape(
   stagingId: string,
   spec: ReshapeSpec,
 ): Promise<AppliedStagingReshape> {
-  const res = await fetch(`/api/staging/${encodeURIComponent(stagingId)}/reshape`, {
+  const res = await apiFetch(`/api/staging/${encodeURIComponent(stagingId)}/reshape`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ spec }),
@@ -2356,7 +2375,7 @@ export async function applyStagingReshape(
 /** DELETE /api/staging/{id}/reshape — 「このまま進む」。適用済みの派生表を
  *  取り消し、raw だけに戻す。 */
 export async function clearStagingReshape(stagingId: string): Promise<ClearedStagingReshape> {
-  const res = await fetch(`/api/staging/${encodeURIComponent(stagingId)}/reshape`, {
+  const res = await apiFetch(`/api/staging/${encodeURIComponent(stagingId)}/reshape`, {
     method: 'DELETE',
     headers: authHeaders(),
   })
@@ -2367,7 +2386,7 @@ export async function clearStagingReshape(stagingId: string): Promise<ClearedSta
 /** GET /api/datasets/{id}/reshape — 公開後の見直し台帳（R18/R19）。台帳を
  *  一度も通らなかったデータセットは 404（呼び出し側で拾う）。 */
 export async function getDatasetReshape(datasetId: string): Promise<DatasetReshapeLedger> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/reshape`)
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/reshape`)
   if (!res.ok) await throwApiError(res, 'reshape')
   return (await res.json()) as DatasetReshapeLedger
 }
@@ -2377,7 +2396,7 @@ export async function putDatasetReshape(
   datasetId: string,
   spec: ReshapeSpec,
 ): Promise<DatasetReshapeLedger> {
-  const res = await fetch(`/api/datasets/${encodeURIComponent(datasetId)}/reshape`, {
+  const res = await apiFetch(`/api/datasets/${encodeURIComponent(datasetId)}/reshape`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ spec }),

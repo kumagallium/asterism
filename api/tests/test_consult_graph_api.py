@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pyoxigraph as ox
 from asterism import crosswalk_runtime, shared_vocab, substrate
+from asterism.records_testing import testing_ticket as _testing_ticket
 from fastapi.testclient import TestClient
 
 from asterism_api import registry
@@ -232,20 +233,26 @@ def test_without_an_ai_it_is_503_and_a_missing_context_is_404_422(tmp_path: Path
     assert llm.calls == []
 
 
-def test_writes_need_the_token_but_a_home_proposal_does_not(tmp_path: Path) -> None:
+def test_every_screen_needs_the_token_and_only_the_token_lets_a_proposal_reach_the_model(
+    tmp_path: Path,
+) -> None:
+    """P0 Step 4c: 鍵なしは home の提案も 401（前は home だけ鍵なしで通った）。
+    鍵つきなら home は通る。"""
     llm = _LLM(json.dumps({"reply": "同じ意味です。", "ops": []}))
     app, _ = _app(tmp_path, llm)
     with TestClient(app, headers=KEY) as anon:  # an AI key, no token
-        r = _propose(anon, "home", {})
-        assert r.status_code == 200 and r.json()["ops"] == []
-        # a theme / dataset proposal hands a draft / a dataset's headings to the model → a token
-        assert _propose(anon, "theme", {"draft_id": "x"}).status_code == 401
-        assert _propose(anon, "dataset", {"dataset_id": "x"}).status_code == 401
-        assert llm.calls == [llm.calls[0]]  # only the home one reached the model
+        screens = (("home", {}), ("theme", {"draft_id": "x"}), ("dataset", {"dataset_id": "x"}))
+        for screen, ctx in screens:
+            assert _propose(anon, screen, ctx).status_code == 401, screen
+        assert llm.calls == []  # 鍵なしの要求はモデルへ届かない
         body = {"screen": "home", "context": {}, "ops": [], "proposal_id": "p"}
         assert anon.post("/api/consult/graph/apply", json=body).status_code == 401
         dismiss = {"screen": "home", "context": {}, "ops": []}
         assert anon.post("/api/consult/graph/dismiss", json=dismiss).status_code == 401
+    with TestClient(app, headers={**_AUTH, **KEY}) as keyed:
+        r = _propose(keyed, "home", {})
+        assert r.status_code == 200 and r.json()["ops"] == []
+        assert len(llm.calls) == 1
 
 
 def test_a_cycle_a_kind_mismatch_and_a_dismissed_line_are_dropped_with_reasons(
@@ -1157,7 +1164,7 @@ def _mint_bare(
     asyncio.run(
         shared_vocab.mint_term(
             _OxClient(store), tmp_path / "registry", slug=slug, kind=kind, label=label,
-            cqs=[], theme_id="th-1", at="2026-10-21T00:00:00+00:00",
+            cqs=[], theme_id="th-1", at="2026-10-21T00:00:00+00:00", ticket=_testing_ticket(),
         )
     )
 

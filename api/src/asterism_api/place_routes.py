@@ -33,8 +33,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from asterism import records
 from asterism.class_schema import class_schema
 from asterism.mapping_ir_read import MappingIRReadError
+from asterism.record_ticket import RecordTicket
 from asterism.rml_validate import RmlValidationError, read_csv_header, validate_rml_design
 from asterism.shape_match import (
     MissingKeyColumnsError,
@@ -60,11 +62,11 @@ from asterism_step0.inspect import inspect_source_set
 from asterism_step0.mapping_ir import MappingIRParseError, parse_mapping_ir
 from asterism_step0.rml_compile import RmlCompileError, compile_mapping_ir
 from asterism_step0.spec_yaml import dump_spec_yaml, load_spec_yaml
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from asterism_api import registry, staging
+from asterism_api import record_tickets, registry, staging
 from asterism_api.main import Settings, _write_credential_ok
 
 __all__ = ["register_place"]
@@ -323,10 +325,10 @@ async def _ingest_own(app: FastAPI, dataset_id: str) -> dict[str, Any]:
     return body
 
 
-async def _promote_own(app: FastAPI, dataset_id: str) -> dict[str, Any]:
-    """既存の ``POST /api/datasets/{id}/promote`` の経路を直接呼ぶ。"""
-    endpoint = _find_endpoint(app, "/api/datasets/{dataset_id}/promote", "POST")
-    response = await endpoint(dataset_id=dataset_id)
+async def _promote_own(app: FastAPI, dataset_id: str, ticket: RecordTicket) -> dict[str, Any]:
+    """既存の ``POST /api/datasets/{id}/promote`` の経路を直接呼ぶ（開いている記録の札を渡す。
+    ルートの認証・札の開閉は通らず、この commit の札に乗る）。"""
+    response = await app.state.promote_dataset_impl(dataset_id, ticket)
     return json.loads(bytes(response.body))
 
 
@@ -436,7 +438,7 @@ def register_place(app: FastAPI, cfg: Settings) -> None:
         return JSONResponse({"items": items})
 
     @app.post("/api/place/commit", dependencies=_write_auth)
-    async def place_commit(body: PlaceCommitBody) -> JSONResponse:
+    async def place_commit(body: PlaceCommitBody, request: Request) -> JSONResponse:
         try:
             sdir, paths = staging.load(cfg.registry_root, body.staging_id)
         except staging.StagingNotFound as exc:
@@ -489,8 +491,12 @@ def register_place(app: FastAPI, cfg: Settings) -> None:
             # ② ingest（既存 job）
             ingest_result = await _ingest_own(app, dataset_id)
 
-            # ③ promote（既存）
-            await _promote_own(app, dataset_id)
+            # ③ promote（既存）。人の操作の札を開き、同じ札で公開を呼ぶ
+            # 置き場の公開は設計が画面に出ない（型の複製）。「人が決めた」確かめを公開の中で宣言する
+            async with record_tickets.person(
+                request, records.ENTRY_TABLE, single_user=cfg.single_user, auto_decide=True
+            ) as ticket:
+                await _promote_own(app, dataset_id, ticket)
         except Exception:
             # 失敗時に registry を汚さない — materialize は検証済みだが、ingest/
             # promote がここで失敗すれば作りかけのデータセットを消してから

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Phase 1+ Option B entrypoint for self-built togomcp container.
 #
-# 1. Oxigraph (compose service "oxigraph", port 7878) が ready になるまで待つ
+# 1. OXIGRAPH_HOST の先（port 7878）が開くまで待つ。compose では外側の読むだけの中継 "oxigraph"
+#    （/query だけを返し、api の戸口へ流す。外側が出来るまでは 503「準備中」を返すが、ポートは開く）
 # 2. **overlay** を作る: togomcp package の data/ デフォルトを /var/togomcp-overlay
 #    にコピーし、その上に bind mount /data/togomcp_overlay の差分を被せる
 #    (我々の mie/starrydata.yaml と resources/endpoints.csv だけを差し替え)

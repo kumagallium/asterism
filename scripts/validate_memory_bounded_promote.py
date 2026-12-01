@@ -18,7 +18,7 @@ import asyncio
 import time
 from pathlib import Path
 
-from asterism import substrate
+from asterism import record_store, substrate
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 
 DATASET_ID = "validate"
@@ -79,7 +79,8 @@ async def main() -> int:
         # (2) the NEW promote = one control-graph flag write. O(1), memory-flat.
         _marker("promote_flag_start")
         tp = time.time()
-        await substrate.mark_graph_promoted(client, canonical_iri)
+        async with record_store.machine_ticket(client, "script") as ticket:
+            await substrate.mark_graph_promoted(client, canonical_iri, ticket=ticket)
         _marker(f"promote_flag_done in {time.time() - tp:.3f}s")
 
         # confirm it is now citable + the data is all there

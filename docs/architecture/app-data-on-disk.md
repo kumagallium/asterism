@@ -58,7 +58,7 @@ UI の「（このブラウザ内に保存）」は正直な表示で、中身�
 - `isTauri()` で分けると、手元で `asterism-local` を起動してブラウザで見ている人が
   恩恵を受けられず、逆にデスクトップ版から共有サーバに繋いだ場合に**他人に見える**
   場所へ書いてしまう。**サーバに申告させる**のが正しい境界。
-- 申告は `GET /api/appdata/info` → `{"single_user": bool, "home": str|null}`。
+- 申告は `GET /api/appdata/info` → `{"single_user": bool, "home": str|null}`。`home`（データの置き場の絶対パス）を返すので、P0 Step 4c から鍵が要る（デスクトップでは loopback の要求に鍵が足されるので、画面・curl とも鍵は要らない。サーバの形は鍵つき）。
   単一ユーザーでないときは `info` 以外のすべてが 404（共有 api の挙動は不変）。
 
 ### D2. ディスク上の形＝1 会話 1 ファイル（Graphium と同じ）

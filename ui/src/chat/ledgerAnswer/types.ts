@@ -41,7 +41,8 @@ export interface LedgerAnswer {
   items: LedgerItem[]
   /** 全数（`items` は先頭 50 件まで）。 */
   items_total: number
-  unconfirmed: { source: string; key: string }[]
+  /** 名前が出たか（`named`）と関係（`rel`・`from`・`to`）は、足すだけの欄。古い控えには無い（`no-fingerprint` になる）。 */
+  unconfirmed: { source: string; key: string; named?: boolean; rel?: string; from?: string; to?: string }[]
   unconfirmed_count: number
   confirmed_count: number
   /** 確認ボタンでは確認できない関係（同じ 2 語に関係が複数）。古い形には無い（空・0）。 */
@@ -88,7 +89,12 @@ export function ledgerOf(v: unknown): LedgerAnswer | null {
     unconfirmed: arr(v.unconfirmed)
       .filter(isObj)
       .filter((u) => typeof u.key === 'string' && typeof u.source === 'string')
-      .map((u) => ({ source: str(u.source), key: str(u.key) })),
+      .map((u) => ({
+        source: str(u.source),
+        key: str(u.key),
+        ...(typeof u.named === 'boolean' ? { named: u.named } : {}),
+        ...(typeof u.rel === 'string' && typeof u.from === 'string' && typeof u.to === 'string' ? { rel: u.rel, from: u.from, to: u.to } : {}),
+      })),
     unconfirmed_count: num(v.unconfirmed_count),
     confirmed_count: num(v.confirmed_count),
     conflicts: arr(v.conflicts)

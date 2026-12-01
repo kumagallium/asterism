@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { authHeaders } from '../../authToken'
 
+import { apiFetch } from '../../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 /** 取り込み元の問い 1 つ（名前 `lq_…` を `ask_ledger` で送ると、AI を使わずに答えが返る）。 */
@@ -70,7 +71,7 @@ export function normalizeLedgerQuestions(body: unknown): LedgerQuestions {
 }
 
 export async function fetchLedgerQuestions(lang: 'ja' | 'en'): Promise<LedgerQuestions> {
-  const res = await fetch(`${API_BASE}/api/knowledge-questions?lang=${lang}`, { headers: authHeaders() })
+  const res = await apiFetch(`${API_BASE}/api/knowledge-questions?lang=${lang}`, { headers: authHeaders() })
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   return normalizeLedgerQuestions(await res.json())
 }

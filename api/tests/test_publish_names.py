@@ -21,6 +21,7 @@ import httpx
 import pytest
 from asterism import substrate
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+from asterism.records import RECORDS_GRAPH
 from fastapi.testclient import TestClient
 
 from asterism_api import registry
@@ -148,7 +149,10 @@ class _Store:
     def handler(self, request: httpx.Request) -> httpx.Response:
         body = request.content.decode("utf-8")
         if request.url.path == "/update":
-            self.updates.append(body)
+            # 記録のグラフ（確かめ・まとまりの記録）と、外側へ写すグラフの変わった印への書き込みは、
+            # 公開した名前の更新ではない
+            if f"<{RECORDS_GRAPH}>" not in body and "graph/outer-marks" not in body:
+                self.updates.append(body)
             if self.refuse_updates:
                 return httpx.Response(400, text="parse error")
             return httpx.Response(204)
@@ -409,7 +413,9 @@ def test_publish_names_records_nothing_when_the_store_refuses(tmp_path: Path) ->
         r = client.post(f"/api/datasets/{meta['id']}/publish-names")
         assert r.status_code == 502, r.text
         assert r.json()["detail"]["code"] == "dataset.names_write_failed"
-        assert len(store.updates) == 1
+        # 外側へ写す ontology への書き込みは、変わった印の更新が先に流れる。ストアが全部の更新を断る
+        # と、印が先に断られ、名前の更新そのものは送られない（どちらにしても何も書かれない）
+        assert store.updates == []
         after = registry.load_dataset(tmp_path / "registry", meta["id"])["meta"]
         assert "names_published_at" not in after
 

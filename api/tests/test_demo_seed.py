@@ -86,7 +86,9 @@ def _patch_success_pipeline(
         assert staged_iri == _STAGED_IRI
         return {"predicates": {"reuse": [], "new": []}, "classes": {"reuse": [], "new": []}}
 
-    async def fake_promote_to_canonical(client: Any, dataset_key: str, staged_graph: str) -> None:
+    async def fake_promote_to_canonical(
+        client: Any, dataset_key: str, staged_graph: str, **kw: Any
+    ) -> None:
         recorder.calls.append("promote_to_canonical")
         assert staged_graph == _STAGED_IRI
 

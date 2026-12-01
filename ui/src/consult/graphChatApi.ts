@@ -21,6 +21,7 @@ import {
 } from '../themes/consultGraphApi'
 import { ThemesApiError } from '../themes/themesApi'
 
+import { apiFetch } from '../apiFetch'
 const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').replace(/\/+$/, '')
 
 export type ChatScreen = 'home' | 'dataset'
@@ -52,7 +53,7 @@ export async function proposeOnScreen(
   lang: string,
   creds: LlmCredentials | null,
 ): Promise<GraphProposal> {
-  const res = await fetch(`${API_BASE}/api/consult/graph`, {
+  const res = await apiFetch(`${API_BASE}/api/consult/graph`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...llmHeaders(creds), ...authHeaders() },
     body: JSON.stringify({ screen, context, messages: messages.slice(-12), lang }),
@@ -101,7 +102,7 @@ function linesOf(raw: unknown): AppliedLine[] {
 
 /** 「そう」。選んだ ops だけを送れる。来歴は AI の提案を人が受けた（drafted_by=ai）。 */
 export async function applyOnScreen(a: ApplyOnScreenArgs): Promise<ApplyOnScreenResult> {
-  const res = await fetch(`${API_BASE}/api/consult/graph/apply`, {
+  const res = await apiFetch(`${API_BASE}/api/consult/graph/apply`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({
@@ -126,7 +127,7 @@ export async function dismissOnScreen(
   context: WorkspaceContext,
   ops: GraphOp[],
 ): Promise<number> {
-  const res = await fetch(`${API_BASE}/api/consult/graph/dismiss`, {
+  const res = await apiFetch(`${API_BASE}/api/consult/graph/dismiss`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ screen, context, ops }),
@@ -182,7 +183,7 @@ export async function suggestQuestions(
   creds: LlmCredentials | null,
   screen: QuestionScreen = 'dataset',
 ): Promise<QuestionSuggestion[]> {
-  const res = await fetch(`${API_BASE}/api/consult/suggest-questions`, {
+  const res = await apiFetch(`${API_BASE}/api/consult/suggest-questions`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...llmHeaders(creds), ...authHeaders() },
     body: JSON.stringify({

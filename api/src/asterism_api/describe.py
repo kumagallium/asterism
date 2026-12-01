@@ -36,8 +36,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from asterism import substrate
-from asterism.oxigraph_client import OxigraphClient
+from asterism import outer_errors, substrate
 
 __all__ = [
     "ID_MOVED_PREDICATE",
@@ -161,6 +160,15 @@ _TEXT: dict[str, dict[str, str]] = {
         "err_title": "いま開けません",
         "err_heading": "いま一時的に読み込めませんでした",
         "err_body": "少し待ってから、もう一度開いてください。",
+        "np_title": "準備中です",
+        "np_heading": "公開データの準備をしています",
+        "np_body": (
+            "公開済みデータを読める状態にしている最中です。"
+            "少し待ってから、もう一度開いてください。"
+        ),
+        "nc_title": "公開データを読み出せません",
+        "nc_heading": "公開データを読み出せません",
+        "nc_body": outer_errors.CLOSED_BODY_JA,
     },
     "en": {
         "brand": "Asterism",
@@ -220,15 +228,33 @@ _TEXT: dict[str, dict[str, str]] = {
         "err_title": "Cannot open right now",
         "err_heading": "This could not be loaded right now",
         "err_body": "Please wait a moment and open it again.",
+        "np_title": "Getting ready",
+        "np_heading": "The published data is being prepared",
+        "np_body": (
+            "The published data is being made readable. "
+            "Please wait a moment and open it again."
+        ),
+        "nc_title": "Published data unavailable",
+        "nc_heading": "The published data cannot be read",
+        "nc_body": outer_errors.CLOSED_BODY_EN,
     },
 }
+
+
+#: 言語は、この表の**定数**だけを使う（要求の値をそのまま HTML・URL・辞書の鍵に入れない）
+_LANG_CANON: dict[str, str] = {"ja": "ja", "en": "en"}
+
+
+def canon_lang(lang: str | None) -> str:
+    """知らない言語（要求の値）は ``ja``。返すのは定数だけ（``<html lang>`` や href に入る値）。"""
+    return _LANG_CANON.get((lang or "").lower(), "ja")
 
 
 def pick_language(explicit: str | None, accept_language: str | None) -> str:
     """``?lang=`` wins, then ``Accept-Language``, then Japanese (§1 of the UI
     guidelines: Japanese-first)."""
-    if explicit and explicit.lower() in LANGUAGES:
-        return explicit.lower()
+    if explicit and explicit.lower() in _LANG_CANON:
+        return _LANG_CANON[explicit.lower()]
     for part in (accept_language or "").split(","):
         tag = part.split(";", 1)[0].strip().lower()
         if tag.startswith("en"):
@@ -239,7 +265,7 @@ def pick_language(explicit: str | None, accept_language: str | None) -> str:
 
 
 def _t(lang: str) -> dict[str, str]:
-    return _TEXT.get(lang, _TEXT["ja"])
+    return _TEXT[canon_lang(lang)]
 
 
 def shared_terms_label(lang: str) -> str:
@@ -247,10 +273,19 @@ def shared_terms_label(lang: str) -> str:
     return _t(lang)["shared_terms"]
 
 
+#: Turtle・SPARQL の ``<…>`` の中に使えない文字（``IRIREF`` の決まり）と制御文字・空白
+_IRI_FORBIDDEN = re.compile(r'[\x00-\x20<>"{}|^`\\\x7f]')
+
+
+def turtle_iri_ok(iri: str) -> bool:
+    """``<iri>`` として Turtle・SPARQL に書いても、``<…>`` を抜けない IRI か。"""
+    return _IRI_FORBIDDEN.search(iri) is None
+
+
 def valid_iri(iri: str) -> bool:
     """Only absolute http(s) IRIs are dereferenceable here (matches what the
     pipeline mints; also keeps injection surface at zero — see ``_ref``)."""
-    return bool(_ABSOLUTE_IRI.match(iri)) and "<" not in iri and ">" not in iri
+    return bool(_ABSOLUTE_IRI.match(iri)) and turtle_iri_ok(iri)
 
 
 def _ref(iri: str) -> str:
@@ -263,31 +298,47 @@ def _named_clause(graphs: list[str]) -> str:
     return "\n".join(f"FROM NAMED <{g}>" for g in graphs)
 
 
-def description_queries(iri: str, graphs: list[str]) -> tuple[str, str]:
+#: 戸口越しのとき、``GRAPH ?g`` を「公開中の版・ontology」だけに絞る（戸口の名前つきの範囲は、
+#: meta・moved・語彙・目録も含むので、今までの答え＝版と ontology だけ、に合わせる）
+_SCOPED_FILTER = (
+    f'FILTER(STRSTARTS(STR(?g), "{substrate.CANONICAL_GRAPH_BASE}") '
+    f'|| STRSTARTS(STR(?g), "{substrate.ONTOLOGY_GRAPH_BASE}"))'
+)
+
+
+def _dataset(graphs: list[str] | None) -> tuple[str, str]:
+    """``(FROM NAMED の並び, GRAPH ?g の絞り)``。``graphs`` が ``None`` は戸口越し
+    （範囲は戸口が決める・問いに ``FROM`` は書けない）で、``GRAPH ?g`` を版・ontology に絞る。"""
+    if graphs is None:
+        return "", _SCOPED_FILTER + " "
+    return _named_clause(graphs), ""
+
+
+def description_queries(iri: str, graphs: list[str] | None) -> tuple[str, str]:
     """The two SELECTs backing the HTML view (outbound / inbound), each row
     carrying its source graph so provenance stays visible."""
-    named = _named_clause(graphs)
+    named, flt = _dataset(graphs)
     outbound = (
         f"SELECT ?p ?o ?g\n{named}\n"
-        f"WHERE {{ GRAPH ?g {{ {_ref(iri)} ?p ?o }} }}\n"
+        f"WHERE {{ GRAPH ?g {{ {_ref(iri)} ?p ?o }} {flt}}}\n"
         f"ORDER BY ?p ?o LIMIT {OUTBOUND_LIMIT + 1}"
     )
     inbound = (
         f"SELECT ?s ?p ?g\n{named}\n"
-        f"WHERE {{ GRAPH ?g {{ ?s ?p {_ref(iri)} }} }}\n"
+        f"WHERE {{ GRAPH ?g {{ ?s ?p {_ref(iri)} }} {flt}}}\n"
         f"ORDER BY ?s ?p LIMIT {INBOUND_LIMIT + 1}"
     )
     return outbound, inbound
 
 
-def label_query(terms: list[str], graphs: list[str]) -> str:
+def label_query(terms: list[str], graphs: list[str] | None) -> str:
     """One round-trip that pulls the human name of every IRI the page shows.
 
     The labels already exist in the merged scope (``ontology_projection`` writes
     ``rdfs:label`` for classes and properties), so showing them is deterministic
     — no model is asked to name anything.
     """
-    named = _named_clause(graphs)
+    named, flt = _dataset(graphs)
     values = " ".join(_ref(t) for t in terms)
     preds = " ".join(_ref(p) for p in _LABEL_PREDICATES)
     return (
@@ -295,23 +346,24 @@ def label_query(terms: list[str], graphs: list[str]) -> str:
         f"WHERE {{ VALUES ?t {{ {values} }}\n"
         f"VALUES ?lp {{ {preds} }}\n"
         f"GRAPH ?g {{ ?t ?lp ?l }}\n"
+        f"{flt}"
         f"FILTER(isLiteral(?l)) }}\n"
         f"LIMIT {len(terms) * len(_LABEL_PREDICATES)}"
     )
 
 
-def turtle_queries(iri: str, graphs: list[str]) -> tuple[str, str]:
+def turtle_queries(iri: str, graphs: list[str] | None) -> tuple[str, str]:
     """The two CONSTRUCTs backing the machine (Turtle) view. Concatenating the
     two documents is valid Turtle (re-declared prefixes and duplicate triples
     are both legal)."""
-    named = _named_clause(graphs)
+    named, flt = _dataset(graphs)
     outbound = (
         f"CONSTRUCT {{ {_ref(iri)} ?p ?o }}\n{named}\n"
-        f"WHERE {{ GRAPH ?g {{ {_ref(iri)} ?p ?o }} }} LIMIT {OUTBOUND_LIMIT}"
+        f"WHERE {{ GRAPH ?g {{ {_ref(iri)} ?p ?o }} {flt}}} LIMIT {OUTBOUND_LIMIT}"
     )
     inbound = (
         f"CONSTRUCT {{ ?s ?p {_ref(iri)} }}\n{named}\n"
-        f"WHERE {{ GRAPH ?g {{ ?s ?p {_ref(iri)} }} }} LIMIT {INBOUND_LIMIT}"
+        f"WHERE {{ GRAPH ?g {{ ?s ?p {_ref(iri)} }} {flt}}} LIMIT {INBOUND_LIMIT}"
     )
     return outbound, inbound
 
@@ -334,18 +386,26 @@ def _label_terms(iri: str, outbound: list[dict], inbound: list[dict]) -> list[st
     return list(seen)[:LABEL_TERM_LIMIT]
 
 
-async def fetch_description(
-    client: OxigraphClient, iri: str
-) -> dict[str, Any] | None:
-    """Everything the HTML view needs, or None when the published scope holds
-    nothing about the IRI (callers map that to 404)."""
-    graphs = sorted(
+async def describe_graphs(client: Any) -> list[str]:
+    """The graphs a description may cite: published canonical + ontology graphs. Through the
+    door (``client.scoped``) the door decides the scope and this is just the names it shows."""
+    return sorted(
         set(await substrate.canonical_graphs(client))
         | set(await substrate.ontology_graphs(client))
     )
+
+
+async def fetch_description(
+    client: Any, iri: str
+) -> dict[str, Any] | None:
+    """Everything the HTML view needs, or None when the published scope holds
+    nothing about the IRI (callers map that to 404)."""
+    graphs = await describe_graphs(client)
     if not graphs:
         return None
-    q_out, q_in = description_queries(iri, graphs)
+    # 戸口越しのときは、範囲は戸口が決める（問いに FROM NAMED は書けない）
+    q_graphs = None if getattr(client, "scoped", False) is True else graphs
+    q_out, q_in = description_queries(iri, q_graphs)
     outbound = _rows(await client.sparql_select(q_out))
     inbound = _rows(await client.sparql_select(q_in))
     if not outbound and not inbound:
@@ -369,7 +429,7 @@ async def fetch_description(
     terms = _label_terms(iri, outbound, inbound)
     labels: dict[str, list[dict[str, str]]] = {}
     if terms:
-        for row in _rows(await client.sparql_select(label_query(terms, graphs))):
+        for row in _rows(await client.sparql_select(label_query(terms, q_graphs))):
             entry = {
                 "value": row["l"]["value"],
                 "lang": row["l"].get("xml:lang", "") or "",
@@ -466,12 +526,11 @@ def _iri_cell(iri: str, ctx: _Ctx, *, force_link: bool = False) -> str:
     """One IRI cell: its human name, linked only when this install can answer."""
     inner = _term_name(iri, ctx)
     title = html.escape(iri, quote=True)
-    if force_link or _is_local(iri, ctx.bases):
+    # リンクにするのは http／https の IRI だけ（``javascript:`` などは、リンクにせず文字として出す）
+    if (force_link or _is_local(iri, ctx.bases)) and _ABSOLUTE_IRI.match(iri):
         href = html.escape(_urlquote(iri), quote=True)
-        return (
-            f'<a href="/describe?iri={href}&amp;lang={ctx.lang}" '
-            f'title="{title}">{inner}</a>'
-        )
+        lang_q = html.escape(canon_lang(ctx.lang), quote=True)
+        return f'<a href="/describe?iri={href}&amp;lang={lang_q}" title="{title}">{inner}</a>'
     return f'<span title="{title}">{inner}</span>'
 
 
@@ -596,8 +655,9 @@ _PAGE_STYLE = """
 
 def _shell(*, lang: str, title: str, body: str, script: str = "") -> str:
     tail = f"<script>{script}</script>" if script else ""
+    lang_attr = html.escape(canon_lang(lang), quote=True)
     return f"""<!DOCTYPE html>
-<html lang="{lang}">
+<html lang="{lang_attr}">
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -896,8 +956,13 @@ def moved_turtle(iri: str, targets: list[str]) -> str:
     of a v1→v2→v3 chain are not echoed: they name graphs that no longer exist, so
     forwarding a client to them would just move the dead end.
     """
+    if not turtle_iri_ok(iri):
+        raise ValueError("iri cannot be written as a Turtle IRI")
+    # ``<…>`` を抜ける文字を含む IRI は書かない（Turtle の決まり）
     return "".join(
-        f"<{iri}> <{ID_MOVED_PREDICATE}> <{target}> .\n" for target in targets
+        f"<{iri}> <{ID_MOVED_PREDICATE}> <{target}> .\n"
+        for target in targets
+        if turtle_iri_ok(target)
     )
 
 
@@ -928,8 +993,8 @@ def render_moved(
         )
     heading = t["moved_heading_one"] if len(targets) == 1 else t["moved_heading_many"]
     items = "".join(
-        f'<li><a href="/describe?iri={html.escape(target, quote=True)}'
-        f'&amp;lang={html.escape(lang, quote=True)}">'
+        f'<li><a href="/describe?iri={html.escape(_urlquote(target), quote=True)}'
+        f'&amp;lang={html.escape(canon_lang(lang), quote=True)}">'
         f"<code>{html.escape(target)}</code></a></li>"
         for target in targets
     )
@@ -965,6 +1030,31 @@ def render_bad_request(iri: str | None, *, lang: str = "ja") -> str:
         heading=t["bad_heading"],
         body_text=t["bad_body"],
         iri=iri if iri and len(iri) <= 2048 else None,
+    )
+
+
+#: 待っても開かない状態の語（``/health`` の ``outer_store``）。この語のときは「準備中」とは言わない
+CLOSED_STATES = outer_errors.CLOSED_STATES
+
+
+def render_not_ready(*, lang: str = "ja", state: str | None = None) -> str:
+    """503 body for a browser: the outer store is not ready (準備中). 待っても開かない状態
+    （``CLOSED_STATES``）のときは、別の文（状態の語を小さく添える）。"""
+    t = _t(lang)
+    if state in CLOSED_STATES:
+        return _message_page(
+            lang=lang,
+            page_title=t["nc_title"],
+            heading=t["nc_heading"],
+            body_text=f'{t["nc_body"]} {state}',
+            iri=None,
+        )
+    return _message_page(
+        lang=lang,
+        page_title=t["np_title"],
+        heading=t["np_heading"],
+        body_text=t["np_body"],
+        iri=None,
     )
 
 

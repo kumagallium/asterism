@@ -19,6 +19,9 @@ from pathlib import Path
 from asterism import confirmed_store as cs
 from asterism import knowledge_bundle as kb
 from asterism import pair_relations as pr
+from asterism import record_store, records
+from asterism.outer_mirror import OuterWithdrawError
+from asterism.record_ticket import RecordTicket
 from fastapi import FastAPI
 
 from asterism_api import registry
@@ -62,6 +65,7 @@ async def sync_ledger(
     *,
     focus: Iterable[str] = (),
     save: bool = True,
+    ticket: RecordTicket | None = None,
 ) -> tuple[dict, dict]:
     """1 回分（最大 50 件）を置いて、台帳に結果を写して保存する。
 
@@ -86,11 +90,27 @@ async def sync_ledger(
             await asyncio.to_thread(pr.save_ledger, root, new, at=datetime.now(UTC).isoformat())
 
     try:
-        async with _lock(app):
-            new, rep = await cs.sync(
-                client, root, ledger, copy, claim_graph=graph, focus=focus_keys,
-                title=(meta.get("knowledge_source") or {}).get("title"), save=_save,
-            )
+        # 記録の札: 知識の同期は機械の処理（置く線と ``kt_`` の語は人が見ていない）。
+        # 札はここで開いて閉じる（置かれているかの写しは閉じるときに行う）
+        # 人の札の中から呼ばれたとき（確認の口）は、その札の中で ``machine-added`` として置く
+        # （押した組の線は呼び手が ``declared`` に直す。同期が置くほかの組の線は ``machine-added``）
+        if ticket is not None:
+            async with _lock(app):
+                with ticket.origin_as(records.ORIGIN_MACHINE_ADDED):
+                    new, rep = await cs.sync(
+                        client, root, ledger, copy, claim_graph=graph, focus=focus_keys,
+                        title=(meta.get("knowledge_source") or {}).get("title"), save=_save,
+                        ticket=ticket,
+                    )
+        else:
+            async with _lock(app), record_store.machine_ticket(
+                client, records.ENTRY_KNOWLEDGE, origin=records.ORIGIN_MACHINE_ADDED
+            ) as own:
+                new, rep = await cs.sync(
+                    client, root, ledger, copy, claim_graph=graph, focus=focus_keys,
+                    title=(meta.get("knowledge_source") or {}).get("title"), save=_save,
+                    ticket=own,
+                )
         out = rep.summary()
         mine = [f for f in out["failed"] if f["key"] in set(focus_keys)]
         out["backlog_failed"] = len(out["failed"]) - len(mine)
@@ -98,6 +118,8 @@ async def sync_ledger(
         out["remaining"] = rep.remaining
         out["attempted"] = rep.attempted
         return new, out
+    except OuterWithdrawError:
+        raise  # 外側から外せなかった: 握らず上げる（route は 503）。内側は外していない（外側が先）
     except Exception:
         logger.warning("knowledge store: could not place confirmed relations", exc_info=True)
         return ledger, {**_EMPTY, "error": True}
@@ -106,7 +128,8 @@ async def sync_ledger(
 async def catch_up(app: FastAPI, root: Path, source: str, dataset_id: str) -> dict:
     """台帳の確認済みのうち、ストアに置いていない件（14e-1 で先に付けた確認）を、試す件が無くなる
     まで（1 回 50 件を最大 :data:`_MAX_ROUNDS` 回）追い付かせる。呼び手が取り込み元を押さえている
-    前提。落ちても例外にしない（返りの ``error``）。"""
+    前提。落ちても例外にしない（返りの ``error``）。ただし外側から外せなかった
+    （``OuterWithdrawError``）ときは握らず上げる。裏の仕事の呼び手が警告して次回に回す。"""
     total = {"placed": 0, "removed": 0, "failed": [], "backlog_failed": 0}
     try:
         src = registry.source_dir(root, dataset_id)

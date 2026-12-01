@@ -1,0 +1,42 @@
+# 外側の読むだけの中継（P0 Step 4b・ADR proposal-confirmation-model.md §14）。
+#
+# nginx のテンプレート（公式 image が ${DOOR_HOST} を起動時に置き換える）。
+#
+# 今までの名前 `oxigraph`（ポート 7878）で、`/query` だけを返す。問いは api の戸口
+# （/outer/query）へそのまま流す。**ここは問いを読まない・外側の Oxigraph へは届かない**
+# （問いの検査・読み範囲・更新の拒否は、戸口がする）。`/query` 以外（/update・/store・/ など）は
+# 404、GET と POST 以外は拒否する。togomcp など「ホストとポート」だけを受ける外の部品は、
+# 今までの名前のまま、読むだけになる。
+server {
+    listen 7878;
+    # Docker の DNS（api がまだ起きていなくても、起動で落ちない）
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    client_max_body_size 64k;
+    charset utf-8;
+
+    # api が落ちている・まだ起きていない間（中継が自分で作る 502／503／504）は、nginx の HTML の誤りでなく、
+    # 戸口の「準備中」と同じ形の 503 の JSON を返す（外の読み手が、準備中と同じに扱える）。api の戸口が
+    # 返した 503／504 の JSON は、そのまま通す（``proxy_intercept_errors`` は付けない）。
+    error_page 502 503 504 = @not_ready;
+
+    location = /query {
+        limit_except GET POST { deny all; }
+        set $door "${DOOR_HOST}";
+        proxy_pass http://$door/outer/query$is_args$args;
+        proxy_http_version 1.1;
+        proxy_set_header Host $door;
+        proxy_set_header Connection "";
+        proxy_read_timeout 90s;
+    }
+
+    location @not_ready {
+        default_type application/json;
+        add_header Retry-After 5 always;
+        add_header X-Content-Type-Options nosniff always;
+        return 503 '{"detail":{"code":"outer_store.not_ready","message":"外側のストアは準備中です。出来てから、もう一度お試しください"}}';
+    }
+
+    location / {
+        return 404;
+    }
+}

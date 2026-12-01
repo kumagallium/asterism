@@ -34,7 +34,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from asterism import relation_catalog, substrate
+from asterism import outer_marks, relation_catalog, substrate
+from asterism import record_ticket as _rt
 from asterism.crosswalk import XW
 from asterism.crosswalk_runtime import (
     ALIGN_RELATIONS,
@@ -711,6 +712,7 @@ async def mint_term(
     theme_id: str | None = None,
     role: str | None = None,
     role_by: str | None = None,
+    ticket: _rt.RecordTicket,
 ) -> dict:
     """Mint ``sv:<slug>`` (ADR §2.1, 改訂 design.md §15.2 / 利用者裁定 2026-10-20):
 
@@ -736,7 +738,10 @@ async def mint_term(
     ``role_by`` の既定は ``"human"``。違えば ``ValueError``。
 
     Everything that can be refused is checked before the first write. Returns the
-    :class:`SharedTerm` as a dict."""
+    :class:`SharedTerm` as a dict.
+
+    ``ticket`` (必須) — 記録の札。置いた語を札に知らせる。"""
+    ticket = _rt.require_ticket(ticket, "mint_term")
     iri = term_iri(slug)
     if role is not None:
         if role not in ROLES:
@@ -812,17 +817,21 @@ async def mint_term(
     # Order: files first (scaffold + CQ upsert), then the store INSERT. If the INSERT
     # fails the CQs just written are taken back out by name, so a retry is not a
     # TermExists and no CQ outlives a term that was never minted.
+    ticket.touch(_rt.KIND_TERMS)  # 最初の書き込みの前に
     _scaffold(root)
     if tools:  # theme_id 付きで問い 0 件の語は、書くツールが無い（要因の概念）
         _write_cq_tools(root, tools)
     try:
-        await client.sparql_update(
-            f"INSERT DATA {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ {' . '.join(triples)} }} }}"
+        await outer_marks.write_update(
+            client,
+            f"INSERT DATA {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ {' . '.join(triples)} }} }}",
+            [SHARED_VOCAB_GRAPH],
         )
     except BaseException:
         if tools:
             remove_registry_query_tools_by_name(root, REGISTRY_ID, [t["name"] for t in tools])
         raise
+    ticket.note_placed(_rt.term_fact(iri, term.label), "")
     await recompute_wired(client, root)
     out = asdict(term)
     out["aliases"] = list(term.aliases)
@@ -900,7 +909,13 @@ async def _read_terms(client: Any) -> list[SharedTerm]:
 
 
 async def set_term_role(
-    client: Any, slug: str, role: str | None, *, at: str, by: str = "human"
+    client: Any,
+    slug: str,
+    role: str | None,
+    *,
+    at: str,
+    by: str = "human",
+    ticket: _rt.RecordTicket,
 ) -> dict:
     """語の役割の札を置き換える（``role=None`` で外す）。
 
@@ -909,7 +924,11 @@ async def set_term_role(
       に無い・``by`` が :data:`ROLE_BY` に無い・``at`` が ISO でない。
 
     札を変えても、既にある線は調べ直さない（外すのは人）。更新後の :class:`SharedTerm` を
-    dict で返す。"""
+    dict で返す。
+
+    ``ticket`` (必須) — 記録の札。役割の札は属性で語の集合は変えない（触った種類だけ知らせる）。"""
+    ticket = _rt.require_ticket(ticket, "set_term_role")
+    ticket.touch(_rt.KIND_TERMS)
     iri = term_iri(slug)
     if role is not None and role not in ROLES:
         raise ValueError(f"role must be one of {ROLES}: {role!r}")
@@ -928,13 +947,16 @@ async def set_term_role(
         f"DELETE WHERE {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ <{iri}> <{XW}roleAt> ?o }} }}"
     )
     if role is None:
-        await client.sparql_update(clear)
+        await outer_marks.write_update(client, clear, [SHARED_VOCAB_GRAPH], outer_first=True)
     else:
-        await client.sparql_update(
+        await outer_marks.write_update(
+            client,
             f"{clear} ;"
             f"INSERT DATA {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ "
             f"<{iri}> <{XW}role> {_lit(role)} . <{iri}> <{XW}roleBy> {_lit(by)} . "
-            f'<{iri}> <{XW}roleAt> "{at}"^^<{_XSD}dateTime> }} }}'
+            f'<{iri}> <{XW}roleAt> "{at}"^^<{_XSD}dateTime> }} }}',
+            [SHARED_VOCAB_GRAPH],
+            outer_removal=clear,  # 先に流すのは消す部分だけ
         )
     now = next(t for t in await _read_terms(client) if t.iri == iri)
     out = asdict(now)
@@ -1111,12 +1133,17 @@ async def list_terms(client: Any, root: Path | str) -> list[dict]:
     return out
 
 
-async def remove_term(client: Any, root: Path | str, slug: str) -> None:
+async def remove_term(
+    client: Any, root: Path | str, slug: str, *, ticket: _rt.RecordTicket
+) -> None:
     """Withdraw a minted term. Refused (:class:`TermHasLines`) while ANY alignment
     line touches it. Its CQs go with it: a tool whose only term this is is deleted, a
     tool over several terms is NOT edited (that would leave a question whose shape no
     longer matches its query): a term such a question uses cannot be withdrawn
-    (:class:`TermHasLines`, "問い『…』が使っています") until the question goes."""
+    (:class:`TermHasLines`, "問い『…』が使っています") until the question goes.
+
+    ``ticket`` (必須) — 記録の札。外した語を札に知らせる。"""
+    ticket = _rt.require_ticket(ticket, "remove_term")
     iri = term_iri(slug)
     if not await _ask(client, f"ASK {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ <{iri}> ?p ?o }} }}"):
         raise TermNotFound(f"{slug!r} という用語はありません")
@@ -1130,9 +1157,14 @@ async def remove_term(client: Any, root: Path | str, slug: str) -> None:
         for_terms = {str(x) for x in (tool.get("for_terms") or [])}
         if iri in for_terms and len(for_terms) >= 2:
             raise TermHasLines(f"問い『{tool.get('title') or tool.get('name')}』が使っています")
-    await client.sparql_update(
-        f"DELETE WHERE {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ <{iri}> ?p ?o }} }}"
+    ticket.touch(_rt.KIND_TERMS)  # 最初の書き込みの前に
+    await outer_marks.write_update(
+        client,
+        f"DELETE WHERE {{ GRAPH <{SHARED_VOCAB_GRAPH}> {{ <{iri}> ?p ?o }} }}",
+        [SHARED_VOCAB_GRAPH],
+        outer_first=True,  # 外す向き: 外側が先。外せなければ操作も失敗
     )
+    ticket.note_removed(_rt.term_fact(iri), "")
     kept = [t for t in existing if iri not in [str(x) for x in (t.get("for_terms") or [])]]
     if kept != existing:
         _save_cq_tools(root, kept)

@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Tests for ``asterism.sky_view.sky_view``（契約 pr2-contract.md §A・§C）。
 
 実物の ``pyoxigraph.Store`` と、registry の実ファイル（meta.json・query_tools.yaml・
@@ -22,6 +23,7 @@ from asterism.crosswalk_runtime import (
     assert_alignment,
     save_config,
 )
+from asterism.records_testing import testing_ticket as _testing_ticket
 from asterism.shared_vocab import CQSpec
 from asterism.sky_view import questions_of_term, sky_view
 
@@ -104,7 +106,7 @@ async def _publish(client: _Client, did: str, ttl: str, *, version: int = 1) -> 
     """版 graph にデータを入れて promoted にする（live を指す）。"""
     data = substrate.versioned_graph_iri(did, version)
     client.load(data, ttl)
-    await substrate.mark_graph_promoted(client, substrate.canonical_graph_iri(did), live_graph=data)
+    await substrate.mark_graph_promoted(client, substrate.canonical_graph_iri(did), live_graph=data, ticket=_testing_ticket())
 
 
 _STATIONS_A = (
@@ -166,13 +168,13 @@ async def _world(tmp_path: Path) -> tuple[_Client, Path]:
         label="場所",
         label_en="Place",
         cqs=[CQSpec("場所は、どのデータセットに何件あるか", "count")],
-        at=AT_TERM,
+        at=AT_TERM, ticket=_testing_ticket(),
     )
     place = shared_vocab.term_iri("place")
-    await assert_alignment(client, STATION, place, "subClassOf", at=AT_LINE_1)
-    await assert_alignment(client, place, SITE, "equivalentClass", at=AT_LINE_1)
-    await assert_alignment(client, place, PLACE_STD, "equivalentClass", at=AT_LINE_2)
-    await assert_alignment(client, OBSERVATION, WX + "Reading", "equivalentClass", at=AT_LINE_2)
+    await assert_alignment(client, STATION, place, "subClassOf", at=AT_LINE_1, ticket=_testing_ticket())
+    await assert_alignment(client, place, SITE, "equivalentClass", at=AT_LINE_1, ticket=_testing_ticket())
+    await assert_alignment(client, place, PLACE_STD, "equivalentClass", at=AT_LINE_2, ticket=_testing_ticket())
+    await assert_alignment(client, OBSERVATION, WX + "Reading", "equivalentClass", at=AT_LINE_2, ticket=_testing_ticket())
     await shared_vocab.recompute_wired(client, root)
 
     # ハブ（視点）: registry の項目・設定・hub graph（per-link の記録つき）
@@ -208,7 +210,7 @@ async def _world(tmp_path: Path) -> tuple[_Client, Path]:
         "r:hub-1 a xw:Place .\nr:link-1 a xw:CrosswalkLink ; prov:wasGeneratedBy r:run-1 .\n"
         "r:run-1 a prov:Activity .\n",
     )
-    await substrate.mark_graph_promoted(client, HUB_GRAPH)
+    await substrate.mark_graph_promoted(client, HUB_GRAPH, ticket=_testing_ticket())
     return client, root
 
 
@@ -372,10 +374,10 @@ async def test_only_a_same_as_line_to_a_standard_counts_as_matching_it(tmp_path:
         kind="class",
         label="地域",
         cqs=[CQSpec("地域は何件か", "count")],
-        at=AT_TERM,
+        at=AT_TERM, ticket=_testing_ticket(),
     )
     region = shared_vocab.term_iri("region")
-    await assert_alignment(client, region, PLACE_STD, "isPartOf", at=AT_LINE_2)  # 一致ではない
+    await assert_alignment(client, region, PLACE_STD, "isPartOf", at=AT_LINE_2, ticket=_testing_ticket())  # 一致ではない
     out = await sky_view(client, root)
     by_slug = {t["slug"]: t for t in out["terms"]}
     assert by_slug["region"]["standard"] is None
@@ -503,7 +505,7 @@ async def test_a_term_with_no_lines_still_appears_and_questions_need_it(tmp_path
         kind="property",
         label="速さ",
         cqs=[CQSpec("速さの値は、どのデータセットにいくつあるか", "values")],
-        at="2026-10-14T00:00:00+00:00",
+        at="2026-10-14T00:00:00+00:00", ticket=_testing_ticket(),
     )
     await shared_vocab.recompute_wired(client, root)
     out = await sky_view(client, root)
@@ -557,12 +559,12 @@ async def test_knowledge_questions_and_term_to_term_lines(tmp_path: Path) -> Non
     names = (("thermal", "熱伝導率"), ("grain", "粒界散乱"), ("lattice", "格子熱伝導率"))
     for slug, label in names:
         await shared_vocab.mint_term(
-            client, root, slug=slug, kind="property", label=label, cqs=[], theme_id="heat", at=at
+            client, root, slug=slug, kind="property", label=label, cqs=[], theme_id="heat", at=at, ticket=_testing_ticket()
         )
     thermal, grain, lattice = (shared_vocab.term_iri(s) for s in ("thermal", "grain", "lattice"))
-    await assert_alignment(client, grain, thermal, "lowers", at=at, reason="粒界で散乱される")
-    await assert_alignment(client, lattice, thermal, "isPartOf", at=at)
-    await assert_alignment(client, thermal, grain, "subPropertyOf", at=at)  # 知識の線ではない
+    await assert_alignment(client, grain, thermal, "lowers", at=at, reason="粒界で散乱される", ticket=_testing_ticket())
+    await assert_alignment(client, lattice, thermal, "isPartOf", at=at, ticket=_testing_ticket())
+    await assert_alignment(client, thermal, grain, "subPropertyOf", at=at, ticket=_testing_ticket())  # 知識の線ではない
     await shared_vocab.recompute_wired(client, root)
     name = "kq_thermal_factors_lowers"
     (root / "vocab-shared" / "themes.json").write_text(
@@ -630,11 +632,11 @@ async def test_new_experiment_relations_flow_into_edges(tmp_path: Path) -> None:
     ):
         await shared_vocab.mint_term(
             client, root, slug=slug, kind="class", label=label, cqs=[], theme_id="exp", at=at,
-            role=role,
+            role=role, ticket=_testing_ticket(),
         )  # fmt: skip
     arc, mg, pellet = (shared_vocab.term_iri(s) for s in ("arc", "mg2si", "pellet"))
-    await assert_alignment(client, arc, mg, "makes", at=at)
-    await assert_alignment(client, pellet, mg, "competesWith", at=at)  # 並べ替えられて 1 本
+    await assert_alignment(client, arc, mg, "makes", at=at, ticket=_testing_ticket())
+    await assert_alignment(client, pellet, mg, "competesWith", at=at, ticket=_testing_ticket())  # 並べ替えられて 1 本
     out = await sky_view(client, root)
     got = {(e["from"], e["to"], e["relation"]) for e in out["edges"]}
     lo, hi = sorted([mg, pellet])

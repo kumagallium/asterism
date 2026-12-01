@@ -501,14 +501,16 @@ async def test_write_metadata_graph_drops_then_posts() -> None:
     n = await m.write_metadata_graph(client, dataset_id, graph)
 
     assert n == len(graph)
-    assert len(client.updates) == 1
-    assert "DROP" in client.updates[0]
-    assert substrate.meta_graph_iri(dataset_id) in client.updates[0]
+    # 外側へ写す物なので、変わった印の更新（書く前と後）が挟まる。印以外の更新は DROP の 1 つ
+    updates = [u for u in client.updates if "outer-marks" not in u]
+    assert len(updates) == 1
+    assert "DROP" in updates[0]
+    assert substrate.meta_graph_iri(dataset_id) in updates[0]
     assert len(client.posts) == 1
     payload, graph_iri = client.posts[0]
     assert graph_iri == substrate.meta_graph_iri(dataset_id)
     # DROP happened before the POST (order matters: replace, not append).
-    assert client.updates[0] and client.posts
+    assert updates[0] and client.posts
 
     reloaded = m.graph_from_turtle(payload.decode("utf-8"))
     projected = m.project_mie_document(reloaded, dataset_id)
@@ -537,7 +539,7 @@ async def test_write_metadata_graph_wraps_post_failure_after_drop_succeeded() ->
         await m.write_metadata_graph(client, dataset_id, graph)
 
     # The DROP itself did happen (that's exactly the dangerous case).
-    assert len(client.updates) == 1
+    assert len([u for u in client.updates if "outer-marks" not in u]) == 1
     err = excinfo.value
     assert err.dataset_id == dataset_id
     assert err.graph_iri == substrate.meta_graph_iri(dataset_id)

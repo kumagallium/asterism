@@ -32,6 +32,7 @@
     "unknown": "This row cannot be confirmed in its current state.",
     "pair_has_relation": "These two terms already have a relation. Mark that one \"not so\" first.",
     "cycle": "It would make a loop, so it cannot be confirmed.",
+    "changed": "The relation has changed. Please make the answer again.",
     "stale": "It was already in that state (changed by another action).",
     "other": "Could not be confirmed."
   }
