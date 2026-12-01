@@ -18,6 +18,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[2]
 
 #: 外側の部品（外側のストアだけを読む）のモジュール
@@ -198,3 +200,52 @@ def test_check_3_catches_a_planted_import() -> None:
     assert forbidden_imports("import asterism_mcp", fb) == ["asterism_mcp"]
     assert forbidden_imports("def f():\n    from asterism_mcp import server", fb)
     assert forbidden_imports("from asterism.answer_tools import schema_summary", fb) == []
+
+
+# --- 推移（実際に import して、読み込まれたモジュールを見る） -----------------------------------
+
+#: 外側の部品を import しても、読み込まれてはならないモジュール（別名・再輸出越し・importlib・
+#: import の鎖のどれで届いても、ここで拾う）
+FORBIDDEN_LOADED = (
+    "asterism.store_inner",
+    "asterism.store_copy",
+    "asterism.oxigraph_client",
+    "asterism.outer_mirror",
+)
+OUTER_PART_MODULES = (
+    "asterism_mcp",
+    "asterism_mcp.server",
+    "asterism_mcp.tools",
+    "asterism.store_outer",
+    "asterism.agent_bundle",
+    "asterism.catalog",
+    "asterism.evidence",
+    "asterism.knowledge",
+    "asterism.answer_tools",
+)
+
+
+def _loaded_after_import(module: str, extra: str = "") -> list[str]:
+    import subprocess
+    import sys
+
+    code = (
+        f"import sys, importlib\n{extra}\nimportlib.import_module({module!r})\n"
+        f"print(','.join(m for m in {list(FORBIDDEN_LOADED)!r} if m in sys.modules))"
+    )
+    out = subprocess.run(
+        [sys.executable, "-I", "-W", "ignore", "-c", code], capture_output=True, text=True, timeout=120
+    )
+    assert out.returncode == 0, out.stderr[-500:]
+    return [m for m in out.stdout.strip().split(",") if m]
+
+
+@pytest.mark.parametrize("module", OUTER_PART_MODULES)
+def test_importing_an_outer_part_never_loads_the_inner_or_raw_clients(module: str) -> None:
+    assert _loaded_after_import(module) == []
+
+
+def test_the_loaded_modules_check_catches_a_chain() -> None:
+    """わざと壊して落ちる: 禁じたモジュールを間接に import する物（別名・importlib の文字列連結）を拾う。"""
+    extra = "n = 'asterism.' + 'store' + '_copy'\nimportlib.import_module(n)"
+    assert "asterism.store_copy" in _loaded_after_import("asterism.catalog", extra)

@@ -89,12 +89,7 @@ _NOT_HUB_FILTER: Final[str] = (
 Row = tuple[str, str, str]
 
 
-class OuterMirrorError(RuntimeError):
-    """外側へ合わせられなかった。"""
-
-
-class OuterWithdrawError(OuterMirrorError):
-    """外す向きで、外側から外せなかった（呼び手の操作も失敗にする）。"""
+from asterism.outer_errors import OuterMirrorError, OuterWithdrawError  # noqa: E402  再輸出
 
 
 class _Reader(Protocol):

@@ -20,12 +20,14 @@ togomcp・MCP フロントなど）が受け取れるのは、この型だけ（
 from __future__ import annotations
 
 import json
-from typing import Any, Final, Protocol
+from typing import TYPE_CHECKING, Any, Final, Protocol
 
 import httpx
 
-from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from asterism.store_role import ROLE_OUTER, ask_via_select, ensure_seal
+
+if TYPE_CHECKING:  # 生のクライアントは、直に問う作り方（写す役・束の手元のストア）の中だけで読み込む
+    from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 
 #: 戸口の返事に付く印（api の ``outer_door.DOOR_HEADER`` と同じ）。単体の MCP は、最初の問いで
 #: これを確かめ、無ければ答えを使わない（生の Oxigraph・内側のストアにつないだときの取り違え）。
@@ -153,6 +155,8 @@ class OuterStore:
         印が無くて空のストア（写す役がまだ印を付けていない）は通す。データがあって印が無い・
         内側の印があるストアは、閉じて失敗する。
         """
+        from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+
         client = OxigraphClient(config or OxigraphConfig(base_url=url))
         try:
             await ensure_seal(client, ROLE_OUTER, write=False, label="外側のストア")
@@ -165,6 +169,8 @@ class OuterStore:
     def raw(cls, url: str) -> OuterStore:
         """URL の外側のストアへ直に問う（印は確かめない）。束の手元のストア（``asterism-agent serve``
         が起こす・戸口を持たない）専用。アプリの外側のストアには使わない（戸口越しで読む）。"""
+        from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
+
         return cls(OxigraphClient(OxigraphConfig(base_url=url)))
 
     @classmethod

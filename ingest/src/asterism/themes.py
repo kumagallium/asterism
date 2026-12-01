@@ -57,7 +57,7 @@ from asterism.crosswalk_runtime import (
     remove_alignment,
     remove_evidence,
 )
-from asterism.outer_mirror import OuterWithdrawError
+from asterism.outer_errors import OuterWithdrawError
 from asterism.query_tools import remove_registry_query_tools_by_name
 from asterism.shared_vocab import CQSpec, SharedTerm, normalize_label
 
