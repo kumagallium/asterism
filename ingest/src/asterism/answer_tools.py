@@ -1227,12 +1227,128 @@ def _attach_label_value(item: dict[str, Any], key: str, labels: dict[str, str]) 
 # aggregate, or a numeric relation in FILTER/HAVING. Untyped literals compare as
 # text under all of them ("9.4" > "100.0"), and that is the failure this guard
 # exists for (ADR numeric-literal-typing.md).
-_COMPARE_CONSTRUCTS = re.compile(
-    r"\bORDER\s+BY\b|\b(?:MAX|MIN|AVG|SUM)\s*\(|\bHAVING\b|[<>]=?",
-    re.IGNORECASE,
-)
-_QUERY_VAR = re.compile(r"[?$](\w+)")
+#
+# The query is split into words by ``asterism.sparql_canon`` (comments, strings and IRIs
+# are separate tokens), NOT by regular expressions over the caller's text: the previous
+# regexes stacked ``.*?`` and ``\s+`` and were quadratic on long inputs (CodeQL
+# py/polynomial-redos; the caller's query reaches this through the MCP ``sparql_query``).
+_QUERY_VAR_NAME = re.compile(r"[?$](\w+)")
+_COMPARE_HINT = re.compile(r"[<>]=?|ORDER|MAX|MIN|AVG|SUM|HAVING", re.IGNORECASE)
+_AGG_WORDS = frozenset({"max", "min", "avg", "sum"})
+#: 助言の関数が読む字句の数の上限（超えたら何も言わない）
+_ADVICE_MAX_TOKENS = 50_000
 _NUMERIC_TEXT = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
+def _advice_tokens(query: str) -> list[tuple[str, str]] | None:
+    """問いを ``(kind, text)`` の列にする（空白は除く・IRI は ``<>``）。読めない形は ``None``
+    （この関数は助言で守りではない。警告なしで返す）。"""
+    from asterism.sparql_canon import CanonError, canonicalize
+
+    try:
+        canon = canonicalize(query, max_tokens=_ADVICE_MAX_TOKENS, max_depth=10_000)
+    except (CanonError, RecursionError):
+        return None
+    return [
+        ("iri", "<>") if t.kind == "iri" else (t.kind, t.text)
+        for t in canon.tokens
+        if t.kind != "ws"
+    ]
+
+
+def _word(tok: tuple[str, str], *names: str) -> bool:
+    return tok[0] == "word" and ":" not in tok[1] and tok[1].lower() in names
+
+
+def _has_compare_construct(toks: list[tuple[str, str]]) -> bool:
+    """``ORDER BY``・集計の呼び・``HAVING``・``<``／``>``（IRI も ``<>`` として数える）。"""
+    for i, tok in enumerate(toks):
+        if tok[0] == "iri" or (tok[0] == "punct" and tok[1] in "<>"):
+            return True
+        if _word(tok, "having"):
+            return True
+        nxt = toks[i + 1] if i + 1 < len(toks) else ("", "")
+        if _word(tok, "order") and _word(nxt, "by"):
+            return True
+        if _word(tok, *_AGG_WORDS) and nxt == ("punct", "("):
+            return True
+    return False
+
+
+def _vars_in(toks: list[tuple[str, str]]) -> set[str]:
+    out: set[str] = set()
+    for kind, text in toks:
+        if kind == "var":
+            m = _QUERY_VAR_NAME.fullmatch(text)
+            if m:
+                out.add(m.group(1))
+    return out
+
+
+def _until(toks: list[tuple[str, str]], start: int, stop_words: tuple[str, ...]) -> int:
+    j = start
+    while j < len(toks) and not _word(toks[j], *stop_words):
+        j += 1
+    return j
+
+
+def _compared_variables(toks: list[tuple[str, str]]) -> set[str]:
+    """前の実装（正規表現）と同じ範囲の変数を、字句の上で拾う。
+
+    ``ORDER BY`` から ``LIMIT``／``OFFSET`` まで・集計の ``(...)`` の中（最初の ``)`` まで）・
+    ``HAVING`` から ``ORDER``／``LIMIT`` まで・比べる印か語を含む ``FILTER(...)``
+    （最初の ``)`` まで）。
+    ``(集計(...) AS ?x)`` の別名も。"""
+    mentioned: set[str] = set()
+    n = len(toks)
+    i = 0
+    while i < n:  # 前から順に、重ならない範囲を取る（正規表現の finditer と同じ）
+        tok = toks[i]
+        nxt = toks[i + 1] if i + 1 < n else ("", "")
+        if _word(tok, "order") and _word(nxt, "by"):
+            end = _until(toks, i + 2, ("limit", "offset"))
+            mentioned |= _vars_in(toks[i + 2 : end])
+            i = end + 1  # 終わりの語も食う（前の実装の正規表現と同じ）
+        elif _word(tok, *_AGG_WORDS) and nxt == ("punct", "("):
+            end = i + 2
+            while end < n and toks[end] != ("punct", ")"):
+                end += 1
+            mentioned |= _vars_in(toks[i + 2 : end])
+            i = min(end + 1, n)
+        elif _word(tok, "having"):
+            end = _until(toks, i + 1, ("order", "limit"))
+            mentioned |= _vars_in(toks[i + 1 : end])
+            # 終わりの語（ORDER・LIMIT）も食う。続く ``BY ?k`` は ORDER BY として拾わない
+            i = end + 1
+        elif _word(tok, "filter") and nxt == ("punct", "("):
+            end = i + 2
+            while end < n and toks[end] != ("punct", ")"):
+                end += 1
+            span = toks[i : min(end + 1, n)]
+            if _COMPARE_HINT.search("".join(t[1] for t in span)):
+                mentioned |= _vars_in(toks[i + 2 : end])
+            i = min(end + 1, n)
+        else:
+            i += 1
+    # `(MAX(?i) AS ?m)`: the aggregate is over ?i, but what comes back is ?m —
+    # judge the alias, since that is the value the caller will present.
+    for i in range(n - 6):
+        if (
+            toks[i] == ("punct", "(")
+            and _word(toks[i + 1], *_AGG_WORDS)
+            and toks[i + 2] == ("punct", "(")
+        ):
+            j = i + 3
+            while j < n and toks[j] != ("punct", ")"):
+                j += 1
+            if (
+                j + 3 < n
+                and _word(toks[j + 1], "as")
+                and toks[j + 2][0] == "var"
+                and toks[j + 3] == ("punct", ")")
+            ):
+                mentioned |= _vars_in([toks[j + 2]])
+    return mentioned
 
 
 def untyped_numeric_warnings(query: str, columns: list[str], rows: list[dict]) -> list[dict]:
@@ -1253,33 +1369,13 @@ def untyped_numeric_warnings(query: str, columns: list[str], rows: list[dict]) -
     no claim). One warning per variable, machine-readable ``kind`` + the human
     sentence, so both an LLM tool loop and a UI strip can carry it.
     """
-    # IRIs first: `<…/ontology#intensity>` holds a `#`, and a plain "strip to
-    # end of line" would swallow the ORDER BY after it (the real query shape).
-    # We never need the IRI text here — only clauses and ?variables.
-    stripped = re.sub(r"#.*", "", re.sub(r"<[^>\s]*>", "<>", query or ""))
-    if not rows or not _COMPARE_CONSTRUCTS.search(stripped):
+    toks = _advice_tokens(query or "")
+    if not rows or toks is None or not _has_compare_construct(toks):
         return []
     # Variables that appear anywhere the comparison happens: after ORDER BY,
     # inside an aggregate, in HAVING, or on either side of a relation. Cheap
     # over-approximation: every var in those clauses' text.
-    mentioned: set[str] = set()
-    for m in re.finditer(
-        r"\bORDER\s+BY\b(.*?)(?:\bLIMIT\b|\bOFFSET\b|$)|"
-        r"\b(?:MAX|MIN|AVG|SUM)\s*\(([^)]*)\)|"
-        r"\bHAVING\b(.*?)(?:\bORDER\b|\bLIMIT\b|$)|"
-        r"\bFILTER\s*\((.*?)\)",
-        stripped,
-        re.IGNORECASE | re.DOTALL,
-    ):
-        for group in m.groups():
-            if group and re.search(r"[<>]=?|ORDER|MAX|MIN|AVG|SUM|HAVING", m.group(0), re.I):
-                mentioned.update(_QUERY_VAR.findall(group))
-    # `(MAX(?i) AS ?m)`: the aggregate is over ?i, but what comes back is ?m —
-    # judge the alias, since that is the value the caller will present.
-    for m in re.finditer(
-        r"\(\s*(?:MAX|MIN|AVG|SUM)\s*\([^)]*\)\s+AS\s+[?$](\w+)\s*\)", stripped, re.I
-    ):
-        mentioned.add(m.group(1))
+    mentioned = _compared_variables(toks)
     if not mentioned:
         return []
     out: list[dict] = []
