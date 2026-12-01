@@ -43,6 +43,7 @@ import httpx
 from asterism import chat_sessions, documents, record_store, records, shared_vocab
 from asterism.class_schema import class_labels
 from asterism.mapping_ir_read import read_mapping_ir
+from asterism.outer_mirror import OuterWithdrawError
 from asterism.record_ticket import RecordTicket, carry_headers
 
 from asterism_api import chat_paper, chat_turns, registry
@@ -1384,6 +1385,8 @@ async def run_document_attach(
                     dismissed=shared_vocab.load_dismissed(root),
                     at=datetime.now(UTC).isoformat(), lang=lang, label=str(st.get("name") or ""),
                 )  # fmt: skip
+            except OuterWithdrawError:
+                raise  # 外側から外せなかった: 握らず上げる（503）
             except Exception:
                 logger.warning("paper propose: could not apply", exc_info=True)
                 turn["reply"]["notes"] = [

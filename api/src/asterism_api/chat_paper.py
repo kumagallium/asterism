@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from asterism import documents as doc
 from asterism import graph_diff, relation_catalog, shared_vocab, substrate, themes
+from asterism.outer_mirror import OuterWithdrawError
 from asterism.paper_sections import _heading_key, _is_abstract, _is_conclusion
 from asterism.shared_vocab import SharedTerm
 from asterism_step0.paper_propose import PaperProposeError, propose_paper_relations
@@ -754,6 +755,8 @@ async def mark_supports(client: Any, ops: list[dict]) -> list[dict]:
                         if mine and mine <= have:
                             continue  # 新しく付く根拠が無い — 承認しても何も変わらないので外す
                         o = {**o, "supports": True}
+                except OuterWithdrawError:
+                    raise  # 外側から外せなかった: 握らず上げる（503）
                 except Exception:
                     logger.warning("paper propose: supports check failed", exc_info=True)
         out.append(o)
@@ -811,6 +814,8 @@ async def make_proposal(
         }  # fmt: skip
     except PaperProposeError as exc:
         logger.warning("paper propose: shape refused: %s", exc)
+    except OuterWithdrawError:
+        raise  # 外側から外せなかった: 握らず上げる（503）
     except Exception:
         logger.warning("paper propose failed", exc_info=True)
     return {"ok": False}

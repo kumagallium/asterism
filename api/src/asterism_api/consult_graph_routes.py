@@ -57,6 +57,7 @@ from asterism import (
 from asterism import record_ticket as rt
 from asterism.grounding import term_display_name
 from asterism.mapping_ir_read import MappingIRView, read_mapping_ir
+from asterism.outer_mirror import OuterWithdrawError
 from asterism_step0.graph_propose import (
     GraphDiffError,
     propose_graph_diff,
@@ -261,6 +262,8 @@ def register_consult_graph(
     async def _terms() -> list[shared_vocab.SharedTerm]:
         try:
             return await shared_vocab._read_terms(_client())
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise HTTPException(502, f"shared vocab read failed: {exc}") from exc
 
@@ -963,6 +966,8 @@ def register_consult_graph(
                 elif msg == "self relation":
                     reason = "same"
                 drop(plan, reason)
+            except OuterWithdrawError:
+                raise  # 外側から外せなかった: 握らず上げる（503）
             except Exception as exc:
                 logger.warning("consult graph: alignment write failed", exc_info=True)
                 raise HTTPException(502, f"alignment write failed: {exc}") from exc
@@ -970,6 +975,8 @@ def register_consult_graph(
             # 語の「答えるデータセット数」・知識の件数を数え直す（線が変わったので）
             try:
                 await shared_vocab.recompute_wired(client, cfg.registry_root)
+            except OuterWithdrawError:
+                raise  # 外側から外せなかった: 握らず上げる（503）
             except Exception:
                 logger.warning("consult graph: recompute_wired failed", exc_info=True)
         dropped.sort(key=lambda d: d["index"])

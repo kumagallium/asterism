@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from asterism import substrate
 from asterism.crosswalk_runtime import BATCH_MAX, REASON_MAX, assert_alignment
 from asterism.mapping_ir_read import BUILTIN_PREFIXES, MappingIRView, expand, read_mapping_ir
+from asterism.outer_mirror import OuterWithdrawError
 from asterism.record_ticket import RecordTicket, require_ticket
 from asterism.records import ORIGIN_MACHINE_ADDED
 from fastapi import FastAPI, HTTPException
@@ -322,6 +323,8 @@ async def apply_upper(
                 results[k] = {"applied_at": now}
             except ValueError as exc:  # 閉じた規則で断られた（cycle など）
                 results[k] = {"skipped": str(exc)}
+            except OuterWithdrawError:
+                raise  # 外側から外せなかった: 握らず上げる（503）
             except Exception as exc:  # ストアの失敗 — 項目には何も書かず、次の公開で再試行
                 logger.warning("upper: assert failed for %s", dataset_id, exc_info=True)
                 report["warnings"].append(f"線を書けませんでした ({item['subject']}): {exc}")
@@ -348,6 +351,8 @@ async def apply_upper(
                 )
         if changed:
             registry.write_artifact(registry_root, dataset_id, "upper.json", dump_upper(latest))
+    except OuterWithdrawError:
+        raise  # 外側から外せなかった: 握らず上げる（503）
     except Exception as exc:  # 公開は止めない
         logger.warning("upper: apply failed for %s", dataset_id, exc_info=True)
         report["warnings"].append(f"当てはめの線を書けませんでした: {exc}")

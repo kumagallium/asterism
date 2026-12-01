@@ -45,6 +45,7 @@ from asterism.crosswalk_runtime import (
     remove_alignment,
 )
 from asterism.knowledge_bundle import KN_NS, KnowledgeCopy
+from asterism.outer_mirror import OuterWithdrawError
 from asterism.themes import ThemeError, _match_existing, load_themes_file, relation_predicate
 
 logger = logging.getLogger(__name__)
@@ -440,6 +441,8 @@ async def apply(
         try:
             await remove_alignment(client, line[0], line[2], line[1], ticket=ticket)
             rep.removed.append(_line_str(line))
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:
             logger.warning("confirmed_store: could not remove a line", exc_info=True)
 
@@ -463,6 +466,8 @@ async def apply(
             rep.minted.append(m.slug)
         except sv.TermExists:
             pass
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:
             logger.warning("confirmed_store: could not mint a term", exc_info=True)
             bad_terms.add(m.slug)
@@ -506,6 +511,8 @@ async def apply(
             }
         except ValueError as exc:
             failed[p.key] = _reason_of(exc)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:
             logger.warning("confirmed_store: could not place a line", exc_info=True)
             failed[p.key] = "error"
@@ -535,6 +542,8 @@ async def apply(
             pass
         except sv.TermHasLines:
             pass
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:
             logger.warning("confirmed_store: could not remove a term", exc_info=True)
     if rep.placed or rep.removed:

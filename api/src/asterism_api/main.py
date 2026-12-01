@@ -12666,6 +12666,8 @@ def build_app(
             return True
         try:
             await shared_vocab.recompute_wired(client, cfg.registry_root)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:
             logger.warning("wired.json の数え直しに失敗しました", exc_info=True)
             return False
@@ -12753,6 +12755,8 @@ def build_app(
             if msg == "self relation":
                 raise HTTPException(422, "自分自身には結べません") from exc
             raise HTTPException(400, msg) from exc  # bad relation / non-IRI term
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:  # surface a store error
             raise HTTPException(502, f"alignment failed: {exc}") from exc
 

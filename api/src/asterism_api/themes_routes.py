@@ -41,6 +41,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from asterism import chat_sessions, knowledge, records, shared_vocab, themes
+from asterism.outer_mirror import OuterWithdrawError
 from asterism_step0.theme_propose import (
     ThemeDraftError,
     propose_theme_draft,
@@ -308,6 +309,8 @@ def register_themes(
                 "direction": sel.get("direction"),
             }
             return await knowledge.knowledge_answer(_client(), spec)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:
             logger.warning("knowledge question failed", exc_info=True)
             return {"items": [], "count": 0, "op": sel.get("op"), "target": None,
@@ -324,6 +327,8 @@ def register_themes(
             data = themes.ensure_migrated(cfg.registry_root, at=_now())
         try:
             rows = await shared_vocab.list_terms(_client(), cfg.registry_root)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             logger.warning("themes list failed", exc_info=True)
             raise HTTPException(502, f"shared vocab read failed: {exc}") from exc
@@ -453,6 +458,8 @@ def register_themes(
         known_terms, known_standards)``（``existing`` は後処理の照合に使う ``SharedTerm``）。"""
         try:
             existing = await shared_vocab._read_terms(_client())
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise HTTPException(502, f"shared vocab read failed: {exc}") from exc
         terms = (
@@ -630,6 +637,8 @@ def register_themes(
         （ja / en / 別名・部分一致は当てない）。``use`` は機械の勧め。"""
         try:
             existing = await shared_vocab._read_terms(_client())
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise HTTPException(502, f"shared vocab read failed: {exc}") from exc
         out = await asyncio.to_thread(
@@ -754,6 +763,8 @@ def register_themes(
             raise HTTPException(404, "テーマがありません")
         try:
             terms = await shared_vocab._read_terms(_client())
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise HTTPException(502, f"shared vocab read failed: {exc}") from exc
         by_slug = {t.slug: t for t in terms}
@@ -947,6 +958,8 @@ def register_themes(
                 await _drop_kept(declared, result, ticket)
         except themes.ThemeError as exc:
             raise _fail(exc) from exc
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             logger.warning("theme removal failed", exc_info=True)
             raise HTTPException(502, f"theme removal failed: {exc}") from exc
@@ -962,6 +975,8 @@ def register_themes(
             raise HTTPException(404, "テーマがありません")
         try:
             rows = await shared_vocab.list_terms(_client(), cfg.registry_root)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise HTTPException(502, f"shared vocab read failed: {exc}") from exc
         tools = shared_vocab.read_registry_raw_tools(cfg.registry_root, shared_vocab.REGISTRY_ID)

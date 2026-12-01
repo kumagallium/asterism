@@ -3011,6 +3011,8 @@ async def _term_name(client: Any, slug: str) -> str:
     try:
         iri = shared_vocab.term_iri(slug)
         return next((t.label for t in await shared_vocab._read_terms(client) if t.iri == iri), slug)
+    except OuterWithdrawError:
+        raise  # 外側から外せなかった: 握らず上げる（503）
     except Exception:
         return slug
 
@@ -3020,6 +3022,8 @@ async def _line_name(client: Any, ln: dict, lg: str) -> str:
     rel = graph_diff.PRED_TO_REL.get(str(ln.get("relation")))
     try:
         names = {t.iri: t.label for t in await shared_vocab._read_terms(client)}
+    except OuterWithdrawError:
+        raise  # 外側から外せなかった: 握らず上げる（503）
     except Exception:
         names = {}
 
@@ -3335,6 +3339,8 @@ async def revert_confirmed(
             themes._save_themes(root, data)
     try:
         await shared_vocab.recompute_wired(client, root, at=at)
+    except OuterWithdrawError:
+        raise  # 外側から外せなかった: 握らず上げる（503）
     except Exception:
         logger.warning("chat revert: recompute_wired failed", exc_info=True)
 

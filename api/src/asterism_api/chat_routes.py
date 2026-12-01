@@ -335,6 +335,8 @@ def register_chat(
     async def _terms() -> list[shared_vocab.SharedTerm]:
         try:
             return await shared_vocab._read_terms(_client())
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise HTTPException(502, f"shared vocab read failed: {exc}") from exc
 
@@ -1415,6 +1417,8 @@ def register_chat(
                 return _revert_failed(session, target, lang, failed)
             try:
                 await shared_vocab.recompute_wired(_client(), root, at=_now())
+            except OuterWithdrawError:
+                raise  # 外側から外せなかった: 握らず上げる（503）
             except Exception:
                 logger.warning("chat revert: recompute_wired failed", exc_info=True)
             saved = chat_sessions.save_session(root, session)
@@ -1466,6 +1470,8 @@ def register_chat(
             raise _refused(exc) from exc
         except HTTPException:
             raise
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:  # ストアの書き込みの失敗
             logger.warning("chat revert confirmed failed", exc_info=True)
             # 線は外れたかもしれない: 確かめを消さず書きかけで残し、起動時の片づけが

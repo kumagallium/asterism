@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from asterism import grounding, record_store, records, shared_vocab, substrate
 from asterism import record_ticket as rt
+from asterism.outer_mirror import OuterWithdrawError
 from asterism.query_tools import read_registry_raw_tools, upsert_registry_query_tools_by_name
 from asterism.shared_vocab import CQSpec, SharedTerm
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -168,6 +169,8 @@ def register_vocab(
     async def vocab_shared_list() -> JSONResponse:
         try:
             terms = await shared_vocab.list_terms(_client(), cfg.registry_root)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             logger.warning("vocab list failed", exc_info=True)
             raise HTTPException(502, f"shared vocab read failed: {exc}") from exc
@@ -207,6 +210,8 @@ def register_vocab(
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:  # TermError も含む（問い無し・op 不一致・slug/kind 不正）
             raise HTTPException(422, str(exc)) from exc
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:  # surface a store error
             logger.warning("vocab mint failed", exc_info=True)
             raise HTTPException(502, f"shared vocab write failed: {exc}") from exc
@@ -237,6 +242,8 @@ def register_vocab(
             raise HTTPException(404, str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             logger.warning("vocab role failed", exc_info=True)
             raise HTTPException(502, f"shared vocab write failed: {exc}") from exc
@@ -257,6 +264,8 @@ def register_vocab(
             raise HTTPException(409, str(exc)) from exc
         except ValueError as exc:  # slug の形が不正 / yaml が読めない
             raise HTTPException(422, str(exc)) from exc
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             logger.warning("vocab remove failed", exc_info=True)
             raise HTTPException(502, f"shared vocab write failed: {exc}") from exc
@@ -290,6 +299,8 @@ def register_vocab(
             )
         try:
             m = await shared_vocab.upper_map(_client())
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise HTTPException(502, f"upper map failed: {exc}") from exc
         mapped = (m["classes"] if is_class else m["properties"]).get(str(subject), str(subject))
@@ -326,6 +337,8 @@ def register_vocab(
             raise HTTPException(422, str(exc)) from exc
         try:
             rows = await shared_vocab.list_terms(_client(), cfg.registry_root)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise HTTPException(502, f"shared vocab read failed: {exc}") from exc
         row = next((r for r in rows if r["iri"] == iri), None)
@@ -398,6 +411,8 @@ def register_vocab(
         """各 IRI を、線だけから決めた最上位の共有の語へ畳む対応表（全体グラフが読む）。"""
         try:
             m = await shared_vocab.upper_map(_client())
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             logger.warning("upper_map failed", exc_info=True)
             raise HTTPException(502, f"upper map failed: {exc}") from exc
@@ -440,6 +455,8 @@ def register_vocab(
         try:
             rows = await shared_vocab.list_terms(client, cfg.registry_root)
             dataset_terms = await _dataset_terms(client)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             logger.warning("fit read failed", exc_info=True)
             raise HTTPException(502, f"fit read failed: {exc}") from exc
@@ -488,6 +505,8 @@ def register_vocab(
             )
         except ValueError as exc:  # 関係が閉集合に無い・IRI の形が不正
             raise HTTPException(400, str(exc)) from exc
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             logger.warning("decide preview failed", exc_info=True)
             raise HTTPException(502, f"decide preview failed: {exc}") from exc

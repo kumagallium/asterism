@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 from asterism import crosswalk_runtime, records, shared_vocab, suggested_lines
 from asterism import record_ticket as rt
 from asterism.class_schema import class_labels
+from asterism.outer_mirror import OuterWithdrawError
 from asterism.sky_view import _published_datasets
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -145,6 +146,8 @@ def register_sky_suggestions(
         try:
             terms = await shared_vocab._read_terms(_client())
             lines = await crosswalk_runtime.list_alignments(_client())
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise HTTPException(502, f"store read failed: {exc}") from exc
         live = {d["id"] for d in await asyncio.to_thread(_published_datasets, _root())}
@@ -182,6 +185,8 @@ def register_sky_suggestions(
                 labels.update(await class_labels(_client(), _root(), class_iris))
             if prop_iris:
                 labels.update(await shared_vocab._display_labels(_client(), prop_iris))
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:  # 名前が引けなくても候補は出す（IRI の最後の区切りで）
             logger.warning("suggestions: labels unavailable", exc_info=True)
         out = [
@@ -260,6 +265,8 @@ def register_sky_suggestions(
                     elif msg == "self relation":
                         why = "same"
                     dropped.append({"index": i, "reason": why})
+                except OuterWithdrawError:
+                    raise  # 外側から外せなかった: 握らず上げる（503）
                 except Exception as exc:
                     logger.warning("suggestions: alignment write failed", exc_info=True)
                     raise HTTPException(502, f"alignment write failed: {exc}") from exc
@@ -267,6 +274,8 @@ def register_sky_suggestions(
                 await asyncio.to_thread(suggested_lines.remove_suggestions, _root(), applied)
                 try:  # 語の「答えるデータセット数」を数え直す（線が増えたので）
                     await shared_vocab.recompute_wired(_client(), _root())
+                except OuterWithdrawError:
+                    raise  # 外側から外せなかった: 握らず上げる（503）
                 except Exception:
                     logger.warning("suggestions: recompute_wired failed", exc_info=True)
         return JSONResponse({"applied": len(applied), "dropped": dropped, "batch": batch})

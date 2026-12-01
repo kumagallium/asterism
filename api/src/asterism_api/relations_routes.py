@@ -22,6 +22,7 @@ from typing import Any
 
 from asterism import record_store, records, relation_catalog, relation_store
 from asterism import record_ticket as rt
+from asterism.outer_mirror import OuterWithdrawError
 from fastapi import FastAPI, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict
 
@@ -241,6 +242,8 @@ def register_relations(
             await relation_store.refresh_human(client)
         except HTTPException:
             raise
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise _fail(exc) from exc
         return {"relation": relation_catalog.relation_to_json(rel)}
@@ -272,6 +275,8 @@ def register_relations(
             await relation_store.refresh_human(client)
         except HTTPException:
             raise
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise _fail(exc) from exc
         return {"relation": relation_catalog.relation_to_json(rel)}
@@ -287,6 +292,8 @@ def register_relations(
             await relation_store.refresh_human(client)
         except HTTPException:
             raise
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise _fail(exc) from exc
         return {"relation": relation_catalog.relation_to_json(rel)}
@@ -312,6 +319,8 @@ def register_relations(
             raise HTTPException(
                 409, {"detail": "relation is in use", "usage": exc.usage}
             ) from exc
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception as exc:
             raise _fail(exc) from exc
         return {"deleted": name}

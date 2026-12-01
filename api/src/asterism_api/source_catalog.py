@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from asterism import operation_catalog, source_store
+from asterism.outer_mirror import OuterWithdrawError
 
 from asterism_api import appdata
 from asterism_api.mcp_client import (
@@ -107,6 +108,8 @@ async def project(client: Any, appdata_root: Path, *, at: str) -> bool:
     async with _lock():
         try:
             return await source_store.replace(client, describe_root(appdata_root), at=at)
+        except OuterWithdrawError:
+            raise  # 外側から外せなかった: 握らず上げる（503）
         except Exception:
             logger.warning("source catalog projection failed (continuing)", exc_info=True)
             return False
