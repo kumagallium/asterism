@@ -1391,7 +1391,11 @@ def test_ledger_tool_is_wired_and_finalize_collects_the_ledger(monkeypatch, tmp_
     assert sent["count"] == 2 and sent["unconfirmed_count"] == 1
     assert all(set(i) == {"label", "sentence", "confirmed", "tentative", "context"} for i in sent["items"])
     led = body["ledger"]  # 機械が集めた（AI の文ではない）
-    assert led["unconfirmed"] == [{"source": "lab", "key": "b|c"}]
+    # 組の名指し（source・key）に加えて、画面が「何を見せたか」を申告できるよう、
+    # 関係の中身（named・rel・from・to）を添える（確かめの記録の Step 2）。
+    assert led["unconfirmed"] == [
+        {"source": "lab", "key": "b|c", "named": True, "rel": "sub", "from": "c", "to": "b"}
+    ]
     assert led["unconfirmed_count"] == 1 and led["confirmed_count"] == 1
     assert [q["name"] for q in led["questions"]] == ["lq_kinds_b"]
     assert body["verified_tools"] == []  # 緑の印（決定論の道具）は付かない
