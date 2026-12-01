@@ -1255,8 +1255,9 @@ def test_concurrent_peeks_run_exactly_one_check() -> None:
         await asyncio.sleep(0.05)
         assert len(calls) == 1
         gate.set()
-        await asyncio.sleep(0.05)
+        await asyncio.sleep(0.5)  # 絞っていなければ、待っていた確かめが続けて走って件数が増える
         assert guard.verdict is not None
+        assert len(calls) == 1
 
     asyncio.run(go())
 
