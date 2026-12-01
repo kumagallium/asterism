@@ -76,7 +76,13 @@ Backend output goes to the app log dir (macOS:
 
 - standalone CPython (uv-managed, relocatable) with the asterism packages
   installed non-editable (`ingest[substrate]` / `step0` / `mcp` / `api`),
-- the Oxigraph single binary (pinned release, per-arch download),
+- the Oxigraph single binary (pinned release, per-arch download; the INNER store),
+- `oxigraph-outer`: the same Oxigraph version built **without its HTTP client**
+  (`scripts/build-outer-oxigraph.sh`; the OUTER store — SPARQL `SERVICE`/`LOAD` cannot
+  reach other servers, and the backend re-checks that on every start before it opens the
+  outer doors). Building it needs `cargo` and a C compiler (clang) and takes ~3 minutes;
+  the shell passes it as `ASTERISM_OXIGRAPH_OUTER_BIN` with `ASTERISM_OUTER_NET_POLICY=require`.
+  Version upgrades: `docs/architecture/oxigraph-upgrade.md`,
 - the pandoc binary (pinned official release, sha256-verified; Word import — the
   shell passes it to the backend as `ASTERISM_PANDOC_BIN`) and `licenses/`
   (pandoc is GPL-2.0-or-later; see `third-party/pandoc/README.md`),

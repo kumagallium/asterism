@@ -3,7 +3,7 @@
 # Runs on desktop/** PRs (the main ci.yml has no Rust job) and on manual
 # dispatch. Builds the self-contained .app/.dmg — the backend bundle is
 # smoke-tested for real before packaging (bundled python + bundled oxigraph
-# must serve /health), mirroring Graphium's sidecar smoke test.
+# must serve /health and the outer store must open after its net check), mirroring Graphium's sidecar smoke test.
 #
 # Signing/notarization: same secret names as Graphium's tauri-build.yml
 # (APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
@@ -29,7 +29,10 @@ jobs:
     name: Build (macOS Apple Silicon)
     runs-on: macos-latest
     # 固まったときに既定の 360 分まで走らせない上限（考え方は ci.yml の jobs: の上）。
-    timeout-minutes: 30 # 実測 6.7〜10.7 分（直近の成功 10 回）
+    # 実測 6.7〜10.7 分（直近の成功 10 回）。外側用の Oxigraph をソースから組む（約 3 分・
+    # bundle-backend.sh が build-outer-oxigraph.sh を呼ぶ）ぶんが加わる。キャッシュは使わない
+    # （新しい Action を足さない方針）。
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -82,6 +85,8 @@ jobs:
           PDF_RUNTIME_DIR="$(mktemp -d)/pdf-runtime"
           ASTERISM_UI_DIST="$B/ui-dist" \
           ASTERISM_OXIGRAPH_BIN="$B/oxigraph" \
+          ASTERISM_OXIGRAPH_OUTER_BIN="$B/oxigraph-outer" \
+          ASTERISM_OUTER_NET_POLICY=require \
           ASTERISM_PANDOC_BIN="$B/pandoc" \
           ASTERISM_DEMO_AGENT_DIR="$B/demo-agent" \
           ASTERISM_DOCLING_SIDECAR_DIR="$B/docling-sidecar" \
@@ -97,6 +102,16 @@ jobs:
             if curl -fsS "http://127.0.0.1:${PORT}/health" > /tmp/health.json 2>/dev/null; then
               echo "backend healthy after ${i}s:"; cat /tmp/health.json; echo
               grep -q '"oxigraph":true' /tmp/health.json || { echo "oxigraph not up"; exit 1; }
+              # 外側のストア（HTTP クライアントなしの Oxigraph）が組み上がり、起動時の確かめで
+              # 「外へつなげない」と確かめられて口が開く（outer_store が ok になる）まで待つ。
+              # ok にならない＝束ねた外側用の物が公式の物だった・確かめが通らない、のどちらか。
+              for j in $(seq 1 90); do
+                curl -fsS "http://127.0.0.1:${PORT}/health" > /tmp/health.json 2>/dev/null || true
+                grep -q '"outer_store":"ok"' /tmp/health.json && break
+                sleep 1
+              done
+              grep -q '"outer_store":"ok"' /tmp/health.json \
+                || { echo "outer store did not open (net check)"; cat /tmp/health.json; cat /tmp/backend-smoke.log; exit 1; }
               # PATH has no pandoc (see the launch line), so true means the bundled one is found.
               curl -fsS "http://127.0.0.1:${PORT}/api/instance" > /tmp/instance.json
               grep -Eq '"can_convert_docx" *: *true' /tmp/instance.json \

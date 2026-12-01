@@ -490,6 +490,14 @@ fn bundled_backend(app: &tauri::AppHandle) -> Option<BackendCmd> {
         envs: vec![
             ("ASTERISM_UI_DIST".into(), backend.join("ui-dist")),
             ("ASTERISM_OXIGRAPH_BIN".into(), backend.join("oxigraph")),
+            // 外側のストア用: HTTP クライアントなしで組んだ Oxigraph（SERVICE／LOAD で他のサーバへ
+            // 届かない）。api はこれで外側の子を起こし、起動のたびに本当に届かないかを確かめる。
+            (
+                "ASTERISM_OXIGRAPH_OUTER_BIN".into(),
+                backend.join("oxigraph-outer"),
+            ),
+            // 製品の形: 外へつなげないと確かめられたときだけ外側の口を開ける（明示して求める）。
+            ("ASTERISM_OUTER_NET_POLICY".into(), "require".into()),
             ("ASTERISM_PANDOC_BIN".into(), backend.join("pandoc")),
             ("ASTERISM_DEMO_AGENT_DIR".into(), backend.join("demo-agent")),
             (
