@@ -605,3 +605,61 @@ def test_supervisor_restart_invalidates_a_remembered_sealed(tmp_path: Path, monk
     assert sup.restarts == 1
     assert asyncio.run(guard.state()) == nc.STATE_OPEN  # 差し替わった物は、取り直して判定
     assert fake.calls == 2
+
+
+# -- 戸口と確かめの受け渡し -------------------------------------------------------
+
+
+class _RecordingGate:
+    def __init__(self, answer: str | None) -> None:
+        self.answer, self.asked, self.resets = answer, 0, 0
+
+    async def state(self) -> str | None:
+        self.asked += 1
+        return self.answer
+
+    def reset(self) -> None:
+        self.resets += 1
+
+
+def test_door_forgets_a_remembered_check_when_the_outer_store_is_not_reachable() -> None:
+    """外側が届かない間に差し替わったかもしれない物の「つなげない」を、覚えたままにしない。"""
+    from asterism_api.outer_door import DoorSettings, OuterDoor
+
+    async def go() -> tuple[str, _RecordingGate]:
+        door = OuterDoor(DoorSettings.from_env(f"http://127.0.0.1:{nc.closed_loopback_port()}"))
+        gate = _RecordingGate(None)
+        door.set_gate(gate)
+        try:
+            return (await door.view()).state, gate
+        finally:
+            await door.aclose()
+
+    state, gate = asyncio.run(go())
+    assert state == "down" and gate.resets == 1 and gate.asked == 0
+
+
+def test_door_asks_the_gate_only_when_the_outer_store_is_otherwise_ready(
+    real_pair: tuple[Proc, Proc],
+) -> None:
+    from asterism_api.outer_door import DoorSettings, OuterDoor
+
+    _inner, outer = real_pair
+    outer.update(
+        "INSERT DATA { GRAPH <https://kumagallium.github.io/asterism/graph/outer-built> "
+        "{ <https://kumagallium.github.io/asterism/outer-built/self> "
+        "<https://kumagallium.github.io/asterism/outer-built/at> \"2026-12-01T00:00:00Z\" } }"
+    )
+
+    async def go(answer: str | None) -> tuple[str, int]:
+        door = OuterDoor(DoorSettings.from_env(outer.url))
+        gate = _RecordingGate(answer)
+        door.set_gate(gate)
+        try:
+            return (await door.view()).state, gate.asked
+        finally:
+            await door.aclose()
+
+    # 出来た印（と、つないだ先の印）が無ければ ``building``/``down`` のまま・確かめには聞かない
+    state, asked = asyncio.run(go("net_open"))
+    assert state in ("building", "down") and asked == 0
