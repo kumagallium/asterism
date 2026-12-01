@@ -110,6 +110,18 @@ def test_no_outer_door_returns_what_only_the_inner_store_holds(
     inner, outer = real_pair
     _did, _key, vg = _seed(tmp_path, inner, store="promoted")
     _seed_secrets(inner)
+    # 知識の問い kq_a が実際に答えを返す作り物（根拠は、取り下げた知識の束の写しの文＝目印つき・C3）
+    from tests.outer_equivalence import seed_knowledge
+
+    async def _knowledge() -> None:
+        c0 = OxigraphClient(OxigraphConfig(base_url=inner.url))
+        try:
+            await seed_knowledge(c0, inner.url, tmp_path / "registry", {})
+        finally:
+            await c0.aclose()
+
+    asyncio.run(_knowledge())
+    _write_themes(tmp_path / "registry")
     # 公開中の個体 PUB の「種類」を、取り下げたデータセットの ontology の語にしておく。内側の読み手なら
     # 束の表示名（E12）にその ontology の目印つきの名前が入る。外側の読み手では入らない。
     inner.update(f"INSERT DATA {{ GRAPH <{vg}> {{ <{PUB}> a <{SECRET_ONTO}> }} }}")
@@ -165,18 +177,34 @@ def test_no_outer_door_returns_what_only_the_inner_store_holds(
         outer.update("DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/outer-built>")
         r = c.post("/api/subjects/export", json={"subject": {"kind": "individual", "iri": PUB}, "cards": [card], "share": "full", "lang": "ja"}, headers=_AUTH)
         assert r.status_code == 503 and r.json()["detail"]["code"] == "outer_store.not_ready"
-        # 作り直して、以降の確認を続ける
-        c.post("/api/outer/sync", headers=_AUTH)
+        # 作り直して（出来た印を立て直して）、以降の確認を続ける。準備中のままだと、以降の確認が
+        # 全部「準備中」で空振りする
+        assert c.post("/api/outer/rebuild", headers=_AUTH).status_code == 200
+        assert c.get("/health").json()["outer_store"] == "ok"
 
         # 4. 食い違いの検査（外側の中身と漏れ）
         rep = c.get("/api/outer/check", headers=_AUTH).json()
         assert rep["mismatch"] == 0 and rep["leaks"] == [] and rep["probe_hits"] == []
 
         # 5. MCP の全部の道具（読む道具。アプリ内 /mcp と同じ読み手）
-        asyncio.run(_every_mcp_tool_is_clean(outer.url))
+        asyncio.run(_every_mcp_tool_is_clean(outer.url, tmp_path / "registry"))
 
 
-async def _every_mcp_tool_is_clean(outer_url: str) -> None:
+def _write_themes(registry: Path) -> None:
+    import json as _json
+
+    from asterism import shared_vocab as sv
+
+    t = sv._dir(registry) / "themes.json"
+    t.parent.mkdir(parents=True, exist_ok=True)
+    sel = {"kq_a": {"mode": "knowledge", "op": "factors", "target_slug": "thermal_conductivity", "direction": "lowers", "title": "熱伝導率を下げるものは"}}
+    t.write_text(_json.dumps({"themes": [{"id": "t1", "selections": sel}]}), encoding="utf-8")
+
+
+async def _every_mcp_tool_is_clean(outer_url: str, registry: Path) -> None:
+    import os
+
+    os.environ["CSV2RDF_REGISTRY_ROOT"] = str(registry)
     fastmcp = pytest.importorskip("fastmcp")
     from asterism_mcp.server import Settings, build_server
 
@@ -239,6 +267,12 @@ async def _every_mcp_tool_is_clean(outer_url: str) -> None:
             for name, args in calls:
                 out = await call(name, args)
                 assert MARK not in out, (name, args, out[:300])
+                assert "準備中" not in out, (name, "準備中で空振りしている")
+            # 知識の問いは実際に答えを返し（found）、根拠は出ない（C3: 取り下げた写しの文は外側に無い）
+            res = await client.call_tool("answer_knowledge_question", {"tool_name": "kq_a"}, raise_on_error=False)
+            assert res.data is not None, res.content
+            assert res.data["found"] is True and res.data["count"] == 1, res.data
+            assert res.data["items"][0]["evidence"] == [] and MARK not in str(res.data)
     finally:
         await door.aclose()
 

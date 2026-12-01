@@ -92,9 +92,65 @@ async def seed(inner_url: str, registry_root: Path) -> dict[str, str]:
         await c.sparql_update(
             f'INSERT DATA {{ GRAPH <{substrate.SHARED_VOCAB_GRAPH}> {{ <{EX}term/a> <{RDFS}label> "shared term a" . <{EX}term/b> <{RDFS}label> "shared term b" }} }}'
         )
+        await seed_knowledge(c, inner_url, registry_root, ids)
     finally:
         await c.aclose()
     return ids
+
+
+CLAIM = "https://example.org/eq/claim/1"
+KN = "https://kumagallium.github.io/asterism/vocab/knowledge#"
+
+
+async def seed_knowledge(c, inner_url: str, registry_root: Path, ids: dict[str, str]) -> None:  # type: ignore[no-untyped-def]
+    """知識の問い ``kq_a`` が実際に答えを返す作り物。確定した線 1 本（粒界散乱が熱伝導率を下げる）と、
+    その根拠が、**取り下げた知識の束の写し**の文（目印つき）を指す（C3: 外側の口では出ない）。"""
+    import json as _json
+
+    from asterism import shared_vocab as sv
+    from asterism import substrate as sub
+    from asterism.crosswalk_runtime import assert_alignment
+    from asterism.records_testing import testing_ticket
+
+    from asterism_api import registry
+
+    T = sv.term_iri
+    for slug, kind, label in (
+        ("thermal_conductivity", "Property", "熱伝導率"),
+        ("grain_boundary_scattering", "Class", "粒界散乱"),
+    ):
+        typ = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Property" if kind == "Property" else RDFS + "Class"
+        await c.sparql_update(
+            f'INSERT DATA {{ GRAPH <{sub.SHARED_VOCAB_GRAPH}> {{ <{T(slug)}> a <{typ}> ; <{RDFS}label> "{label}"@ja }} }}'
+        )
+    # 取り下げた知識の束の写し（根拠の文を持つ）
+    did = registry.save_dataset(
+        registry_root,
+        "knowledge-copy",
+        {"diagram.md": "classDiagram\n  class Claim", "model.yaml": "- Claim:", "mie.yaml": "schema_info:\n  title: x", "mapping.rml.ttl": ""},
+        complete=True, warnings=[], traps=[], exit_code=0, created_at="2026-06-03T00:00:00+00:00",
+    )["id"]
+    ids["knowledge"] = did
+    key = sub.canonical_graph_iri(did)
+    vg = sub.versioned_graph_iri(did, 1)
+    await c.sparql_update(
+        f'INSERT DATA {{ GRAPH <{vg}> {{ <{CLAIM}> a <{KN}Claim> ; <{RDFS}label> "LEAKMARK claim text about grain boundaries" }} }}'
+    )
+    await sub.promote_to_canonical(c, key, vg, ticket=testing_ticket())
+    registry.mark_promoted(
+        registry_root, did, triples_promoted=2, alignment={}, promoted_at="2026-06-03T01:00:00+00:00",
+        canonical_graph=key, live_graph=vg,
+    )
+    mp = registry_root / did / "meta.json"
+    meta = _json.loads(mp.read_text())
+    meta.update({"source_kind": "json", "knowledge_source": {"title": "取り下げた写し"}, "status": "retracted"})
+    mp.write_text(_json.dumps(meta))
+    await sub.retract_canonical(c, key, invalidated_at="2026-06-04T00:00:00Z", ticket=testing_ticket())
+    await assert_alignment(
+        c, T("grain_boundary_scattering"), T("thermal_conductivity"), "lowers",
+        at="2026-10-20T00:00:00+00:00", drafted_by="human", batch="b1", reason="粒が細かいほど",
+        evidence=[CLAIM], ticket=testing_ticket(),
+    )
 
 
 def _settings(work: Path, inner: str, outer: str | None):  # type: ignore[no-untyped-def]
@@ -162,7 +218,21 @@ async def collect(work: Path, inner: str, outer: str | None, ids: dict[str, str]
 
     from asterism_api.main import build_app
 
-    out: dict[str, Any] = {"sparql": {}, "describe": {}, "mcp": {}, "export": {}}
+    out: dict[str, Any] = {"sparql": {}, "describe": {}, "mcp": {}, "export": {}, "mie": {}}
+    # togomcp の説明ファイル（登録簿の MIE を togomcp 向けに写す）。付け替えの前後で同じ形
+    from asterism_api import togomcp_sync
+
+    mie = (
+        "schema_info:\n  title: x\nsparql_query_examples:\n"
+        "  - title: plain\n    query: |\n      SELECT ?s WHERE { ?s a ?t } LIMIT 5\n"
+        "  - title: author-scoped\n    query: |\n"
+        "      SELECT ?s FROM <https://example.com/other> WHERE { ?s a ?t } LIMIT 5\n"
+    )
+    out["mie"]["projected"] = togomcp_sync.project_mie(
+        mie,
+        endpoint_url="http://oxigraph:7878/query",
+        live_graph="https://kumagallium.github.io/asterism/graph/canonical/dataset-aaaaaaaa/v3",
+    )
     app = build_app(_settings(work, inner, outer), start_watcher=False)
     a = f"{EX}alpha/sample/0"
 
@@ -223,7 +293,15 @@ async def collect(work: Path, inner: str, outer: str | None, ids: dict[str, str]
 
     themes = sv._dir(work / "registry") / "themes.json"
     themes.parent.mkdir(parents=True, exist_ok=True)
-    sel = {"kq_a": {"mode": "knowledge", "title": "Aを下げるものは"}}
+    sel = {
+        "kq_a": {
+            "mode": "knowledge",
+            "op": "factors",
+            "target_slug": "thermal_conductivity",
+            "direction": "lowers",
+            "title": "熱伝導率を下げるものは",
+        }
+    }
     themes.write_text(json.dumps({"themes": [{"id": "t1", "selections": sel}]}), encoding="utf-8")
     env = {"ASTERISM_EXPOSE_RAW_SPARQL": "1", "CSV2RDF_REGISTRY_ROOT": str(work / "registry")}
     mcp_settings = McpSettings(env)

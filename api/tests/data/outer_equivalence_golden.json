@@ -40,8 +40,31 @@
  },
  "mcp": {
   "answer_knowledge_question {\"tool_name\": \"kq_a\"}": {
-   "error": "no knowledge question with this name (see the themes of this registry)",
-   "found": false,
+   "count": 1,
+   "direction": "lowers",
+   "found": true,
+   "items": [
+    {
+     "at": "<time>",
+     "drafted_by": "human",
+     "evidence": [
+      {
+       "dataset_label": "取り下げた写し",
+       "iri": "https://example.org/eq/claim/1",
+       "section": null,
+       "text": "LEAKMARK claim text about grain boundaries"
+      }
+     ],
+     "label": "粒界散乱",
+     "reason": "粒が細かいほど",
+     "relation": "lowers",
+     "via_label": "熱伝導率"
+    }
+   ],
+   "op": "factors",
+   "question": "熱伝導率を下げるものは",
+   "target": "https://kumagallium.github.io/asterism/vocab/shared#thermal_conductivity",
+   "target_iri": "https://kumagallium.github.io/asterism/vocab/shared#thermal_conductivity",
    "tool_name": "kq_a"
   },
   "answer_knowledge_question {\"tool_name\": \"kq_none\"}": {
@@ -1375,7 +1398,28 @@
      "iri": "http://www.w3.org/2000/01/rdf-schema#label"
     }
    ],
-   "shared_terms": []
+   "shared_terms": [
+    {
+     "comment": null,
+     "cqs": [],
+     "iri": "https://kumagallium.github.io/asterism/vocab/shared#grain_boundary_scattering",
+     "kind": "class",
+     "knowledge_lines": 1,
+     "label": "粒界散乱",
+     "narrower": [],
+     "standards": []
+    },
+    {
+     "comment": null,
+     "cqs": [],
+     "iri": "https://kumagallium.github.io/asterism/vocab/shared#thermal_conductivity",
+     "kind": "property",
+     "knowledge_lines": 1,
+     "label": "熱伝導率",
+     "narrower": [],
+     "standards": []
+    }
+   ]
   },
   "sparql_query {\"query\": \"SELECT ?s ?l WHERE { GRAPH <https://kumagallium.github.io/asterism/graph/ontology/<alpha-id>> { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } } ORDER BY ?s\"}": {
    "columns": [
@@ -1383,7 +1427,7 @@
     "l"
    ],
    "count": 0,
-   "effective_query": "SELECT ?s ?l FROM <https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1>\nFROM <https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1>\nWHERE { GRAPH <https://kumagallium.github.io/asterism/graph/ontology/<alpha-id>> { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } } ORDER BY ?s",
+   "effective_query": "SELECT ?s ?l FROM <https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1>\nFROM <https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1>\nFROM <https://kumagallium.github.io/asterism/graph/canonical/crosswalk/alignment>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/crosswalk/alignment>\nWHERE { GRAPH <https://kumagallium.github.io/asterism/graph/ontology/<alpha-id>> { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } } ORDER BY ?s",
    "rows": [],
    "truncated": false
   },
@@ -1392,7 +1436,7 @@
     "s"
    ],
    "count": 5,
-   "effective_query": "SELECT ?s FROM <https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1>\nFROM <https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1>\nWHERE { ?s a <https://example.org/eq/Sample> } ORDER BY ?s",
+   "effective_query": "SELECT ?s FROM <https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1>\nFROM <https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1>\nFROM <https://kumagallium.github.io/asterism/graph/canonical/crosswalk/alignment>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/<alpha-id>/v1>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/<beta-id>/v1>\nFROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/crosswalk/alignment>\nWHERE { ?s a <https://example.org/eq/Sample> } ORDER BY ?s",
    "rows": [
     {
      "s": {
@@ -1444,6 +1488,9 @@
    "sparql_query",
    "template_curve_fetch"
   ]
+ },
+ "mie": {
+  "projected": "schema_info:\n  title: x\n  endpoint: http://oxigraph:7878/query\n  graphs:\n  - https://kumagallium.github.io/asterism/graph/canonical/dataset-aaaaaaaa/v3\nsparql_query_examples:\n- title: plain\n  query: 'SELECT ?s FROM <https://kumagallium.github.io/asterism/graph/canonical/dataset-aaaaaaaa/v3>\n\n    FROM NAMED <https://kumagallium.github.io/asterism/graph/canonical/dataset-aaaaaaaa/v3>\n\n    WHERE { ?s a ?t } LIMIT 5\n\n    '\n- title: author-scoped\n  query: 'SELECT ?s FROM <https://example.com/other> WHERE { ?s a ?t } LIMIT 5\n\n    '\n"
  },
  "sparql": {
   "ASK { <https://example.org/eq/alpha/sample/0> ?p ?o }": {
