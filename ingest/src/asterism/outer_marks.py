@@ -134,6 +134,17 @@ async def write_update(
         await after_write(client, gs)
 
 
+async def settle_stale_writing(client: Any) -> list[str]:
+    """起動時（口を開く前・外側の同期の前）に、内側に残った「書いている途中」の印（``w-``）を、
+    新しい ``s-`` に置き換える。書いていた物は、もう誰も書いていない。置き換えれば、そのグラフの
+    印は控えと必ず違い、遅れとして写し直される。置き換えたグラフを返す。"""
+    marks = await read_marks(client)
+    stale = sorted(g for g, m in marks.items() if m.startswith("w-"))
+    if stale:
+        await mark_settled(client, stale)
+    return stale
+
+
 async def read_marks(client: Any) -> dict[str, str]:
     data = await client.sparql_select(
         f"SELECT ?g ?m WHERE {{ GRAPH <{MARKS_GRAPH}> {{ ?g <{MARK_PREDICATE}> ?m }} }}"

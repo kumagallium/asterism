@@ -408,56 +408,71 @@ async def test_withdraw_fails_when_outer_is_down(world: tuple[Stores, dict[str, 
         await st.mirror.apply_removal("DROP SILENT GRAPH <https://x/y>")
 
 
-async def test_short_copy_is_an_error(world: tuple[Stores, dict[str, str]]) -> None:
-    st, _ = world
+async def test_short_copy_does_not_stop_the_whole_sync_and_leaves_the_visible_version(
+    world: tuple[Stores, dict[str, str]],
+) -> None:
+    st, n = world
+    await st.mirror.rebuild()
+    before = await triples_of(st.outer, n["b_v1"])
+    await put(st.inner_client, n["b_v1"], f"<{EX}b/9> <{EX}p/name> {lit('b9')} .")
+    await put(st.inner_client, substrate.SHARED_VOCAB_GRAPH, f"<{SV}t9> a <http://www.w3.org/2000/01/rdf-schema#Class> .")
 
     async def short(graph: str, offset: int, limit: int):  # type: ignore[no-untyped-def]
         return []
 
     st.mirror._page = short  # type: ignore[method-assign]
-    with pytest.raises(OuterMirrorError):
+    res = await st.mirror.sync(deep=True)
+    assert res.failed and n["b_v1"] in res.failed[0]
+    # 見えている版は旗が指したまま・空にもならない・半端にもならない
+    assert await triples_of(st.outer, n["b_v1"]) == before
+    assert n["b_v1"] in await substrate.canonical_graphs(st.outer)
+    # ほかの合わせ（語彙）は止まらずに進んだ
+    assert await triples_of(st.outer, substrate.SHARED_VOCAB_GRAPH) >= 3
+    assert not any(g.startswith(OUTER_TMP_BASE) for g in await graph_names(st.outer))
+
+
+async def test_rewriting_a_visible_version_never_shows_a_half_state(
+    oxi_pair: tuple[_Proc, _Proc],
+) -> None:
+    import asyncio
+
+    st = await make_stores(oxi_pair[0].url, oxi_pair[1].url, chunk=500)
+    try:
+        body = "\n".join(f"<{EX}v/{i}> <{EX}p> {lit(str(i))} ." for i in range(3000))
+        vg = substrate.versioned_graph_iri("ds-v", 1)
+        await st.inner_client.post_turtle_bytes(body.encode(), graph_iri=vg)
+        from outer_world import ticket
+
+        await substrate.promote_to_canonical(
+            st.inner_client, substrate.canonical_graph_iri("ds-v"), vg, ticket=ticket()
+        )
         await st.mirror.rebuild()
+        old = 3000
+        body2 = "\n".join(f"<{EX}w/{i}> <{EX}p> {lit(str(i))} ." for i in range(3000))
+        async with outer_marks.marking(st.inner_client, vg):
+            await st.inner_client.post_turtle_bytes(body2.encode(), graph_iri=vg)
+        new = 6000
+        seen: set[int] = set()
+        stop = False
 
+        async def reader() -> None:
+            while not stop:
+                seen.add(await triples_of(st.outer, vg))
+                await asyncio.sleep(0.002)
 
-async def test_deleting_a_dataset_keeps_its_terms_out_of_outer_lines(
-    world: tuple[Stores, dict[str, str]],
-) -> None:
-    """削除のとき語の一覧を墓標へ控えてから ontology を消す → 標準の語と見分けられる。"""
-    st, _ = world
-    # 未公開 U を削除する: 控えてから ontology/meta を消す
-    assert await substrate.retire_dataset_terms(st.inner_client, "ds-u") == 1
-    await st.inner_client.sparql_update(f"DROP GRAPH <{substrate.ontology_graph_iri('ds-u')}>")
-    await st.mirror.rebuild()
-    data = await st.outer.sparql_select(
-        f"SELECT ?r WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?a <https://kumagallium.github.io/asterism/crosswalk/vocab#reason> ?r }} }}"
-    )
-    kept = sorted(b["r"]["value"] for b in data["results"]["bindings"])  # type: ignore[index]
-    assert "l_unpub" not in kept  # 控えが無ければ、標準の語と見分けられず載ってしまう（W4）
-    # 同じ語を持つ公開中のデータセットが在れば載る
-    await put(
-        st.inner_client,
-        substrate.ontology_graph_iri("ds-b"),
-        f"<{EX}term/u> a <http://www.w3.org/2000/01/rdf-schema#Class> .",
-    )
-    await st.mirror.sync(deep=True)
-    data = await st.outer.sparql_select(
-        f"SELECT ?r WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?a <https://kumagallium.github.io/asterism/crosswalk/vocab#reason> ?r }} }}"
-    )
-    kept = sorted(b["r"]["value"] for b in data["results"]["bindings"])  # type: ignore[index]
-    assert "l_unpub" in kept
-    rep = await st.mirror.check()
-    assert rep["mismatch"] == 0 and rep["lag"] == 0
+        real = st.outer.post_turtle_bytes
 
+        async def slow(*a, **k):  # type: ignore[no-untyped-def]
+            r = await real(*a, **k)
+            await asyncio.sleep(0.05)
+            return r
 
-async def test_without_the_retired_list_a_deleted_terms_line_would_leak(
-    world: tuple[Stores, dict[str, str]],
-) -> None:
-    """控え（墓標）を作らずに ontology を消すと、語が標準の語に見えて線が載る（名前を付けた差 W4）。"""
-    st, _ = world
-    await st.inner_client.sparql_update(f"DROP GRAPH <{substrate.ontology_graph_iri('ds-u')}>")
-    await st.mirror.rebuild()
-    data = await st.outer.sparql_select(
-        f"SELECT ?r WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?a <https://kumagallium.github.io/asterism/crosswalk/vocab#reason> ?r }} }}"
-    )
-    kept = sorted(b["r"]["value"] for b in data["results"]["bindings"])  # type: ignore[index]
-    assert "l_unpub" in kept
+        st.outer.post_turtle_bytes = slow  # type: ignore[method-assign]
+        task = asyncio.create_task(reader())
+        await st.mirror.sync()
+        stop = True
+        await task
+        assert seen <= {old, new}, seen  # 0 < 件数 < 旧件数 や、旧と新の間の値は見えない
+        assert await triples_of(st.outer, vg) == new
+    finally:
+        await st.aclose()

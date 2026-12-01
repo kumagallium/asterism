@@ -368,6 +368,7 @@ class SyncResult:
     deferred_hub: bool = False
     seconds: float = 0.0
     skipped: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -377,6 +378,7 @@ class SyncResult:
             "hubs_rebuilt": list(self.hubs_rebuilt),
             "deferred_hub": self.deferred_hub,
             "skipped": list(self.skipped),
+            "failed": list(self.failed),
             "seconds": round(self.seconds, 3),
         }
 
@@ -849,8 +851,12 @@ class OuterMirror:
             if not await self._still_wanted(key, g):
                 res.skipped.append(g)
                 continue
-            await self._copy_version(g, g in names)
-            res.copied.append(g)
+            try:
+                await self._copy_version(g, g in names)
+                res.copied.append(g)
+            except OuterMirrorError as exc:  # 1 つの版が写せなくても、ほかの合わせは止めない
+                res.failed.append(f"{g}: {exc}")
+                logger.warning("outer mirror: %s", exc)
         # 2. 小さいグラフ（仮経由で差し替え）
         for g, spec in sorted(plan.smalls.items()):
             if spec.kind == "moved":
@@ -894,6 +900,8 @@ class OuterMirror:
             res.dropped.append(g)
         await self._drop_unwanted_hubs(plan, res)
         await self._prune_synced(plan)
+        if res.failed:
+            self.last_error = "; ".join(res.failed)[:300]
         res.seconds = time.monotonic() - t0
         self.last_sync = res.as_dict()
         return res
@@ -981,8 +989,12 @@ class OuterMirror:
             before = (await outer_marks.read_marks(self.inner)).get(graph)
             value = await op()
             after = (await outer_marks.read_marks(self.inner)).get(graph)
-            if before == after:
+            # 控えるのは、落ち着いた印（``s-``）か、印が無い（型の前から在る）ときだけ。
+            # ``w-``（書いている途中）のままなら控えない（遅れのまま）
+            if before == after and (after is None or outer_marks.is_settled(after)):
                 return value, after, True
+            if before == after:
+                return value, after, False
         return value, after, False
 
     async def _copy_small(self, spec: SmallSpec) -> None:
@@ -1011,7 +1023,13 @@ class OuterMirror:
         )
 
     async def _copy_version(self, graph: str, exists: bool) -> None:
-        """版のグラフを、同じ名前へ直に入れる。blank node を含む版は 1 回で（含まない版は小分け）。"""
+        """版のグラフを写す。
+
+        * 外側に無い・空の版（読み手に見えない）は、同じ名前へ直に入れる
+        * 外側に中身が在る版（旗が指していて、読み手に見えうる）は、仮のグラフへ小分けに入れ、
+          件数を確かめてから **1 回の ``MOVE``** で差し替える（半端・二重を見せない。遅いが確か）
+        blank node を含む版は 1 回で（小分けにすると node が割れる）。
+        """
 
         async def _go() -> int:
             sel = self.selector.where(graph)
@@ -1021,35 +1039,34 @@ class OuterMirror:
                 f"ASK {{ {sel} FILTER(isBlank(?s) || isBlank(?o)) }}",
             )
             out_count = await _count(self.outer, f"GRAPH <{graph}> {{ ?s ?p ?o }}") if exists else 0
+            visible = out_count > 0
+            target = graph
+            if visible:
+                target = OUTER_TMP_BASE + hashlib.sha1(graph.encode()).hexdigest()[:20]
+                await self.outer.sparql_update(f"DROP SILENT GRAPH <{target}>")
             if has_b:
                 rows = await self._page(graph, 0, total + 1)
-                payload = rows_to_ntriples(rows)
-                if exists and out_count:
-                    # 二重にならないよう、仮へ入れて差し替える
-                    tmp = OUTER_TMP_BASE + hashlib.sha1(graph.encode()).hexdigest()[:20]
-                    await self.outer.sparql_update(f"DROP SILENT GRAPH <{tmp}>")
-                    await self.outer.post_turtle_bytes(payload, graph_iri=tmp)
-                    await self.outer.sparql_update(f"MOVE SILENT GRAPH <{tmp}> TO GRAPH <{graph}>")
-                else:
-                    await self.outer.post_turtle_bytes(payload, graph_iri=graph)
+                await self.outer.post_turtle_bytes(rows_to_ntriples(rows), graph_iri=target)
             else:
-                if exists and out_count > total:
-                    # 内側より多い（消えた行が在る）: 一度空にしてから入れ直す
-                    await substrate.chunked_drop_graph(self.outer, graph)
                 off = 0
                 while off < total:
                     rows = await self._page(graph, off, self.chunk)
                     if not rows:
                         break
-                    await self.outer.post_turtle_bytes(rows_to_ntriples(rows), graph_iri=graph)
+                    await self.outer.post_turtle_bytes(rows_to_ntriples(rows), graph_iri=target)
                     self._cp("in-graph")
                     off += self.chunk
+            got = await _count(self.outer, f"GRAPH <{target}> {{ ?s ?p ?o }}")
+            if got != total:
+                if visible:  # 仮を捨てる。見えている版には触らない
+                    await self.outer.sparql_update(f"DROP SILENT GRAPH <{target}>")
+                raise OuterMirrorError(f"copy of {graph} is short: inner {total} / outer {got}")
+            if visible:
+                self._cp("before-move")
+                await self.outer.sparql_update(f"MOVE SILENT GRAPH <{target}> TO GRAPH <{graph}>")
             return total
 
         total, mark, stable = await self._stable_mark(graph, _go)
-        got = await _count(self.outer, f"GRAPH <{graph}> {{ ?s ?p ?o }}")
-        if got != total:
-            raise OuterMirrorError(f"copy of {graph} is short: inner {total} / outer {got}")
         if stable:
             await self._record_synced(graph, mark, total, "")
 

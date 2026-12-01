@@ -6378,6 +6378,14 @@ def build_app(
         # 外側を合わせる（出来た印が無ければ全部を作る）。4a では、外側に届かなくても警告して続ける
         # （外側は、まだ誰も読まない）。時間が掛かりうるので裏で走らせる（内側の口は先に開く）。
         outer_task: asyncio.Task[None] | None = None
+        # 口を開く前・外側の同期の前に、内側に残った「書いている途中」の印を落ち着いた印に置き換える
+        # （そのグラフは外側の控えと必ず違い、写し直される）
+        try:
+            stale_marks = await outer_marks.settle_stale_writing(client)
+            if stale_marks:
+                logger.warning("startup: settled %d stale write marks", len(stale_marks))
+        except Exception:
+            logger.warning("startup: settling write marks failed (continuing)", exc_info=True)
         if outer_mirror is not None:
             outer_marks.attach_mirror(client, outer_mirror)
             outer_task = asyncio.create_task(

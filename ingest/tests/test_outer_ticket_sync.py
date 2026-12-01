@@ -260,3 +260,19 @@ async def test_heavy_hub_is_rebuilt_in_the_background_but_withdraw_never_is(st: 
     before = await triples_of(st.outer, hub)
     await st.mirror.withdraw_dataset("ds-h2")
     assert await triples_of(st.outer, hub) == before - 1
+
+
+async def test_a_writing_mark_is_never_recorded_and_startup_settles_it(st: Stores) -> None:
+    """``w-`` の印のままなら控えない（遅れのまま）。起動で ``s-`` に置き換えると写し直される。"""
+    og = substrate.ontology_graph_iri("ds-w")
+    await publish(st.inner_client, "ds-w", 1, triples=f"<{EX}w/1> <{EX}p/name> {lit('w')} .")
+    await st.mirror.sync()
+    await outer_marks.mark_writing(st.inner_client, [og])  # 書いている途中で落ちた形
+    await put(st.inner_client, og, f"<{EX}term/w> a <http://www.w3.org/2000/01/rdf-schema#Class> .")
+    await st.mirror.sync(deep=True)
+    rep = await st.mirror.check(deep=False)
+    assert rep["lag"] >= 1  # 控えていない（遅れのまま）
+    assert await outer_marks.settle_stale_writing(st.inner_client) == [og]
+    await st.mirror.sync()
+    await _clean(st)
+    assert await triples_of(st.outer, og) == 1
