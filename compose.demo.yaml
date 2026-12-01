@@ -13,9 +13,9 @@
 
 services:
   # One-shot: wait for Oxigraph, bulk-load the demo seed Turtle, then exit.
-  # compose.yaml now has two stores: `oxigraph-inner` (today's store) and `oxigraph` (the
-  # outer store, empty until it is built). The demo keeps working against the inner store;
-  # point it at the outer store when the outer store is built.
+  # compose.yaml has two stores: `oxigraph-inner` (today's store) and `oxigraph-outer` (the
+  # outer store, built from the inner one). The demo-agent is an INNER process (it reads
+  # unconfirmed marks too), so it and this seed loader stay on the inner store.
   oxigraph-seed:
     image: python:3.11-slim
     container_name: asterism_demo_seed
@@ -36,8 +36,7 @@ services:
     depends_on:
       - oxigraph-inner
     environment:
-      # 外側のストアが作られる段で外す: 外側の部品は外側だけを読む。それまでは、今の動きを
-      # 変えないため、今までのストア（内側）を明示する（外側はまだ空）。
+      # demo-agent はプロセスごと内側（未確認を印つきで返す）。内側のストアを読む。
       CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       # The standalone demo IS the bundled example content (starrydata etc.) —
       # opt in here. Product deployments leave this unset: Ask then serves only

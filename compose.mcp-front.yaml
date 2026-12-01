@@ -26,8 +26,11 @@
 # 2 つのストア（docs/architecture/proposal-confirmation-model.md）: この MCP フロントの後ろの
 # ストアは、提供者が外へ出す**外側のストア**（公開済みの写しだけ）になる。内側のストア
 # （未確認・記録を含む）は提供者の中に残り、ここには出さない。変数名は今のまま
-# （CSV2RDF_OXIGRAPH_URL）で受けてよい。外側のストアが作られる段から、つないだ先の印
-# （外側の印）を確かめる。
+# （CSV2RDF_OXIGRAPH_URL）で受けてよいが、向き先は**外側の読むだけの戸口**（提供者の api の
+# `/outer` ＝ `/query` だけを返す所。または提供者が置く `/query` だけの中継）にする。外側の
+# Oxigraph そのもの・内側のストアの URL・更新の口（`/update`・`/store`）は、ここに渡さない。
+# 戸口が、問いを読み、公開中の物だけに読み範囲を絞る（SERVICE と問いの FROM は断る）。
+# 別の機械へ出すときは、戸口（/outer/query）だけを TLS・認証つきの経路で出す。
 #
 # SECURITY (remote store): Oxigraph's own auth is thin. Put the external SPARQL
 # endpoint behind TLS + auth + network restriction (reverse proxy / tunnel), and

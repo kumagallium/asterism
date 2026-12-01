@@ -867,6 +867,11 @@ def test_local_env_carries_the_mcp_endpoint(tmp_path: Path) -> None:
     assert local_env(home, "http://x", "tok", mcp_url=url)["ASTERISM_MCP_URL"] == url
     # --no-mcp: absent, not empty — Settings must see "no endpoint here".
     assert "ASTERISM_MCP_URL" not in local_env(home, "http://x", "tok")
+    # 外の部品（stdio の MCP）へ渡す URL は戸口。内側・外側のストアの更新の口ではない
+    env = local_env(home, "http://x", "tok", mcp_url=url, outer_url="http://127.0.0.1:9")
+    assert env["ASTERISM_OUTER_DOOR_URL"] == url.rsplit("/mcp", 1)[0] + "/outer"
+    assert "127.0.0.1:9" not in env["ASTERISM_OUTER_DOOR_URL"]
+    assert "ASTERISM_OUTER_DOOR_URL" not in local_env(home, "http://x", "tok")
 
 
 # ---------------------------------------------------------------------------

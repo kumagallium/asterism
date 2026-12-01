@@ -208,6 +208,14 @@ def local_env(
         # bound, not from the 8765 preference: the settings screen shows this
         # string verbatim, and a confident wrong URL is worse than none.
         **({"ASTERISM_MCP_URL": mcp_url} if mcp_url else {}),
+        # 外側の読むだけの戸口（``<アプリ>/outer`` の ``/query`` だけ）。アプリの外へ MCP（stdio）を
+        # 登録する人は、``ASTERISM_OUTER_DOOR_URL`` にこれを渡す。内側の在りか・外側の更新の口は
+        # 出さない。
+        **(
+            {"ASTERISM_OUTER_DOOR_URL": mcp_url.rsplit("/mcp", 1)[0] + "/outer"}
+            if mcp_url
+            else {}
+        ),
     }
 
 

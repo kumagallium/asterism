@@ -24,7 +24,7 @@ from pathlib import Path
 
 import asterism_mcp
 
-FORBIDDEN = ("asterism.store_inner", "asterism.store_copy")
+FORBIDDEN = ("asterism.store_inner", "asterism.store_copy", "asterism.oxigraph_client")
 
 
 def forbidden_imports(source: str) -> list[str]:

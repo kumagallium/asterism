@@ -19,11 +19,13 @@
 
 services:
 
-  # 2 つのストア（docs/architecture/proposal-confirmation-model.md §3）。
+  # 2 つのストア（docs/architecture/proposal-confirmation-model.md §3・§14）。
   #   oxigraph-inner = 今までのストア（./data/oxigraph_store をそのまま載せる・データを動かさない）
-  #   oxigraph       = 外側のストア（新しい ./data/oxigraph_outer・公開済みの写しだけを置く）
-  # 今までのサービス名 `oxigraph`（ポート 7878）は外側へ譲った: 古い版の部品や外に登録済みの
-  # 設定が今までの名前を指し続けても、そこにあるのは外側（作り終えるまでは空）で内側ではない。
+  #   oxigraph-outer = 外側のストア（./data/oxigraph_outer・公開済みの写しだけを置く）。
+  #                    内部の網 `outer` にだけ在り、届くのは upload-api（写す役と戸口）だけ。
+  #   oxigraph       = 外側の読むだけの中継（今までの名前・ポート 7878）。`/query` だけを返し、
+  #                    upload-api の戸口（/outer/query）へ流す。外の部品（togomcp・MCP）は今までの
+  #                    名前のまま、読むだけになる。
   oxigraph-inner:
     image: ghcr.io/oxigraph/oxigraph:latest
     container_name: asterism_oxigraph_inner
@@ -45,9 +47,9 @@ services:
     # endpoint が応答するまで待つ ENTRYPOINT を持たせる (infra/togomcp/Dockerfile)。
     restart: unless-stopped
 
-  oxigraph:
+  oxigraph-outer:
     image: ghcr.io/oxigraph/oxigraph:latest
-    container_name: asterism_oxigraph
+    container_name: asterism_oxigraph_outer
     # 外側: 重い問いは呼び手が諦めても走り続けるので、時間の上限を付ける。
     # `--union-default-graph` は**付けない**（問いの FROM が無視され、全部のグラフが見える）。
     command: >
@@ -55,12 +57,28 @@ services:
       --location /data
       --bind 0.0.0.0:7878
       --timeout-s 60
-    ports:
-      # Loopback-only（上と同じ理由）。外側のストアは、upload-api の「写す役」だけが書く
-      # 前提（読むだけの戸口は外側が作られる段で付く）。
-      - "127.0.0.1:7879:7878"   # 外側のストア (read + write) — localhost only
+    # ホストのポートは公開しない。内部の網 `outer`（外へ出られない）に置き、内側のストアにも届かない。
+    # 書くのは upload-api の「写す役」だけ・読むのは upload-api の戸口だけ。
     volumes:
       - ./data/oxigraph_outer:/data
+    networks: [outer]
+    restart: unless-stopped
+
+  oxigraph:
+    # 外側の読むだけの中継（今までの名前）。`/query` だけを返して、upload-api の戸口へ流す
+    # （infra/outer-relay/default.conf.template）。外側の Oxigraph そのものには届かない。
+    image: nginx:1.27-alpine
+    container_name: asterism_oxigraph
+    depends_on:
+      - upload-api
+    environment:
+      DOOR_HOST: upload-api:8080
+      NGINX_ENVSUBST_FILTER: DOOR_
+    volumes:
+      - ./infra/outer-relay/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "127.0.0.1:7879:7878"   # 読むだけの戸口（/query だけ）— localhost only
+    networks: [default]
     restart: unless-stopped
 
   togomcp:
@@ -78,12 +96,12 @@ services:
       #   docker compose build --build-arg TOGOMCP_REF=<sha> togomcp
     container_name: asterism_togomcp
     depends_on:
-      - oxigraph-inner
+      - oxigraph
     environment:
       TOGOMCP_DIR: /data/togomcp
-      # 外側のストアが作られる段で外す: 今の動きを変えないため、起動時に待つ先を内側へ明示する
-      # （外側はまだ空）。togomcp が実際に問う先は data/togomcp/resources/endpoints.csv の行。
-      OXIGRAPH_HOST: oxigraph-inner
+      # 外側の読むだけの中継（今までの名前）。togomcp が実際に問う先は
+      # data/togomcp/resources/endpoints.csv の行（同じ中継）。
+      OXIGRAPH_HOST: oxigraph
     volumes:
       - ./data/togomcp:/data/togomcp:ro
     ports:
@@ -103,12 +121,15 @@ services:
     container_name: asterism_upload_api
     depends_on:
       - oxigraph-inner
-      - oxigraph
+      - oxigraph-outer
+    # 内側のストアのある `default` の網と、外側のストアだけの内部の網 `outer` の両方に居る
+    # （写す役と戸口は、ここだけが外側へ届く）。
+    networks: [default, outer]
     environment:
       # 内側（今までのストア）と外側（公開済みの写し）。内側の印を確かめ、無ければ付ける。
       # CSV2RDF_OXIGRAPH_URL は今までの名前（ASTERISM_INNER_STORE_URL が先に読まれる）。
       ASTERISM_INNER_STORE_URL: http://oxigraph-inner:7878
-      ASTERISM_OUTER_STORE_URL: http://oxigraph:7878
+      ASTERISM_OUTER_STORE_URL: http://oxigraph-outer:7878
       CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       CSV2RDF_DROP_ROOT: /data/sources/csv
       CSV2RDF_RDF_ROOT: /data/sources/rdf/starrydata
@@ -122,9 +143,8 @@ services:
       # every togomcp tool only after `docker compose restart togomcp`
       # (verified live 2026-08-12).
       ASTERISM_TOGOMCP_DIR: /data/togomcp
-      # togomcp の endpoints.csv に書く問い先。外側のストアが作られる段で外す: 今の動きを変えない
-      # ため、今までのストア（内側）を指す。
-      ASTERISM_TOGOMCP_ENDPOINT_URL: http://oxigraph-inner:7878/query
+      # togomcp の endpoints.csv に書く問い先＝外側の読むだけの中継（今までの名前）。
+      ASTERISM_TOGOMCP_ENDPOINT_URL: http://oxigraph:7878/query
     volumes:
       - ./data/sources:/data/sources
       # Writable here; the togomcp container mounts the same dir read-only.
@@ -142,17 +162,17 @@ services:
   asterism:
     # Phase 2 #3: self-built FastMCP server. Provides starrydata-specific
     # tools (currently just template_curve_fetch) that complement togomcp's
-    # generic run_sparql. Connects to the store directly (inner store until the outer store is built).
+    # generic run_sparql. Reads the OUTER store through the read-only door (the `oxigraph`
+    # relay: /query only). It holds no inner-store address and no update endpoint.
     build:
       context: .
       dockerfile: infra/asterism/Dockerfile
     container_name: asterism_self_mcp
     depends_on:
-      - oxigraph-inner
+      - oxigraph
     environment:
-      # 外側のストアが作られる段で外す: 外側の部品は外側だけを読む。それまでは、今の動きを
-      # 変えないため、今までのストア（内側）を明示する（外側はまだ空）。
-      CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
+      # 外側の読むだけの戸口（今までの名前の中継・/query だけ）。内側のストアの在りかは持たない。
+      CSV2RDF_OXIGRAPH_URL: http://oxigraph:7878
       # The typed surface IS the registry: a workbench-onboarded dataset declares
       # its tools at registry/<id>/query_tools.yaml, and find_datasets reads the
       # same tree to say which datasets exist. Without this the MCP front serves
@@ -168,3 +188,9 @@ services:
       # proxy rather than binding 0.0.0.0 directly.
       - "127.0.0.1:8002:8000"   # FastMCP HTTP transport (path /mcp) — localhost only
     restart: unless-stopped
+
+networks:
+  default: {}
+  # 外側のストアだけの網。内部の網（外へ出られない）で、内側のストアは載せない。
+  outer:
+    internal: true
