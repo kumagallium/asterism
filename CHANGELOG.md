@@ -1,5 +1,16 @@
 # Changelog
 
+## [v0.78.0](https://github.com/kumagallium/asterism/compare/v0.77.1...v0.78.0) - 2026-12-01
+
+- docs(lp): FAQ の「添えられる形式」を、装置のテキストが 📎 で添えられる今の動きに合わせる by @kumagallium in https://github.com/kumagallium/asterism/pull/882
+- build(deps): Bump the actions group across 1 directory with 4 updates by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/880
+- build(deps): Bump i18next from 26.3.1 to 26.7.2 in /ui in the ui-security group across 1 directory by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/858
+- docs(manual): 取り込み元のファイルの一覧の画像を今の画面に撮り直す by @kumagallium in https://github.com/kumagallium/asterism/pull/887
+- feat(outer): 外側のストアを外へつなげない形にする・Oxigraph を 0.5.13 にそろえる（P0 Step 4d） by @kumagallium in https://github.com/kumagallium/asterism/pull/888
+- feat: 提案と確かめの型の土台を置く — ストアを内側と外側の 2 つにし、記録の ID と状態の畳み方を決める（P0 の 1 本目） by @kumagallium in https://github.com/kumagallium/asterism/pull/870
+- feat(records): 記録の札と「置かれているか」の写しを置く — 確定の置き場へ書く関数は札が無いと書かない（P0 の 2 本目・前半） by @kumagallium in https://github.com/kumagallium/asterism/pull/876
+- test(mcp): 持ち帰りの束を起こす検査を直し、CI でも本物の Oxigraph で走らせる by @kumagallium in https://github.com/kumagallium/asterism/pull/889
+
 ## [v0.77.1](https://github.com/kumagallium/asterism/compare/v0.77.0...v0.77.1) - 2026-11-30
 
 - docs(manual): v0.76.0・v0.77.0 の節目（一覧で探して選べる・装置のテキストを添えられる） by @kumagallium in https://github.com/kumagallium/asterism/pull/877
