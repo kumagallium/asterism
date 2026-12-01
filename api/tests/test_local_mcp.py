@@ -11,10 +11,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from asterism_api.local import build_local_app
+from tests.outer_stub import scripted_door
 
 from .test_local import _LOCAL_URL, _TEST_TOKEN, _fake_oxigraph, _make_dist, _settings
 
@@ -181,7 +183,12 @@ def test_a_metric_added_while_the_app_runs_reaches_mcp(tmp_path: Path, monkeypat
     registry.mkdir()
     monkeypatch.setenv("CSV2RDF_REGISTRY_ROOT", str(registry))
     monkeypatch.delenv("ASTERISM_BUNDLED_TOOLS", raising=False)
-    with TestClient(_app(tmp_path), base_url=_LOCAL_URL) as client:
+    app = _app(tmp_path)
+    # 読む道具は、出来ている外側のストアだけを読む（無ければ「準備中」の誤り）。
+    # このテストは道具の一覧の突き合わせを見るので、空だが出来ている外側を置く。
+    empty = {"head": {"vars": []}, "results": {"bindings": []}}
+    app.state.outer_door = scripted_door(lambda r: httpx.Response(200, json=empty))
+    with TestClient(app, base_url=_LOCAL_URL) as client:
         r = client.post("/mcp", headers=_MCP_HEADERS, json=_INITIALIZE)
         headers = {**_MCP_HEADERS, "mcp-session-id": r.headers["mcp-session-id"]}
         client.post(
