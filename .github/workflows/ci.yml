@@ -9,6 +9,10 @@ on:
   push:
     branches: [main]
 
+# GITHUB_TOKEN is read-only for every job (checkout only).
+permissions:
+  contents: read
+
 # 各ジョブの timeout-minutes は、固まったジョブを既定の 360 分まで走らせないための上限。
 # 2026-10-09 に ingest の pytest が 1 件のテストで 70 分固まった（Morph-KGC が Linux でだけ
 # fork で作る mp.Pool の子が固まった。substrate.py の number_of_processes: 1 で直した）。
@@ -24,7 +28,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         # NOTE: setup-uv >= v5 turns the Actions cache ON by default (hosted
         # runners). No uv.lock yet, so the key comes from **/pyproject.toml
         # (v6+ default glob) — the v3-era "no lockfile" failure is gone. Jobs
@@ -93,7 +97,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Set up Python 3.11
         run: uv python install 3.11
@@ -144,7 +148,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Set up Python 3.11
         run: uv python install 3.11
@@ -278,7 +282,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Set up Python 3.11
         run: uv python install 3.11
@@ -323,7 +327,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
-        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         # NOTE: setup-uv >= v5 turns the Actions cache ON by default (hosted
         # runners). No uv.lock yet, so the key comes from **/pyproject.toml
         # (v6+ default glob) — the v3-era "no lockfile" failure is gone. Jobs

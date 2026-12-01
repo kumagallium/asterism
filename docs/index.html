@@ -523,7 +523,7 @@
       </details>
       <details>
         <summary data-i18n="faq5_q">どんなファイルを取り込めますか？</summary>
-        <p data-i18n="faq5_a">チャットのクリップで添えられるのは、表（CSV・タブ区切り・Excel（.xlsx）・JSON）と論文（PDF・Word・JATS XML）です。デスクトップ版で PDF を読むには、設定の「PDF の読み取り」から部品を 1 回入れます。Word を読むには pandoc が要ります。装置が書き出したファイル（.txt / .dat）は、AI が未設定のときに開く 7 ステップの手順で取り込めます。文字が画像になっているスキャン PDF は読み取れません。詳しくは「<a href="manual/ja/add-data.html">データの追加</a>」をご覧ください。</p>
+        <p data-i18n="faq5_a">チャットのクリップで添えられるのは、表（CSV・タブ区切り・Excel（.xlsx）・JSON・装置が出力したテキスト（.txt・.dat・.asc））と論文（PDF・Word・JATS XML）です。デスクトップ版で PDF を読むには、設定の「PDF の読み取り」から部品を 1 回入れます。Word を読むには pandoc が要ります。装置のテキストは、表として読める形だけを受け付けます（.ras などの装置固有の形式は未対応です）。文字が画像になっているスキャン PDF は読み取れません。詳しくは「<a href="manual/ja/add-data.html">データの追加</a>」をご覧ください。</p>
       </details>
       <details>
         <summary data-i18n="faq6_q">ほかの AI（Claude など）から使えますか？</summary>
@@ -684,7 +684,7 @@
     "faq4_q": "Where is my data stored?",
     "faq4_a": "With the desktop app, on your own computer. With the server version, on the server you host. Until you publish, data stays a draft that is not used to answer questions, nor to answer queries from other AI tools that pull the data. Note that questions and the sentences of papers are sent to the AI service you register (for a table attached in the chat, only the column headers and types are sent).",
     "faq5_q": "What files can I bring in?",
-    "faq5_a": "With the paperclip in the chat you can attach tables (CSV, tab-separated, Excel (.xlsx), JSON) and papers (PDF, Word, JATS XML). To read PDFs in the desktop app, install the reader once from “PDF reading” in Settings. Word needs pandoc. Files written by instruments (.txt / .dat) go in through the 7-step guide that opens when no AI is set. Scanned PDFs, where the text is an image, cannot be read. See “<a href=\"manual/ja/add-data.html\">Adding data</a>” (Japanese) for details.",
+    "faq5_a": "With the paperclip in the chat you can attach tables (CSV, tab-separated, Excel (.xlsx), JSON, and text files written by instruments (.txt, .dat, .asc)) and papers (PDF, Word, JATS XML). To read PDFs in the desktop app, install the reader once from “PDF reading” in Settings. Word needs pandoc. Instrument text files are accepted only when they read as a table (instrument-specific formats such as .ras are not supported). Scanned PDFs, where the text is an image, cannot be read. See “<a href=\"manual/ja/add-data.html\">Adding data</a>” (Japanese) for details.",
     "faq6_q": "Can other AI tools (like Claude) use it?",
     "faq6_a": "Yes. Asterism itself works as an MCP endpoint. In the desktop app, the “Use from other AI” tab in Settings shows exactly what to set in Claude Code, Claude Desktop, Cursor, and VS Code. Confirmed relations and their grounds can be pulled by outside AI, too.",
     "ft_tag": "Research data, connected.",
