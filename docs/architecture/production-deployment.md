@@ -27,8 +27,11 @@ Asterism を「本番と同じように運用」するための構成。`compose
               ▼         ▼             ▼          (caddy は data 網に居ない)
         ┌──────────┐ ┌──────────┐
         │ oxigraph │ │ docling  │   ← どちらも内部のみ・ホストポートなし
-        │ -inner   │ │ (PDF ML) │   （内側のストア。外側の `oxigraph` は網 `outer` で api だけと繋がる）
+        │ -inner   │ │ (PDF ML) │   （内側のストア。網 `data`）
         └──────────┘ └──────────┘
+   api ──(outer・内部)──▶ oxigraph-outer      外側のストア。api の写す役と戸口だけが届く
+   api ──(relay・内部)──▶ oxigraph (nginx)     `/query` だけを返す中継 → api の戸口 /outer/query
+                              └─(reader)── 外から入る MCP（Crucible の MCP・togomcp）
 ```
 
 ## サービスとポート
@@ -40,10 +43,11 @@ Asterism を「本番と同じように運用」するための構成。`compose
 | api（asterism-api） | 8080 | なし | フルワークベンチ＋watcher。`ASTERISM_INNER_STORE_URL`・`ASTERISM_OUTER_STORE_URL`（無ければ `CSV2RDF_OXIGRAPH_URL` を内側として読む）・`ASTERISM_DOCLING_URL` |
 | demo-agent | 8090 | なし | 接地 Ask。registry を read 共有・Anthropic キーは毎リクエスト持参 |
 | oxigraph-inner（コンテナ `asterism_prod_oxigraph_inner`） | 7878 | **なし** | 内側のストア（今までのストア）。認証なし＝**絶対に公開しない**。`oxigraph-data` volume（今のボリュームそのまま）。網 `data` |
-| oxigraph（コンテナ `asterism_prod_oxigraph`） | 7878 | **なし** | 外側のストア（公開済みの写しを置く新しいストア。作られるまでは空）。`oxigraph-outer-data` volume。網 `outer` |
+| oxigraph-outer（コンテナ `asterism_prod_oxigraph_outer`） | 7878 | **なし** | 外側のストア（公開済みの写しを置く新しいストア。作られるまでは空）。`oxigraph-outer-data` volume。網 `outer`（内部・api だけが載る） |
+| oxigraph（コンテナ `asterism_prod_oxigraph`） | 7878 | **なし** | 外側の読むだけの中継（nginx）。**今までの名前**。`/query` だけを返し、api の戸口へ流す（Oxigraph ではない）。網 `relay`（api へ）・`reader`（外の MCP が入る） |
 | docling | 8090 | なし | PDF→構造の ML サイドカー（CPU torch・OCR オフ・同時1）。落ちても非PDFは無影響 |
 
-ネットワーク3枚（`web`・`data`・`outer`）で **oxigraph/docling を公開面（caddy）から隔離**する（`data`＝api・demo-agent・内側のストア・docling／`outer`＝api と外側のストア）。
+ネットワーク 5 枚で **oxigraph/docling を公開面（caddy）から隔離**する: `web`＝caddy・api・demo-agent・authgate／`data`＝api・demo-agent・内側のストア・docling／`outer`（内部）＝api と外側のストア／`relay`（内部）＝api と中継／`reader`＝中継と、外から入る MCP（実際の名前は `asterism-prod_reader`）。
 詳しくは [`proposal-confirmation-model.md`](proposal-confirmation-model.md)。
 
 ## TLS / 認証モデル
@@ -65,8 +69,7 @@ Asterism を「本番と同じように運用」するための構成。`compose
   サーバ内共有秘密（`asterism.env`）でブラウザには出ない。`header_up` は SET なのでクライアント詐称も不可。
   Anthropic キーは別の `X-API-Key`（ユーザーが毎回持参・Ask/propose 用）。
 - caddy が SPA・`/api`・`/demo` を**同一オリジン**で配るので、ブラウザ↔backend は CORS 不要。
-- **store 境界**：内側の oxigraph は `data` 網のみ（外側は `outer` 網のみ）。将来 Private Crucible が deploy する公開フロントは
-  raw oxigraph でなく **api の read-only `/api/sparql`** を読む（`ASTERISM_EXPOSE_RAW_SPARQL` 既定 open）。
+- **store 境界**：内側の oxigraph は `data` 網のみ・外側の oxigraph は内部の網 `outer` のみ（api だけが載る）。外から入る MCP（Crucible が deploy する公開フロント・togomcp）は、網 `reader` の中継 `oxigraph`（`/query` だけ）から api の戸口（問いを読み・公開中の物だけに範囲を絞る）経由で外側を読む。内側へは届かない。
 
 ## シークレット / 設定（`asterism.env`）
 
@@ -94,9 +97,9 @@ docker compose -f compose.prod.yaml down      # 止める（ボリュームは�
 docker compose -f compose.prod.yaml up -d --build
 ```
 
-- `oxigraph-inner` が今のボリュームを開き、api が起動時に内側の印を付ける。`oxigraph`（外側）は新しいボリュームで空のまま起きる
-- 外側（`oxigraph`）は `--timeout-s 60` で起こす（`--union-default-graph` は付けない）。api は起動時に外側を内側から作る（出来た印が無ければ全部。裏で走り、画面は先に動く）。巨大なストアで時間が掛かるときは、上げる前に `asterism-outer rebuild`（`--inner-url`・`--outer-url`）で作っておける。`GET /api/outer/check` で食い違い・遅れ・漏れを見る（鍵が要る）。外側へ届かない間、取り下げ・削除・線を外す操作は失敗する（外が答え続けないため）
-- 外に登録済みの MCP（Crucible の `asterism` など）が `asterism_prod_oxigraph` を `data` 網から指している場合は、**外側のストアが作られる段までは `asterism_prod_oxigraph_inner` に付け替える**（付け替えないと、名前が引けないか外側の空のストアに届き、内側は読めない）。[`crucible-registration.md`](crucible-registration.md) 参照
+- `oxigraph-inner` が今のボリュームを開き、api が起動時に内側の印を付ける。`oxigraph-outer`（外側）は新しいボリュームで空のまま起きる。`oxigraph`（今までの名前）は nginx の中継に替わる（Oxigraph ではない）
+- 外側（`oxigraph-outer`）は `--timeout-s 60` で起こす（`--union-default-graph` は付けない）。api は起動時に外側を内側から作る（出来た印が無ければ全部。裏で走り、画面は先に動く）。巨大なストアで時間が掛かるときは、上げる前に `asterism-outer rebuild`（`--inner-url`・`--outer-url`）で作っておける。`GET /api/outer/check` で食い違い・遅れ・漏れを見る（鍵が要る）。外側へ届かない間、取り下げ・削除・線を外す操作は失敗する（外が答え続けないため）
+- 外に登録済みの MCP（Crucible の `asterism` など）は、**`data` 網から外し、`asterism-prod_reader` につなぎ直す**。向き先 `CSV2RDF_OXIGRAPH_URL=http://asterism_prod_oxigraph:7878` は今までの名前のまま（中継＝戸口）。外側が出来るまでは 503「準備中」を返す（空の答えは返さない）。`asterism_prod_oxigraph_inner` を向けたままにしない（内側の下書きが読めてしまう）。[`crucible-registration.md`](crucible-registration.md) 参照
 - 未確認: 実際の本番機での手順の通し（この文書を書いた時点では手元の compose の構文と、今のボリュームを内側へ載せる定義までを確かめた）
 
 ## ビルド / デプロイ手順（x86_64 ホスト上で）
