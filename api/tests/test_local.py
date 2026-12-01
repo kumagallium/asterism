@@ -983,7 +983,13 @@ def test_local_runs_two_oxigraph_children_and_stops_both(tmp_path: Path) -> None
             pytest.fail(f"asterism-local did not become ready:\n{output}")
         body = httpx.get(f"http://127.0.0.1:{port}/health", timeout=3.0).json()
         assert body["oxigraph"] is True
-        assert body["outer_store"] == "ok"  # 2 つ目が起きて、アプリがつないでいる
+        # 2 つ目が起きて、アプリがつないでいる。出来た印が立つまでは building（準備中）
+        deadline_ok = time.monotonic() + 30.0
+        while body["outer_store"] != "ok" and time.monotonic() < deadline_ok:
+            assert body["outer_store"] in ("building", "ok"), body
+            time.sleep(0.3)
+            body = httpx.get(f"http://127.0.0.1:{port}/health", timeout=3.0).json()
+        assert body["outer_store"] == "ok", body
         kids = _ps_children_commands(proc.pid)
         inner = [pid for pid, cmd in kids.items() if "oxigraph_store" in cmd]
         outer = [pid for pid, cmd in kids.items() if "oxigraph_outer" in cmd]
