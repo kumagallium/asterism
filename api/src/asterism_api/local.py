@@ -625,9 +625,10 @@ def find_docling_sidecar_dir() -> Path | None:
 
 
 def ask_dependencies_available() -> bool:
-    """Real-mode Ask lazily imports ``asterism_mcp.tools`` (which pulls fastmcp).
-
-    Neither is a base api dependency — the ``[local]`` extra installs them.
+    """The app's own ``/mcp`` endpoint needs ``asterism_mcp`` + ``fastmcp``; real-mode Ask (the
+    demo-agent child, an INNER process) only needs ``asterism.answer_tools`` (ingest), never
+    ``asterism_mcp``. Neither pair is a base api dependency — the ``[local]`` extra installs them;
+    this check keeps the old, stricter gate so the desktop bundle behaves as before.
     """
     return all(importlib.util.find_spec(name) is not None for name in ("asterism_mcp", "fastmcp"))
 

@@ -51,6 +51,13 @@ fi
 
 mkdir -p "$STATE_DIR"/{registry,csv,rdf,err}
 
+# 外側のストア（任意）。渡さないと、外側の口（/outer/query・/api/sparql・/describe・/mcp）は
+# 503「準備中」のまま（外側が出来るまで答えない決まり）。空の Oxigraph をもう 1 つ起こして渡す:
+#   OUTER_OXIGRAPH_URL=http://localhost:7879 ./scripts/run_local_substrate_stack.sh
+OUTER_OXIGRAPH_URL="${OUTER_OXIGRAPH_URL:-}"
+if [[ -z "$OUTER_OXIGRAPH_URL" ]]; then
+  echo "note: OUTER_OXIGRAPH_URL is not set — the outer-store doors answer 503 (準備中)." >&2
+fi
 echo "==> starting substrate-enabled api on :$API_PORT  (Oxigraph: $OXIGRAPH_URL)"
 echo "    registry: $STATE_DIR/registry"
 if [[ -n "$ASTERISM_API_TOKEN" ]]; then
@@ -65,6 +72,7 @@ echo
 cd "$REPO"
 exec env \
   CSV2RDF_OXIGRAPH_URL="$OXIGRAPH_URL" \
+  ASTERISM_OUTER_STORE_URL="$OUTER_OXIGRAPH_URL" \
   CSV2RDF_REGISTRY_ROOT="$STATE_DIR/registry" \
   CSV2RDF_DROP_ROOT="$STATE_DIR/csv" \
   CSV2RDF_RDF_ROOT="$STATE_DIR/rdf" \

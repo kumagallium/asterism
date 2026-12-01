@@ -127,8 +127,7 @@ services:
     container_name: asterism_prod_demo_agent
     env_file: [asterism.env]          # ASTERISM_DEMO_CORS_ORIGINS
     environment:
-      # 外側のストアが作られる段で外す: 外側の部品は外側だけを読む。それまでは、今の動きを
-      # 変えないため、今までのストア（内側）を明示する（外側はまだ空）。
+      # demo-agent はプロセスごと内側（未確認を印つきで返す）。内側のストアを読む。
       CSV2RDF_OXIGRAPH_URL: http://oxigraph-inner:7878
       CSV2RDF_REGISTRY_ROOT: /data/sources/registry
       # かつては「Ask は typed tools のみ」と意図的に渡していなかった（無認証の
