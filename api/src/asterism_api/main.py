@@ -6593,7 +6593,9 @@ def build_app(
         未確認の印つきの主語）の件数 ``w2_unconfirmed_subjects`` も返す。"""
         mirror = _outer_mirror_or_404()
         try:
-            return JSONResponse(await mirror.check(deep=deep))
+            rep = await mirror.check(deep=deep)
+            rep["sync_error_detail"] = mirror.last_error  # 鍵つきの口だけに出す詳しい文
+            return JSONResponse(rep)
         except Exception as exc:
             raise _outer_unreachable(exc) from exc
 
@@ -6636,7 +6638,8 @@ def build_app(
         }
         mirror: OuterMirror | None = getattr(app.state, "outer_mirror", None)
         if mirror is not None:
-            body["outer_sync_error"] = mirror.last_error
+            # 鍵なしの口: 区分の語だけ（URL・例外の文字列は出さない）。詳しくは鍵つきの check
+            body["outer_sync_error"] = mirror.last_error_kind
         return JSONResponse(body, status_code=200 if ok else 503)
 
     # 外側の口（/describe・/api/sparql）は outer_routes.py（外側のストアを戸口と同じ読み手で読む）

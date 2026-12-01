@@ -23,7 +23,7 @@ import httpx
 from asterism import record_store, records
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from asterism_api import registry
 
@@ -83,12 +83,24 @@ def register_inbox(app: FastAPI, cfg: Settings) -> None:
 
     @app.post("/api/inbox/rows")
     async def inbox_rows(
-        body: InboxRowsBody,
         request: Request,
         authorization: str | None = Header(default=None),
         x_asterism_token: str | None = Header(default=None),
     ) -> JSONResponse:
         _gate(request, authorization, x_asterism_token)
+        # 本文の大きさに上限（既存の /append と同じ上限）。読む前に宣言の大きさで断り、読んだあとも測る
+        from asterism_api.main import _MAX_UPLOAD_BYTES
+
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > _MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f"body is {declared} bytes, over the {_MAX_UPLOAD_BYTES} limit")
+        raw = await request.body()
+        if len(raw) > _MAX_UPLOAD_BYTES:
+            raise HTTPException(413, f"body is {len(raw)} bytes, over the {_MAX_UPLOAD_BYTES} limit")
+        try:
+            body = InboxRowsBody.model_validate_json(raw)
+        except ValidationError as exc:
+            return JSONResponse({"detail": exc.errors(include_url=False, include_context=False, include_input=False)}, status_code=422)
         if body.op == "append":
             return JSONResponse(await _append(app, cfg, body))
         return JSONResponse(await _resync(app, cfg, body))

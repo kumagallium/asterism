@@ -143,3 +143,19 @@ def test_the_mcp_write_tools_hold_no_store_client_and_no_key() -> None:
     }
     for forbidden in ("api_token", "X-Asterism-Token", "token", "get_client", "OxigraphClient"):
         assert forbidden not in names and f'"{forbidden}"' not in src.replace("'", '"').split("def register_write_tools")[1]
+
+
+@pytest.mark.asyncio
+async def test_the_inbox_body_has_a_size_limit(tmp_path: Path, monkeypatch) -> None:
+    import asterism_api.main as main_mod
+
+    monkeypatch.setattr(main_mod, "_MAX_UPLOAD_BYTES", 2000)
+    s = _settings(tmp_path)
+    s.single_user = True
+    app = build_app(s, oxigraph_client=_FeedOxi("https://x/g").client, start_watcher=False)
+    async with app.router.lifespan_context(app), _client(app, "127.0.0.1") as c:
+        big = _body("a-00000000", rows=[{"id": str(i), "v": "x" * 50} for i in range(100)])
+        r = await c.post("/api/inbox/rows", json=big)
+        assert r.status_code == 413
+        small = await c.post("/api/inbox/rows", json=_body("x/retract?"))
+        assert small.status_code == 200 and small.json()["status"] == 400

@@ -140,3 +140,26 @@ def test_the_key_check_route_does_not_touch_the_outer_store(
     with TestClient(_app(tmp_path, inner, None)) as c:  # 外側が無くても、鍵の合否だけを返す
         assert c.get("/api/auth/check").status_code == 401
         assert c.get("/api/auth/check", headers=_AUTH).status_code == 200
+
+
+def test_health_shows_only_a_fixed_word_for_a_sync_failure(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    inner, outer = real_pair
+    _seed(tmp_path, inner, store="promoted")
+    with TestClient(_app(tmp_path, inner, outer)) as c:
+        _wait_outer_built(outer)
+        mirror = c.app.state.outer_mirror  # type: ignore[attr-defined]
+        for detail, word in (
+            (f"ConnectError: all connection attempts failed {outer.url}", "unreachable"),
+            ("hub: HTTPStatusError http://x", "hub_failed"),
+            ("ValueError: /Users/someone/secret/path", "copy_failed"),
+        ):
+            mirror.last_error = detail
+            body = c.get("/health").json()
+            assert body["outer_sync_error"] == word
+            assert "/" not in str(body["outer_sync_error"]) and "http" not in str(body)
+            # 詳しい文は鍵つきの口だけ
+            assert c.get("/api/outer/check", headers=_AUTH).json()["sync_error_detail"] == detail
+        mirror.last_error = None
+        assert c.get("/health").json()["outer_sync_error"] is None

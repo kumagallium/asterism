@@ -24,13 +24,14 @@ from tests.outer_real import Proc
 
 GOLDEN = Path(__file__).parent / "data" / "outer_equivalence_golden.json"
 
-#: 答えが変わってよい物（キーの先頭）と理由
+#: 答えが変わってよい物（キーと**ちょうど**一致。前置き一致にしない）と理由
+_ALPHA_ONTO = "https://kumagallium.github.io/asterism/graph/ontology/<alpha-id>"
 EXPECTED_DIFFS: dict[str, str] = {
     "describe/https://example.org/eq/nope": "C5: 知らない ID の Turtle は 404（前は 200・空）",
-    "sparql/CONSTRUCT {": "H29: 前は 502（足し方が CONSTRUCT で構文エラー）。後は読める",
-    "sparql/DESCRIBE <": "H29: 前は 502（DESCRIBE <iri> に範囲が付かない・構文エラー）。後は読める",
-    "sparql/SELECT ?s ?l WHERE { GRAPH <https://kumagallium.github.io/asterism/graph/ontology/": "範囲: 名前を挙げた ontology は、戸口の読み範囲に入る（前は FROM NAMED が版だけで 0 件）",
-    "sparql/SELECT ?s ?l WHERE { GRAPH <https://kumagallium.github.io/asterism/graph/vocab/shared>": "範囲: 共通の語彙は、戸口の読み範囲に入る（前は 0 件）",
+    "sparql/CONSTRUCT { <https://example.org/eq/alpha/sample/0> ?p ?o } WHERE { <https://example.org/eq/alpha/sample/0> ?p ?o }": "H29: 前は 502（足し方が CONSTRUCT で構文エラー）。後は読める",
+    "sparql/DESCRIBE <https://example.org/eq/alpha/sample/0>": "H29: 前は 502（DESCRIBE <iri> に範囲が付かない・構文エラー）。後は読める",
+    f"sparql/SELECT ?s ?l WHERE {{ GRAPH <{_ALPHA_ONTO}> {{ ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l }} }} ORDER BY ?s": "範囲: 名前を挙げた ontology は、戸口の読み範囲に入る（前は FROM NAMED が版だけで 0 件）",
+    "sparql/SELECT ?s ?l WHERE { GRAPH <https://kumagallium.github.io/asterism/graph/vocab/shared> { ?s <http://www.w3.org/2000/01/rdf-schema#label> ?l } } ORDER BY ?s": "範囲: 共通の語彙は、戸口の読み範囲に入る（前は 0 件）",
 }
 
 
@@ -45,7 +46,7 @@ def _flatten(d: Any, prefix: str = "") -> dict[str, Any]:
 
 
 def _allowed(key: str) -> bool:
-    return any(key.startswith(p) for p in EXPECTED_DIFFS)
+    return key in EXPECTED_DIFFS
 
 
 def test_answers_are_the_same_before_and_after_the_switch(
@@ -70,7 +71,7 @@ def test_answers_are_the_same_before_and_after_the_switch(
     unexpected = [k for k in diffs if not _allowed(k)]
     assert unexpected == [], {k: (old[k], new[k]) for k in unexpected}
     # 許した差は、実際に差になっている（許可リストが古くならない）
-    for prefix in EXPECTED_DIFFS:
-        assert any(k.startswith(prefix) for k in diffs), prefix
+    for key in EXPECTED_DIFFS:
+        assert key in diffs, key
     # MCP の読む道具・持ち帰りの束は、1 つも違わない
     assert not [k for k in diffs if k.startswith(("mcp/", "export"))]

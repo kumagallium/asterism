@@ -427,6 +427,20 @@ class OuterMirror:
         self.last_error: str | None = None
         self.last_sync: dict[str, Any] | None = None
 
+    @property
+    def last_error_kind(self) -> str | None:
+        """直近の失敗の決まった区分（``unreachable``／``hub_failed``／``copy_failed``）。URL・例外の文字列を
+        含まない（鍵なしの ``/health`` に出してよい）。詳しい文は ``last_error``（鍵つきの口とログだけ）。"""
+        err = self.last_error
+        if not err:
+            return None
+        if err.startswith("hub:"):
+            return "hub_failed"
+        head = err.split(":", 1)[0]
+        if any(k in head for k in ("Connect", "Timeout", "HTTPError", "ReadError", "Network", "Protocol")):
+            return "unreachable"
+        return "copy_failed"
+
     def _cp(self, name: str) -> None:
         if self.checkpoint is not None:
             self.checkpoint(name)
