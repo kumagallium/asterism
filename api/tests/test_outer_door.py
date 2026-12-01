@@ -744,3 +744,55 @@ def test_a_query_whose_scope_did_not_actually_attach_is_refused(monkeypatch: pyt
         r = q(c, "SELECT * WHERE { ?s ?p ?o }")
         assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.scope_failed"
     assert sent == []
+
+
+# ---------------------------------------------------------------------------
+# 単体の MCP が、戸口でない物（生の Oxigraph）につながない
+
+
+def test_a_raw_oxigraph_is_not_accepted_as_a_door(outer: Proc) -> None:
+    """生の Oxigraph（内側のストアを指した形）の返事には戸口の印が無い → 答えを使わずに誤り。"""
+    from asterism.store_outer import OuterReadError, OuterStore
+
+    outer.update(_ins("https://kumagallium.github.io/asterism/graph/draft/x", f'<{SECRET}> <{EX}name> "LEAKMARK draft"'))
+
+    async def go() -> None:
+        store = OuterStore.via_door(outer.url)  # /query を返す生の Oxigraph
+        try:
+            with pytest.raises(OuterReadError) as ei:
+                await store.sparql_select("SELECT * WHERE { GRAPH ?g { ?s ?p ?o } }")
+            assert ei.value.code == "outer_door.not_a_door"
+            assert outer.url not in ei.value.message and "LEAKMARK" not in ei.value.message
+            # 2 回目も、答えを使わない（最初に確かめられるまで信用しない）
+            with pytest.raises(OuterReadError):
+                await store.sparql_select("SELECT * WHERE { GRAPH ?g { ?s ?p ?o } }")
+        finally:
+            await store.aclose()
+
+    import asyncio
+
+    asyncio.run(go())
+
+
+def test_a_real_door_is_accepted_over_http_and_answers_carry_the_mark(outer: Proc) -> None:
+    from asterism.store_outer import OuterStore
+
+    seed_outer(outer)
+    app = make_app(outer.url)
+
+    async def go() -> None:
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://door/outer")
+        store = OuterStore.via_door("http://door/outer", client=client)
+        try:
+            data = await store.sparql_select("SELECT DISTINCT ?s WHERE { ?s ?p ?o }")
+            assert {b["s"]["value"] for b in data["results"]["bindings"]} == {PUBLIC}
+        finally:
+            await store.aclose()
+            await app.state.outer_door.aclose()
+
+    import asyncio
+
+    asyncio.run(go())
+    with TestClient(make_app(outer.url)) as c:
+        for r in (q(c, "ASK { ?s ?p ?o }"), q(c, "garbage"), c.post("/outer/query", content="", headers={"Content-Type": "text/plain"})):
+            assert r.headers.get("x-asterism-door") == "1"

@@ -84,6 +84,11 @@ DEFAULT_UPSTREAM_TIMEOUT_S: Final[float] = 60.0
 # 断る（決まった形）
 
 
+#: 戸口の返事には必ず付ける印。単体の MCP が、つないだ先が戸口か（生の Oxigraph でないか）を確かめる
+DOOR_HEADER: Final[str] = "X-Asterism-Door"
+DOOR_HEADERS: Final[dict[str, str]] = {DOOR_HEADER: "1"}
+
+
 class DoorError(Exception):
     """戸口が断る・返せない。``code`` と ``message`` は決まった形で返す（上流の文字列は返さない）。"""
 
@@ -95,7 +100,9 @@ class DoorError(Exception):
 
     def response(self) -> JSONResponse:
         return JSONResponse(
-            {"detail": {"code": self.code, "message": self.message}}, status_code=self.status
+            {"detail": {"code": self.code, "message": self.message}},
+            status_code=self.status,
+            headers=DOOR_HEADERS,
         )
 
 
@@ -732,7 +739,7 @@ async def _read_request(request: Request) -> DoorRequest:
 
 
 def to_response(shape: QueryShape, body: str, ctype: str) -> Response:
-    return Response(body, media_type=ctype)
+    return Response(body, media_type=ctype, headers=DOOR_HEADERS)
 
 
 def register_outer_door(app: FastAPI) -> None:

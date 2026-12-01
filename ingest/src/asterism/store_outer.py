@@ -27,6 +27,10 @@ import httpx
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from asterism.store_role import ROLE_OUTER, ask_via_select, ensure_seal
 
+#: 戸口の返事に付く印（api の ``outer_door.DOOR_HEADER`` と同じ）。単体の MCP は、最初の問いで
+#: これを確かめ、無ければ答えを使わない（生の Oxigraph・内側のストアにつないだときの取り違え）。
+DOOR_HEADER: Final[str] = "X-Asterism-Door"
+
 CANONICAL_GRAPH_BASE: Final[str] = "https://kumagallium.github.io/asterism/graph/canonical/"
 
 
@@ -76,6 +80,7 @@ class HttpDoorTransport:
             base_url=base_url.rstrip("/"), timeout=httpx.Timeout(timeout_s, connect=5.0)
         )
         self._owns = client is None
+        self._verified = False
 
     async def aclose(self) -> None:
         if self._owns:
@@ -97,6 +102,20 @@ class HttpDoorTransport:
             raise OuterReadError(
                 503, "outer_store.not_ready", "外側のストアに届きません（準備中かもしれません）"
             ) from exc
+        if not self._verified:
+            if DOOR_HEADER.lower() not in {k.lower() for k in r.headers}:
+                if r.status_code in (502, 503, 504):  # 中継が戸口へ届かない（準備中）
+                    raise OuterReadError(
+                        503, "outer_store.not_ready", "外側のストアは準備中です（戸口に届きません）"
+                    )
+                # 答えは使わない。つないだ先の在りかは書かない
+                raise OuterReadError(
+                    502,
+                    "outer_door.not_a_door",
+                    "つないだ先は外側の読むだけの戸口ではありません。"
+                    "ASTERISM_OUTER_DOOR_URL に戸口の URL（アプリの …/outer など）を設定してください",
+                )
+            self._verified = True
         if r.status_code != 200:
             code, message = "outer_door.error", "外側の戸口が断りました"
             try:

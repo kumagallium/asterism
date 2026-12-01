@@ -217,8 +217,10 @@ Claude Desktop がサブプロセスとして直接起動できる — **Docker 
 APP=/Applications/Asterism.app/Contents/Resources/backend
 AST=$(echo $APP/uv-python/cpython-3.11*/bin/asterism)
 
+# 戸口の URL は、アプリを開いている間の `http://127.0.0.1:<アプリのポート>/outer`
+# （既定は 8765。設定画面の MCP の URL の `/mcp` を `/outer` に替えた物）。
 claude mcp add asterism \
-  -e CSV2RDF_OXIGRAPH_URL=http://127.0.0.1:<oxigraph のポート> \
+  -e ASTERISM_OUTER_DOOR_URL=http://127.0.0.1:8765/outer \
   -e CSV2RDF_REGISTRY_ROOT="$HOME/Documents/Asterism/registry" \
   -e ASTERISM_EXPOSE_RAW_SPARQL=false \
   -- "$AST" --transport stdio
@@ -226,12 +228,12 @@ claude mcp add asterism \
 
 | env | 意味 |
 |---|---|
-| `CSV2RDF_OXIGRAPH_URL` | store の在り処。**デスクトップ版の oxigraph は空きポートで起動する**ので、`<data-dir>/logs/oxigraph.log` の `Listening for requests at …` から読む |
+| `ASTERISM_OUTER_DOOR_URL` | 外側の**読むだけの戸口**（`<アプリ>/outer`・`/query` だけ）。内側のストアや外側の Oxigraph の URL は渡さない（戸口の返事の印を確かめ、無ければ使わない）。アプリが動いている間だけ答える（出来るまでは「準備中」） |
 | `CSV2RDF_REGISTRY_ROOT` | 設計したデータセットの typed tool（`<id>/query_tools.yaml`）。省略すると組み込みの 3 つだけになる |
 | `ASTERISM_EXPOSE_RAW_SPARQL` | `false` で任意 SPARQL の escape を出さない（既定も閉） |
 
-> ⚠️ **oxigraph のポートが起動ごとに変わる**ため、いまは登録し直しが要る。固定ポート化 or
-> ポートを書き出す仕組みは未実装（§Not yet done）。
+> アプリの口（8765 が使えなければ別の空きポート）は設定画面の MCP の URL に出る。戸口の URL は
+> その `/mcp` を `/outer` に替えた物。oxigraph の（起動ごとに変わる）ポートは要らない。
 
 ### console script の shebang について
 
@@ -274,6 +276,5 @@ normally — nothing is lost. Either way the shell reports the outcome once via
   screen for it yet** (stage 2). Until it is installed the UI says PDFs cannot be read before
   a file is dropped (`/api/instance` → `can_convert_pdf`, ADR local-first-distribution.md
   §6.3); the clear 4xx stays as the backstop.
-- **MCP のポート発見**: oxigraph は空きポートで起動するので、MCP クライアントに
-  `CSV2RDF_OXIGRAPH_URL` を固定で書けない（起動ごとに登録し直しになる）。固定ポート化か、
-  実ポートを既知の場所に書き出す仕組みが要る。
+- **MCP のポート**: stdio の MCP は戸口（アプリの口）へつなぐ。アプリが 8765 を取れない
+  ときは別の空きポートになるので、設定画面の MCP の URL を見て `ASTERISM_OUTER_DOOR_URL` を直す。
