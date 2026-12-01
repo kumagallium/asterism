@@ -182,6 +182,7 @@ from asterism_api.classes_routes import register_classes
 from asterism_api.converse_routes import register_converse
 from asterism_api.dataset_summary_routes import register_dataset_summary
 from asterism_api.export_routes import register_export
+from asterism_api.inbox_routes import register_inbox
 from asterism_api.jobs import JobManager
 from asterism_api.knowledge_copy import register_knowledge_copy_routes
 from asterism_api.knowledge_import import register_knowledge_import_routes
@@ -6639,6 +6640,8 @@ def build_app(
 
     # 外側の口（/describe・/api/sparql）は outer_routes.py（外側のストアを戸口と同じ読み手で読む）
     register_outer_routes(app, cfg, write_auth=_write_auth)
+    # 提案を届ける口（MCP の書き込みが呼ぶ。鍵なしで開くのは単一ユーザーの loopback だけ）
+    register_inbox(app, cfg)
 
     @app.get("/api/instance")
     async def instance_info(

@@ -10,10 +10,10 @@ from asterism import substrate
 from fastapi.testclient import TestClient
 
 from asterism_api import registry
-from asterism_api.main import _accumulate_source_batch
+from asterism_api.main import _accumulate_source_batch, build_app
 from asterism_api.mcp_write_tools import register_write_tools
 
-from .test_ingest import _fake_nt_materializer, _FeedOxi
+from .test_ingest import _fake_nt_materializer, _FeedOxi, _settings
 from .test_local import _LOCAL_URL
 from .test_local_mcp import _INITIALIZE, _MCP_HEADERS, _app, _initialize_result
 
@@ -69,18 +69,23 @@ def _promoted_json_dataset(tmp: Path) -> tuple[str, str]:
     return dataset_id, live
 
 
+def _inbox_app(tmp: Path, oxi):  # type: ignore[no-untyped-def]
+    """単一ユーザーの形のアプリ。MCP の書き込みは、鍵なしで受け口（/api/inbox/rows）へ届く。"""
+    settings = _settings(tmp)
+    settings.single_user = True
+    return build_app(settings, oxigraph_client=oxi.client, start_watcher=False), settings
+
+
 async def _call(tmp: Path, args: dict, jobs: list | None = None) -> dict:
     dataset_id = args["dataset_id"]
     oxi = _FeedOxi(substrate.versioned_graph_iri(dataset_id, 1))
+    app, settings = _inbox_app(tmp, oxi)
     server = fastmcp.FastMCP("t")
-    register_write_tools(
-        server,
-        registry_root=tmp / "registry",
-        get_client=lambda: oxi.client,
-        log_job=(jobs.append if jobs is not None else None),
-    )
-    async with fastmcp.Client(server) as c:
+    register_write_tools(server, get_app=lambda: app)
+    async with app.router.lifespan_context(app), fastmcp.Client(server) as c:
         res = await c.call_tool("append_rows", args)
+    if jobs is not None and settings.jobs_log.is_file():
+        jobs[:] = [json.loads(ln) for ln in settings.jobs_log.read_text().splitlines() if ln]
     return res.data
 
 

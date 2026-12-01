@@ -15,7 +15,7 @@ from asterism_api import registry
 from asterism_api.main import build_app
 from asterism_api.mcp_write_tools import register_write_tools
 
-from .test_ingest import _AUTH, _settings
+from .test_ingest import _settings
 from .test_local import _LOCAL_URL
 from .test_local_mcp import _INITIALIZE, _MCP_HEADERS, _app, _initialize_result
 from .test_mcp_append_rows import _promoted_json_dataset
@@ -66,15 +66,10 @@ def _json_materializer(rml_ttl, csv_dir, *, udfs_path=None, work_dir=None, run_i
 
 async def _resync(tmp: Path, oxi: _RecOxi, dataset_id: str, files: dict):
     settings = _settings(tmp)
+    settings.single_user = True  # 鍵なしで受け口が開くのは、単一ユーザーの形の loopback だけ
     app = build_app(settings, oxigraph_client=oxi.client, start_watcher=False)
     server = fastmcp.FastMCP("t")
-    register_write_tools(
-        server,
-        registry_root=tmp / "registry",
-        get_client=lambda: oxi.client,
-        get_app=lambda: app,
-        token=_AUTH["X-Asterism-Token"],
-    )
+    register_write_tools(server, get_app=lambda: app)
     async with app.router.lifespan_context(app), fastmcp.Client(server) as c:
         res = await c.call_tool("resync_rows", {"dataset_id": dataset_id, "files": files})
     return res.data
@@ -184,10 +179,11 @@ async def test_resync_and_append_refuse_unsafe_dataset_ids(tmp_path: Path, bad: 
     out = await _resync(tmp_path, _RecOxi(), bad, {"a.json": [{"id": "1"}]})
     assert out["status"] == 400
     server = fastmcp.FastMCP("t")
-    register_write_tools(
-        server, registry_root=tmp_path / "registry", get_client=lambda: _RecOxi().client
-    )
-    async with fastmcp.Client(server) as c:
+    settings = _settings(tmp_path)
+    settings.single_user = True
+    app = build_app(settings, oxigraph_client=_RecOxi().client, start_watcher=False)
+    register_write_tools(server, get_app=lambda: app)
+    async with app.router.lifespan_context(app), fastmcp.Client(server) as c:
         res = await c.call_tool(
             "append_rows", {"dataset_id": bad, "file_name": "a.json", "rows": [{"id": "1"}]}
         )
@@ -237,15 +233,11 @@ async def test_resync_real_morph_kgc_path_with_empty_kind(tmp_path: Path) -> Non
 
 
 def _server_and_app(tmp: Path, oxi: _RecOxi):
-    app = build_app(_settings(tmp), oxigraph_client=oxi.client, start_watcher=False)
+    settings = _settings(tmp)
+    settings.single_user = True
+    app = build_app(settings, oxigraph_client=oxi.client, start_watcher=False)
     server = fastmcp.FastMCP("t")
-    register_write_tools(
-        server,
-        registry_root=tmp / "registry",
-        get_client=lambda: oxi.client,
-        get_app=lambda: app,
-        token=_AUTH["X-Asterism-Token"],
-    )
+    register_write_tools(server, get_app=lambda: app)
     return server, app
 
 
