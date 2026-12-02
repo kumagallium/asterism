@@ -1583,6 +1583,9 @@ def main(argv: list[str] | None = None) -> int:
     except process_lock.AlreadyRunning:
         logger.error(process_lock.ALREADY_RUNNING_MESSAGE)
         return process_lock.EXIT_ALREADY_RUNNING
+    except process_lock.LockUnavailable:
+        logger.error(process_lock.LOCK_UNAVAILABLE_MESSAGE, exc_info=True)
+        return 1
     try:
         return _run_local(args, home)
     finally:

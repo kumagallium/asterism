@@ -13500,6 +13500,9 @@ def _main(argv: list[str] | None = None) -> int:
         except process_lock_mod.AlreadyRunning as exc:
             print(f"asterism-api: {exc}", file=sys.stderr)
             return process_lock_mod.EXIT_ALREADY_RUNNING
+        except process_lock_mod.LockUnavailable as exc:
+            print(f"asterism-api: {exc} ({exc.__cause__})", file=sys.stderr)
+            return 1
         os.environ[process_lock_mod.HELD_BY_ENTRY_ENV] = str(os.getpid())
     try:
         uvicorn.run(

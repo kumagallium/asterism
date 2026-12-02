@@ -740,19 +740,6 @@ fn is_backend_cmdline(cmd: &str) -> bool {
     false
 }
 
-/// Is this command line the desktop shell itself (the binary this process runs)?
-fn is_shell_cmdline(cmd: &str, exe: &Path) -> bool {
-    let Some(name) = exe.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    let exe_str = exe.to_string_lossy();
-    cmd.starts_with(exe_str.as_ref())
-        || cmd
-            .split_whitespace()
-            .next()
-            .is_some_and(|t| t.rsplit('/').next() == Some(name))
-}
-
 /// Where the data root may be. With a storage-location override it is that
 /// folder; otherwise the backend's own default, which the shell cannot compute
 /// exactly (it depends on whether the legacy folder already has data), so both
@@ -779,19 +766,32 @@ fn data_home_candidates(
     vec![home.join("Documents").join("Asterism"), legacy]
 }
 
-/// What the shell may do about whoever holds a data root's mark.
+/// What the shell may do about whoever holds a data root's mark. Decided by the
+/// holder's OWNER (the shell that started it), never by `/health`: a backend holds
+/// the mark from before it listens (it waits for its Oxigraph first) and a busy one
+/// can take over 2 s to answer, so "no answer" does not mean "frozen".
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum Holder {
     /// Nobody holds it, or the holder could not be verified: touch nothing.
     None,
-    /// Holds the mark and does not answer `/health` (frozen): stop it for sure.
-    Frozen(i32),
-    /// Answers, but the shell that started it is gone (an orphan): nobody can
-    /// close it from a window, so stop it gently.
+    /// Started by this very shell (a child it lost track of): stop it.
+    OwnChild(i32),
+    /// The shell that started it is gone (an orphan): nobody can close it from a
+    /// window, so stop it gently.
     Orphan(i32),
-    /// Answers and may have a living owner (its shell, or someone who started it
-    /// by hand): never stopped. The user is asked to quit it.
-    Healthy(i32),
+    /// Its owner is a living shell, someone who started it by hand, or could not
+    /// be told: never stopped. The user is asked to quit it.
+    Owned(i32),
+}
+
+/// What to do with a holder: `Some((pid, cont))` to stop it, `None` to leave it.
+/// SIGCONT goes with both stops: a frozen one only sees a pending SIGTERM once it
+/// runs, and it does nothing to one that runs.
+fn holder_stop(h: Holder) -> Option<(i32, bool)> {
+    match h {
+        Holder::OwnChild(pid) | Holder::Orphan(pid) => Some((pid, true)),
+        Holder::None | Holder::Owned(_) => None,
+    }
 }
 
 /// The questions the shell asks the OS. Injected so each case can be tested.
@@ -801,15 +801,24 @@ struct Probes<'a> {
     /// Does this process have that file open?
     opens: &'a dyn Fn(i32, &Path) -> bool,
     cmdline: &'a dyn Fn(i32) -> Option<String>,
-    /// Does `/health` on this port answer within a short time?
-    health: &'a dyn Fn(u16) -> bool,
     alive: &'a dyn Fn(i32) -> bool,
+}
+
+/// Is the mark at `root` held right now by `pid`, running an Asterism backend?
+/// The three confirmations every stop needs (checked again just before SIGKILL).
+fn holds_mark(root: &Path, pid: i32, probes: &Probes) -> bool {
+    let mark = root.join(LOCK_FILE_NAME);
+    (probes.held)(&mark)
+        && (probes.opens)(pid, &mark)
+        && (probes.cmdline)(pid).is_some_and(|cmd| is_backend_cmdline(&cmd))
 }
 
 /// Decide about the holder of `<root>/asterism-api.lock`. Every stop needs all of:
 /// the mark is held right now; the PID in it has that very file open; the program
 /// it runs is an Asterism backend. Anything not confirmed → `Holder::None`.
-fn classify_holder(root: &Path, own_pid: i32, exe: &Path, probes: &Probes) -> Holder {
+/// Then the owner decides: this shell → stop; a dead shell → stop gently; a living
+/// shell, no shell recorded, or anything that cannot be told → leave it.
+fn classify_holder(root: &Path, own_pid: i32, probes: &Probes) -> Holder {
     let mark = root.join(LOCK_FILE_NAME);
     let Ok(text) = std::fs::read_to_string(&mark) else {
         return Holder::None;
@@ -817,33 +826,18 @@ fn classify_holder(root: &Path, own_pid: i32, exe: &Path, probes: &Probes) -> Ho
     let Some(record) = parse_lock_record(&text) else {
         return Holder::None;
     };
-    if record.pid == own_pid || !(probes.held)(&mark) {
+    if record.pid == own_pid || !holds_mark(root, record.pid, probes) {
         return Holder::None;
     }
-    if !(probes.opens)(record.pid, &mark) {
-        return Holder::None;
-    }
-    match (probes.cmdline)(record.pid) {
-        Some(cmd) if is_backend_cmdline(&cmd) => {}
-        _ => return Holder::None,
-    }
-    // The tracked child (shell == this process) is the earlier cleanup's business.
-    if record.shell_pid == Some(own_pid) {
-        return Holder::None;
-    }
-    let Some(port) = record.port else {
-        // Without a port, frozen and healthy cannot be told apart: leave it.
-        return Holder::Healthy(record.pid);
-    };
-    if !(probes.health)(port) {
-        return Holder::Frozen(record.pid);
-    }
-    let shell_alive = record.shell_pid.is_some_and(|sp| {
-        (probes.alive)(sp) && (probes.cmdline)(sp).is_some_and(|cmd| is_shell_cmdline(&cmd, exe))
-    });
     match record.shell_pid {
-        Some(_) if !shell_alive => Holder::Orphan(record.pid),
-        _ => Holder::Healthy(record.pid),
+        // started by hand / an older backend: someone may be using it
+        None => Holder::Owned(record.pid),
+        Some(sp) if sp == own_pid => Holder::OwnChild(record.pid),
+        // only a shell PID that is really gone makes an orphan
+        Some(sp) if !(probes.alive)(sp) => Holder::Orphan(record.pid),
+        // a living shell — or a PID now used by something else, or `ps` failing:
+        // cannot be told, so it is left alone
+        Some(_) => Holder::Owned(record.pid),
     }
 }
 
@@ -913,37 +907,66 @@ fn file_opened_by(pid: i32, path: &Path) -> bool {
         .any(|word| word.parse::<i32>().ok() == Some(pid))
 }
 
-/// Does `/health` on loopback `port` answer an HTTP status within 2 s? A frozen
-/// process accepts the connection (the kernel does) but never answers.
-fn health_answers(port: u16) -> bool {
-    let Ok(addr) = format!("127.0.0.1:{port}").parse() else {
-        return false;
-    };
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let request =
-        format!("GET /health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
-    if stream.write_all(request.as_bytes()).is_err() {
+/// Does every member of the process group led by `pid` descend from `pid` (its
+/// own children, like the backend's Oxigraph)? Asked of `ps`; anything it cannot
+/// answer is "no", and then only `pid` itself is signalled.
+#[cfg(unix)]
+fn group_is_its_own(pid: i32) -> bool {
+    if unsafe { libc::getpgid(pid) } != pid {
         return false;
     }
-    let mut buf = [0u8; 16];
-    matches!(stream.read(&mut buf), Ok(n) if n >= 5 && buf.starts_with(b"HTTP/"))
+    let Ok(out) = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,pgid="])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let mut parent: std::collections::HashMap<i32, i32> = std::collections::HashMap::new();
+    let mut members: Vec<i32> = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let f: Vec<i32> = line
+            .split_whitespace()
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        if f.len() != 3 {
+            continue;
+        }
+        parent.insert(f[0], f[1]);
+        if f[2] == pid {
+            members.push(f[0]);
+        }
+    }
+    if !members.contains(&pid) {
+        return false;
+    }
+    members.iter().all(|&m| {
+        let mut cur = m;
+        for _ in 0..64 {
+            if cur == pid {
+                return true;
+            }
+            match parent.get(&cur) {
+                Some(&pp) if pp > 1 => cur = pp,
+                _ => return false,
+            }
+        }
+        false
+    })
 }
 
 /// Stop `pid` for sure: SIGTERM, then (`cont`) SIGCONT — a frozen process only
 /// sees a pending SIGTERM once it runs — wait up to `grace`, then SIGKILL. When
-/// `pid` leads its own process group (the shell starts the backend that way), the
-/// whole group is signalled so its Oxigraph children go with it. Returns whether
-/// the process is gone.
+/// `pid` leads its own process group (the shell starts the backend that way) and
+/// every member descends from it, the whole group is signalled so its Oxigraph
+/// children go with it. `still_ours` is asked again just before the SIGKILL (the
+/// PID may have died and been reused during the wait): when it says no, nothing
+/// is killed. Returns whether the process is gone.
 #[cfg(unix)]
-fn stop_pid(pid: i32, grace: Duration, cont: bool) -> bool {
-    let target = if unsafe { libc::getpgid(pid) } == pid {
-        -pid
-    } else {
-        pid
-    };
+fn stop_pid(pid: i32, grace: Duration, cont: bool, still_ours: &dyn Fn() -> bool) -> bool {
+    let target = if group_is_its_own(pid) { -pid } else { pid };
     unsafe {
         libc::kill(target, libc::SIGTERM);
         if cont {
@@ -955,6 +978,10 @@ fn stop_pid(pid: i32, grace: Duration, cont: bool) -> bool {
         std::thread::sleep(Duration::from_millis(100));
     }
     if pid_alive(pid) {
+        if !still_ours() {
+            return false;
+        }
+        let target = if group_is_its_own(pid) { -pid } else { pid };
         unsafe {
             libc::kill(target, libc::SIGKILL);
         }
@@ -966,30 +993,19 @@ fn stop_pid(pid: i32, grace: Duration, cont: bool) -> bool {
     !pid_alive(pid)
 }
 
+/// The questions asked of the real OS.
+#[cfg(unix)]
+const REAL_PROBES: Probes<'static> = Probes {
+    held: &lock_is_held,
+    opens: &file_opened_by,
+    cmdline: &process_cmdline,
+    alive: &pid_alive,
+};
+
 /// The holder of a data root, asked of the real OS.
 #[cfg(unix)]
 fn real_holder(root: &Path, own_pid: i32) -> Holder {
-    let Ok(exe) = std::env::current_exe() else {
-        return Holder::None;
-    };
-    real_holder_as(root, own_pid, &exe)
-}
-
-/// `real_holder` as if the shell's own binary were `exe`.
-#[cfg(unix)]
-fn real_holder_as(root: &Path, own_pid: i32, exe: &Path) -> Holder {
-    classify_holder(
-        root,
-        own_pid,
-        exe,
-        &Probes {
-            held: &lock_is_held,
-            opens: &file_opened_by,
-            cmdline: &process_cmdline,
-            health: &health_answers,
-            alive: &pid_alive,
-        },
-    )
+    classify_holder(root, own_pid, &REAL_PROBES)
 }
 
 /// Act on what holds the data root's mark: a frozen backend or an orphan is
@@ -1022,28 +1038,27 @@ fn stop_stale_holders(app: &tauri::AppHandle) {
     let own = std::process::id() as i32;
     let mut seen: Vec<i32> = Vec::new();
     for root in data_home_candidates(in_use.as_deref(), &home, xdg.as_deref()) {
-        let (pid, cont) = match real_holder(&root, own) {
-            Holder::Frozen(pid) => (pid, true),
-            Holder::Orphan(pid) => (pid, false),
-            Holder::Healthy(pid) => {
+        let holder = real_holder(&root, own);
+        let Some((pid, cont)) = holder_stop(holder) else {
+            if let Holder::Owned(pid) = holder {
                 append_log(
                     app,
                     &format!(
                         "another running Asterism holds the data root: pid {pid} (left alone)"
                     ),
                 );
-                continue;
             }
-            Holder::None => continue,
+            continue;
         };
         if seen.contains(&pid) {
             continue;
         }
         seen.push(pid);
-        let gone = stop_pid(pid, Duration::from_secs(10), cont);
+        let still_ours = || holds_mark(&root, pid, &REAL_PROBES);
+        let gone = stop_pid(pid, Duration::from_secs(10), cont, &still_ours);
         append_log(
             app,
-            &format!("stopped the old backend holding the data root: pid {pid}, gone: {gone}"),
+            &format!("stopped the old backend holding the data root ({holder:?}): pid {pid}, gone: {gone}"),
         );
     }
 }
@@ -3340,22 +3355,6 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_is_told_by_the_binary_it_runs() {
-        let exe = Path::new("/Applications/Asterism.app/Contents/MacOS/asterism-desktop");
-        assert!(is_shell_cmdline(
-            "/Applications/Asterism.app/Contents/MacOS/asterism-desktop",
-            exe
-        ));
-        assert!(is_shell_cmdline(
-            "/other/place/asterism-desktop --flag",
-            exe
-        ));
-        assert!(!is_shell_cmdline("/usr/bin/vim asterism-desktop", exe));
-        assert!(!is_shell_cmdline("python3 -m asterism_api.local", exe));
-        assert!(!is_shell_cmdline("", exe));
-    }
-
-    #[test]
     fn data_home_candidates_follow_the_override_else_both_defaults() {
         let home = Path::new("/h");
         assert_eq!(
@@ -3380,13 +3379,15 @@ mod tests {
     const SHELL_EXE: &str = "/A/Contents/MacOS/asterism-desktop";
 
     /// Run `classify_holder` on a mark file with `text`, with every probe settable.
+    /// `_answers` (does `/health` answer) is kept in each case to show it never
+    /// changes the decision.
     #[allow(clippy::too_many_arguments)]
     fn classify(
         text: &str,
         held: bool,
         opens: bool,
         backend_cmd: &str,
-        healthy: bool,
+        _answers: bool,
         shell_alive: bool,
         shell_cmd: &str,
     ) -> Holder {
@@ -3399,17 +3400,14 @@ mod tests {
         };
         let held = move |_: &Path| held;
         let opens = move |pid: i32, _: &Path| opens && pid == 4242;
-        let health = move |_: u16| healthy;
         let alive = move |pid: i32| pid == 4242 || (pid == 77 && shell_alive);
         classify_holder(
             dir.path(),
             9,
-            Path::new(SHELL_EXE),
             &Probes {
                 held: &held,
                 opens: &opens,
                 cmdline: &cmdline,
-                health: &health,
                 alive: &alive,
             },
         )
@@ -3419,44 +3417,92 @@ mod tests {
     fn what_the_shell_does_about_the_holder_of_a_mark() {
         let rec = "4242\n8765\n77\n";
         let sh = SHELL_EXE;
-        // frozen (no answer on /health): stopped for sure — whatever its shell is
-        assert_eq!(
-            classify(rec, true, true, BACKEND_CMD, false, true, sh),
-            Holder::Frozen(4242)
-        );
-        assert_eq!(
-            classify(rec, true, true, BACKEND_CMD, false, false, sh),
-            Holder::Frozen(4242)
-        );
-        // healthy + its shell is alive: never stopped, the user is asked
-        assert_eq!(
-            classify(rec, true, true, BACKEND_CMD, true, true, sh),
-            Holder::Healthy(4242)
-        );
-        // healthy + its shell is gone / a recycled PID of some other program: an orphan
-        assert_eq!(
-            classify(rec, true, true, BACKEND_CMD, true, false, sh),
-            Holder::Orphan(4242)
-        );
-        assert_eq!(
-            classify(rec, true, true, BACKEND_CMD, true, true, "/usr/bin/vim"),
-            Holder::Orphan(4242)
-        );
-        // healthy + no shell PID (started by hand / an older backend): left alone
-        assert_eq!(
-            classify("4242\n8765\n\n", true, true, BACKEND_CMD, true, true, sh),
-            Holder::Healthy(4242)
-        );
-        // no port: frozen cannot be told from healthy → left alone
-        assert_eq!(
-            classify("4242\n\n77\n", true, true, BACKEND_CMD, false, true, sh),
-            Holder::Healthy(4242)
-        );
-        // the shell's own child is the earlier cleanup's business
-        assert_eq!(
-            classify("4242\n8765\n9\n", true, true, BACKEND_CMD, false, true, sh),
-            Holder::None
-        );
+        for answers in [true, false] {
+            // its shell is alive: never stopped, the user is asked — frozen or not
+            assert_eq!(
+                classify(rec, true, true, BACKEND_CMD, answers, true, sh),
+                Holder::Owned(4242)
+            );
+            // its shell PID is alive but runs something else (a recycled PID) or
+            // `ps` cannot say: cannot be told → left alone
+            assert_eq!(
+                classify(rec, true, true, BACKEND_CMD, answers, true, "/usr/bin/vim"),
+                Holder::Owned(4242)
+            );
+            assert_eq!(
+                classify(rec, true, true, BACKEND_CMD, answers, true, ""),
+                Holder::Owned(4242)
+            );
+            // its shell is gone: an orphan, stopped gently
+            assert_eq!(
+                classify(rec, true, true, BACKEND_CMD, answers, false, sh),
+                Holder::Orphan(4242)
+            );
+            // no shell PID (started by hand / an older backend): left alone
+            assert_eq!(
+                classify(
+                    "4242\n8765\n\n",
+                    true,
+                    true,
+                    BACKEND_CMD,
+                    answers,
+                    false,
+                    sh
+                ),
+                Holder::Owned(4242)
+            );
+            // no port changes nothing
+            assert_eq!(
+                classify("4242\n\n77\n", true, true, BACKEND_CMD, answers, true, sh),
+                Holder::Owned(4242)
+            );
+            // this shell's own child (it lost track of it): stopped
+            assert_eq!(
+                classify(
+                    "4242\n8765\n9\n",
+                    true,
+                    true,
+                    BACKEND_CMD,
+                    answers,
+                    true,
+                    sh
+                ),
+                Holder::OwnChild(4242)
+            );
+        }
+        assert_eq!(holder_stop(Holder::Orphan(1)), Some((1, true)));
+        assert_eq!(holder_stop(Holder::OwnChild(1)), Some((1, true)));
+        assert_eq!(holder_stop(Holder::Owned(1)), None);
+        assert_eq!(holder_stop(Holder::None), None);
+    }
+
+    /// Would the shell send a signal to this holder?
+    fn would_stop(h: Holder) -> bool {
+        holder_stop(h).is_some()
+    }
+
+    #[test]
+    fn a_living_shells_backend_is_never_stopped_while_starting_or_busy() {
+        // R5: the mark is held from before the backend listens (it waits for its
+        // Oxigraph first), and a busy backend can take over 2 s on /health. Its shell
+        // is alive: pressing "try again" in a second shell must not stop it.
+        let sh = SHELL_EXE;
+        for rec in [
+            "4242
+8765
+77
+",
+            "4242
+
+77
+",
+        ] {
+            // starting (not listening yet) / busy (no answer in 2 s): health false
+            let h = classify(rec, true, true, BACKEND_CMD, false, true, sh);
+            assert!(!would_stop(h), "{rec:?}: {h:?}");
+            let h = classify(rec, true, true, BACKEND_CMD, true, true, sh);
+            assert!(!would_stop(h), "{rec:?}: {h:?}");
+        }
     }
 
     #[test]
@@ -3518,18 +3564,15 @@ mod tests {
         let no = |_: &Path| true;
         let no2 = |_: i32, _: &Path| true;
         let no3 = |_: i32| Some(BACKEND_CMD.to_string());
-        let no4 = |_: u16| false;
         let no5 = |_: i32| true;
         assert_eq!(
             classify_holder(
                 missing.path(),
                 9,
-                Path::new(SHELL_EXE),
                 &Probes {
                     held: &no,
                     opens: &no2,
                     cmdline: &no3,
-                    health: &no4,
                     alive: &no5
                 }
             ),
@@ -3595,33 +3638,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn health_answers_only_for_a_process_that_really_answers() {
-        // answers HTTP
-        let answering = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = answering.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            if let Ok((mut s, _)) = answering.accept() {
-                let mut buf = [0u8; 256];
-                let _ = s.read(&mut buf);
-                let _ = s.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n");
-            }
-        });
-        assert!(health_answers(port));
-        // frozen: the kernel accepts the connection, nobody ever answers
-        let frozen = TcpListener::bind("127.0.0.1:0").unwrap();
-        let started = Instant::now();
-        assert!(!health_answers(frozen.local_addr().unwrap().port()));
-        assert!(started.elapsed() < Duration::from_secs(6));
-        // nobody listening
-        let port = {
-            let l = TcpListener::bind("127.0.0.1:0").unwrap();
-            l.local_addr().unwrap().port()
-        };
-        assert!(!health_answers(port));
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn a_frozen_holder_is_stopped_by_sigterm_and_sigcont_without_waiting_it_out() {
         // A process with its own SIGTERM handler (like the backend's): the signal
         // is only seen once it runs again. (A default-action process is killed even
@@ -3636,7 +3652,7 @@ mod tests {
         let started = Instant::now();
         // A long grace: a SIGTERM that stays pending on the frozen process would
         // run all of it before the SIGKILL.
-        assert!(stop_pid(pid, Duration::from_secs(8), true));
+        assert!(stop_pid(pid, Duration::from_secs(8), true, &|| true));
         assert!(
             started.elapsed() < Duration::from_secs(4),
             "{:?}",
@@ -3654,7 +3670,7 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(300));
         let started = Instant::now();
-        assert!(stop_pid(pid, Duration::from_millis(600), true));
+        assert!(stop_pid(pid, Duration::from_millis(600), true, &|| true));
         assert!(
             started.elapsed() >= Duration::from_millis(600),
             "SIGKILL came before the wait"
@@ -3670,7 +3686,7 @@ mod tests {
             "(trap 'exit 0' TERM; while :; do sleep 1; done) </dev/null >/dev/null 2>&1 & echo $!",
         );
         std::thread::sleep(Duration::from_millis(300));
-        assert!(stop_pid(pid, Duration::from_secs(8), false));
+        assert!(stop_pid(pid, Duration::from_secs(8), false, &|| true));
         assert!(!pid_alive(pid));
     }
 
@@ -3695,9 +3711,66 @@ mod tests {
         std::thread::spawn(move || {
             let _ = leader.wait();
         });
-        assert!(stop_pid(pid, Duration::from_secs(5), true));
+        assert!(stop_pid(pid, Duration::from_secs(5), true, &|| true));
         std::thread::sleep(Duration::from_millis(500));
         assert!(!pid_alive(grandchild), "the group's other member survived");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_sigkill_when_the_pid_is_no_longer_the_holder() {
+        // During the wait the PID may die and be reused: asked again just before the
+        // SIGKILL, "not ours any more" means nothing is killed.
+        let pid = orphan("(trap '' TERM; exec sleep 300) </dev/null >/dev/null 2>&1 & echo $!");
+        std::thread::sleep(Duration::from_millis(300));
+        let asked = std::cell::Cell::new(0);
+        let not_ours = || {
+            asked.set(asked.get() + 1);
+            false
+        };
+        assert!(!stop_pid(pid, Duration::from_millis(400), true, &not_ours));
+        assert_eq!(asked.get(), 1);
+        assert!(pid_alive(pid), "killed although it was not ours any more");
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_with_a_stranger_in_it_is_not_signalled_as_a_whole() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let mut leader = Command::new("sh")
+            .args([
+                "-c",
+                "trap 'exit 0' TERM; echo up; while :; do sleep 1; done",
+            ])
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(leader.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let pid = leader.id() as i32;
+        // a process put into that group that does NOT descend from the leader
+        let mut stranger = Command::new("sleep")
+            .arg("300")
+            .process_group(pid)
+            .spawn()
+            .unwrap();
+        let spid = stranger.id() as i32;
+        assert!(!group_is_its_own(pid));
+        std::thread::spawn(move || {
+            let _ = leader.wait();
+        });
+        assert!(stop_pid(pid, Duration::from_secs(5), true, &|| true));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(pid_alive(spid), "the stranger in the group was signalled");
+        let _ = stranger.kill();
+        let _ = stranger.wait();
     }
 
     #[test]
@@ -3711,8 +3784,7 @@ mod tests {
         ));
     }
 
-    /// Not a unit test: `ASTERISM_PROBE_ROOT=<data root> ASTERISM_PROBE_EXE=<fake shell
-    /// binary> cargo test --lib manual_probe -- --ignored --nocapture` applies the shell's
+    /// Not a unit test: `ASTERISM_PROBE_ROOT=<data root> cargo test --lib manual_probe -- --ignored --nocapture` applies the shell's
     /// real decision and stop to the holder of a real backend's mark (used for the
     /// by-hand reproductions in the PR).
     #[cfg(unix)]
@@ -3720,16 +3792,14 @@ mod tests {
     #[ignore]
     fn manual_probe() {
         let root = PathBuf::from(std::env::var("ASTERISM_PROBE_ROOT").unwrap());
-        let exe = PathBuf::from(std::env::var("ASTERISM_PROBE_EXE").unwrap());
-        let holder = real_holder_as(&root, std::process::id() as i32, &exe);
+        let holder = real_holder(&root, std::process::id() as i32);
         println!("PROBE holder = {holder:?}");
-        let (pid, cont) = match holder {
-            Holder::Frozen(pid) => (pid, true),
-            Holder::Orphan(pid) => (pid, false),
-            _ => return,
+        let Some((pid, cont)) = holder_stop(holder) else {
+            return;
         };
         let started = Instant::now();
-        let gone = stop_pid(pid, Duration::from_secs(10), cont);
+        let still_ours = || holds_mark(&root, pid, &REAL_PROBES);
+        let gone = stop_pid(pid, Duration::from_secs(10), cont, &still_ours);
         println!(
             "PROBE stopped pid {pid}: gone={gone} in {:.1}s",
             started.elapsed().as_secs_f32()

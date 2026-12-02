@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import errno
 import subprocess
 import sys
 import time
@@ -299,3 +300,42 @@ def test_the_lifespan_does_not_take_the_mark_the_entry_already_holds(tmp_path: P
             assert c.get("/health").status_code in (200, 503)
     finally:
         held.release()
+
+
+@pytest.mark.parametrize("err", [errno.EACCES, errno.EROFS, errno.EMFILE, errno.ENOLCK])
+def test_other_lock_errors_are_not_already_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, err: int
+) -> None:
+    """``flock`` の誤りのうち「ほかが握っている」（EWOULDBLOCK／EAGAIN）だけを「すでに動いています」に。
+    ほかは「置き場が使えない」（殻が持ち主を探して止める道に入らない）。"""
+    import fcntl
+
+    def fail(*_a: object) -> None:
+        raise OSError(err, "x")
+
+    monkeypatch.setattr(fcntl, "flock", fail)
+    with pytest.raises(process_lock.LockUnavailable) as e:
+        process_lock.acquire(tmp_path)
+    assert str(e.value) == process_lock.LOCK_UNAVAILABLE_MESSAGE
+    assert not isinstance(e.value, process_lock.AlreadyRunning)
+
+
+@pytest.mark.parametrize("err", [errno.EWOULDBLOCK, errno.EAGAIN])
+def test_held_errors_are_already_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, err: int
+) -> None:
+    import fcntl
+
+    def fail(*_a: object) -> None:
+        raise OSError(err, "x")
+
+    monkeypatch.setattr(fcntl, "flock", fail)
+    with pytest.raises(process_lock.AlreadyRunning):
+        process_lock.acquire(tmp_path)
+
+
+def test_a_data_root_that_cannot_be_made_is_not_already_running(tmp_path: Path) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    with pytest.raises(process_lock.LockUnavailable):
+        process_lock.acquire(blocker / "root")  # 親がファイルで作れない

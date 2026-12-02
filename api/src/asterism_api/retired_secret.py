@@ -107,7 +107,18 @@ async def resolve(
             return SecretState(INVALID)
         loose = _loose(path)
         if loose:
-            logger.warning("retired-id secret file has loose permissions")
+            # 緩い権限は 0600 に直す。直せなければ（持ち主でない・読み取り専用など）、
+            # /health の ``loose_permissions`` に出し続ける
+            try:
+                os.chmod(path, 0o600)
+            except OSError:
+                logger.warning("retired-id secret file has loose permissions and cannot be fixed")
+            else:
+                loose = _loose(path)
+                if loose:
+                    logger.warning("retired-id secret file has loose permissions and cannot be fixed")
+                else:
+                    logger.warning("retired-id secret file had loose permissions; set them to 0600")
         return SecretState(OK, b, loose)
     # ファイルが無い。控えが在るなら、新しい秘密を黙って作らない
     try:

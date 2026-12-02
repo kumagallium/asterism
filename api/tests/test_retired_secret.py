@@ -56,14 +56,30 @@ def test_short_or_empty_file_is_refused_and_never_overwritten(tmp_path: Path) ->
         assert p.read_text() == body  # 黙って別の秘密に替えない
 
 
-def test_loose_permissions_warns(tmp_path: Path) -> None:
+def test_loose_permissions_are_set_to_0600(tmp_path: Path) -> None:
     p = rs.secret_path(tmp_path)
     p.write_text("a" * 40)
     os.chmod(p, 0o644)
     st = _resolve(tmp_path)
-    assert st.status == rs.OK and st.loose_permissions and st.usable
-    os.chmod(p, 0o600)
-    assert not _resolve(tmp_path).loose_permissions
+    assert st.status == rs.OK and st.usable and not st.loose_permissions
+    assert stat.S_IMODE(p.stat().st_mode) == 0o600
+    assert p.read_text() == "a" * 40  # 値は変えない
+
+
+def test_loose_permissions_that_cannot_be_fixed_stay_on_health(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    p = rs.secret_path(tmp_path)
+    p.write_text("a" * 40)
+    os.chmod(p, 0o644)
+
+    def refuse(*_a: object, **_k: object) -> None:
+        raise PermissionError("not the owner")
+
+    monkeypatch.setattr(rs.os, "chmod", refuse)
+    st = _resolve(tmp_path)
+    assert st.status == rs.OK and st.usable and st.loose_permissions
+    assert st.public()["loose_permissions"] is True
 
 
 def test_missing_file_with_runs_stops_the_feature_and_creates_nothing(tmp_path: Path) -> None:

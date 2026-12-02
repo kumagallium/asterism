@@ -9,8 +9,8 @@ Windows は ``msvcrt.locking``）で握る。握れなければ、決まった�
 
 握る場所は、サーバの形の lifespan と、デスクトップの製品の入口（``asterism-local`` の ``main``）の 2 つ。
 どちらも「データの置き場 1 つに、アプリのプロセス 1 つ」を守る（置き場には、ストア以外の控え・台帳も在る）。
-握ったあと、印のファイルに握っているプロセスの PID（と待ち受けのポート）を書く。デスクトップの殻は、固まって応答しない古い
-バックエンドを止めるとき、これを手掛かりにする（読む側は、その PID が今もアプリのバックエンドである事を
+握ったあと、印のファイルに握っているプロセスの PID（と待ち受けのポート）を書く。デスクトップの殻は、持ち主の殻が死んだ古い
+バックエンド（と自分の子）を止めるとき、これを手掛かりにする（読む側は、その PID が今もアプリのバックエンドである事を
 コマンドラインで確かめてから使う。PID の使い回しで無関係なプロセスを止めない）。
 
 ``asterism-outer``（別のコマンドで合わせを走らせる物）は、この印を握らない。
@@ -20,6 +20,7 @@ Windows は ``msvcrt.locking``）で握る。握れなければ、決まった�
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 from pathlib import Path
 from typing import Final
@@ -41,11 +42,45 @@ ALREADY_RUNNING_MESSAGE: Final[str] = (
 )
 
 
+#: 握れなかった理由が「ほかのプロセスが握っている」と分からないとき（権限・読み取り専用・ファイルの数の上限など）の文
+LOCK_UNAVAILABLE_MESSAGE: Final[str] = (
+    "データの置き場を使えません。置き場の場所と、書き込みの権限を確かめてください"
+)
+
+#: 「ほかのプロセスが握っている」を表す errno（``flock`` は EWOULDBLOCK／EAGAIN、
+#: Windows の ``msvcrt.locking`` は EACCES／EDEADLOCK）
+_HELD_ERRNOS: Final[frozenset[int]] = frozenset(
+    e
+    for e in (
+        getattr(errno, "EWOULDBLOCK", None),
+        getattr(errno, "EAGAIN", None),
+    )
+    if e is not None
+)
+_HELD_ERRNOS_NT: Final[frozenset[int]] = frozenset(
+    e
+    for e in (getattr(errno, "EACCES", None), getattr(errno, "EDEADLOCK", None), getattr(errno, "EDEADLK", None))
+    if e is not None
+)
+
+
 class AlreadyRunning(RuntimeError):
     """同じデータの根で、ほかのプロセスがすでに動いている。"""
 
     def __init__(self) -> None:
         super().__init__(ALREADY_RUNNING_MESSAGE)
+
+
+class LockUnavailable(RuntimeError):
+    """印を握れなかったが、ほかのプロセスが握っているとは言えない（置き場が使えない）。
+    「すでに動いています」と言わない（殻の 75 の扱い＝持ち主を探す道に入らない）。"""
+
+    def __init__(self) -> None:
+        super().__init__(LOCK_UNAVAILABLE_MESSAGE)
+
+
+def _held_by_another(exc: OSError, *, windows: bool) -> bool:
+    return exc.errno in (_HELD_ERRNOS_NT if windows else _HELD_ERRNOS)
 
 
 class ProcessLock:
@@ -80,13 +115,18 @@ class ProcessLock:
 def acquire(
     data_root: Path, *, port: int | None = None, shell_pid: int | None = None
 ) -> ProcessLock:
-    """握る。握れなければ :class:`AlreadyRunning`。ファイルが残っていても、握っている物が無ければ握れる。
+    """握る。ほかのプロセスが握っていれば :class:`AlreadyRunning`、置き場が使えない（権限など）なら
+    :class:`LockUnavailable`。ファイルが残っていても、握っている物が無ければ握れる。
 
-    ``port``: 待ち受けの場所。PID と一緒に書き、殻が持ち主の ``/health`` を叩いて、元気な物を止めない手掛かりにする。
+    ``port``: 待ち受けの場所。PID と一緒に書く（記録のため。殻は止めるかどうかを ``/health`` で決めない）。
     ``shell_pid``: このプロセスを起こした殻の PID（殻が環境変数 ``ASTERISM_SHELL_PID`` で渡す）。殻が死んでいる孤児を、殻が穏やかに止めるための手掛かり。
     印の中身は 3 行（PID・ポート・殻の PID。無い欄は空行）。"""
-    data_root.mkdir(parents=True, exist_ok=True)
-    fd = os.open(data_root / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        data_root.mkdir(parents=True, exist_ok=True)
+        fd = os.open(data_root / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        raise LockUnavailable from exc
+    windows = False
     try:
         try:
             import fcntl
@@ -95,11 +135,14 @@ def acquire(
         except ImportError:  # Windows
             import msvcrt
 
+            windows = True
             os.lseek(fd, 0, os.SEEK_SET)
             msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)  # type: ignore[attr-defined]
     except OSError as exc:
         os.close(fd)
-        raise AlreadyRunning from exc
+        if _held_by_another(exc, windows=windows):
+            raise AlreadyRunning from exc
+        raise LockUnavailable from exc
     except BaseException:
         os.close(fd)
         raise
