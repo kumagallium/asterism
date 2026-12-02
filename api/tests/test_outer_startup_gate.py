@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import shutil
 import time
 from pathlib import Path
@@ -287,3 +288,154 @@ def test_failed_startup_sync_stays_closed_until_a_manual_sync_succeeds(
         assert client.post("/api/outer/sync", headers=H).status_code == 200
         assert client.get("/health").json()["outer_store"] == "ok"
         assert client.get("/describe", params={"iri": f"{EX}p/1"}).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# 失敗した起動の自動の再試行（間隔を倍々にのばす・成功したら口を開ける）
+
+
+def _app_retry(tmp: Path, inner: Proc, outer: Proc, first: float, max_: float):  # type: ignore[no-untyped-def]
+    s = _settings(tmp, inner, outer)
+    s.api_token = "test-token"
+    s.expose_raw_sparql = True
+    s.outer_sync_retry_first_s = first
+    s.outer_sync_retry_max_s = max_
+    return build_app(s, start_watcher=False)
+
+
+def _until(cond, limit_s: float = 30.0, step: float = 0.05) -> bool:  # type: ignore[no-untyped-def]
+    """条件が成り立つまで待つ（固定の sleep に頼らない）。"""
+    end = time.monotonic() + limit_s
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(step)
+    return False
+
+
+def test_failed_startup_sync_retries_by_itself_and_opens(
+    tmp_path: Path, real_pair: tuple[Proc, Proc], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """外側へ一時的に届かなかった起動は、人の操作なしで、次の試行で開く。待つ間は準備中で、
+    ``/health`` に理由の語と次の試行までの秒数・``Retry-After`` が出る（例外の文字列は出さない）。"""
+    inner, outer = real_pair
+    _seed(tmp_path, inner, store="promoted")
+    with TestClient(_app(tmp_path, inner, outer)):
+        _wait_outer_built(outer)
+    orig = OuterMirror.ensure_built
+    calls = {"n": 0}
+
+    async def flaky(self):  # type: ignore[no-untyped-def]
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise httpx.ConnectError("outer not up yet")
+        return await orig(self)
+
+    monkeypatch.setattr(OuterMirror, "ensure_built", flaky)
+    with TestClient(_app_retry(tmp_path, inner, outer, 0.3, 1.0)) as client:
+        assert _until(lambda: client.get("/health").json().get("outer_sync_next_retry_s") is not None)
+        h = client.get("/health").json()
+        assert h["outer_store"] == "startup_sync" and h["outer_sync_error"] == "unreachable"
+        assert "outer not up yet" not in str(h)
+        r = client.post("/outer/query", content="ASK {?s ?p ?o}", headers={"Content-Type": "application/sparql-query"})
+        assert r.status_code == 503 and oe.CODE_NOT_READY in r.text
+        assert 1 <= int(r.headers["retry-after"]) <= 1  # 次の試行まで 1 秒未満＝最小の 1
+        # 人の操作なしで開く
+        assert _until(lambda: client.get("/health").json()["outer_store"] == "ok")
+        assert client.get("/describe", params={"iri": f"{EX}p/1"}).status_code == 200
+        chk = client.get("/api/outer/check", headers=H).json()
+        assert chk["startup_sync"]["attempts"] == 2 and chk["startup_sync"]["pending"] is False
+    assert calls["n"] == 3
+
+
+def test_retry_backs_off_and_each_attempt_stays_light(
+    tmp_path: Path, real_pair: tuple[Proc, Proc], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """写せない版が残り続ける形（外側には届く）: 間隔は伸びて上限で止まり、口は準備中のまま。
+    1 回の試行の重さは回を重ねても増えない（写せている版は写し直さない）。同じ失敗の警告は 1 回だけ。"""
+    inner, outer = real_pair
+    did, key, vg1 = _seed(tmp_path, inner, store="promoted")
+    vg2 = substrate.versioned_graph_iri(did, 2)
+    with TestClient(_app(tmp_path, inner, outer)):
+        _wait_outer_built(outer)
+
+    async def republish() -> None:
+        c = OxigraphClient(OxigraphConfig(base_url=inner.url))
+        try:
+            await c.sparql_update(f'INSERT DATA {{ GRAPH <{vg2}> {{ <{EX}p/3> <{EX}p/name> "c" }} }}')
+            await substrate.promote_to_canonical(
+                c, key, vg2, ticket=rt.RecordTicket(kind=rt.TICKET_MACHINE, entry=rt.ENTRY_TEST)
+            )
+        finally:
+            await c.aclose()
+
+    asyncio.run(republish())
+    registry.mark_promoted(
+        tmp_path / "registry", did, triples_promoted=1, alignment={},
+        promoted_at="2026-06-05T00:00:00+00:00", canonical_graph=key, live_graph=vg2,
+    )  # fmt: skip
+    from asterism.outer_errors import OuterMirrorError
+
+    orig = OuterMirror._copy_version
+    stamps: list[tuple[float, str]] = []
+
+    async def cursed(self, graph, exists):  # type: ignore[no-untyped-def]
+        stamps.append((time.monotonic(), graph))
+        if graph == vg2:
+            raise OuterMirrorError("cannot copy this version")
+        return await orig(self, graph, exists)
+
+    monkeypatch.setattr(OuterMirror, "_copy_version", cursed)
+    caplog.set_level("WARNING")
+    with TestClient(_app_retry(tmp_path, inner, outer, 0.15, 0.6)) as client:
+        assert _until(lambda: len(stamps) >= 6)
+        assert client.get("/health").json()["outer_store"] == "startup_sync"
+        assert client.get("/describe", params={"iri": f"{EX}p/1"}).status_code == 503
+    times = [t for t, _ in stamps]
+    gaps = [b - a for a, b in itertools.pairwise(times)]
+    assert gaps[1] > gaps[0] * 1.2, gaps  # 伸びる
+    assert gaps[3] >= gaps[0] * 2.2, gaps  # 上限（最初の 4 倍）まで伸びる
+    assert max(gaps) < gaps[0] * 12, gaps  # 上限で止まる（際限なく伸びない）
+    # 1 回の試行の重さ: 写せている版（vg1）は写し直さない。毎回触るのは写せない版だけ
+    assert {g for _, g in stamps} == {vg2}
+    # 同じ失敗の警告（スタックつき）は 1 回だけ
+    assert len([r for r in caplog.records if "sync failed" in r.getMessage()]) == 1
+
+
+def test_manual_sync_stops_the_retry_and_opens(
+    tmp_path: Path, real_pair: tuple[Proc, Proc], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inner, outer = real_pair
+    _seed(tmp_path, inner, store="promoted")
+    with TestClient(_app(tmp_path, inner, outer)):
+        _wait_outer_built(outer)
+
+    async def fail(self):  # type: ignore[no-untyped-def]
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(OuterMirror, "ensure_built", fail)
+    with TestClient(_app_retry(tmp_path, inner, outer, 60.0, 300.0)) as client:
+        assert _until(lambda: client.get("/health").json().get("outer_sync_next_retry_s") is not None)
+        task = client.app.state.outer_task
+        assert not task.done()
+        assert client.post("/api/outer/sync", headers=H).status_code == 200
+        assert _until(lambda: task.done(), 5.0)  # 60 秒の眠りを待たずに止まる
+        assert client.get("/health").json()["outer_store"] == "ok"
+
+
+def test_retry_task_does_not_outlive_the_app(
+    tmp_path: Path, real_pair: tuple[Proc, Proc], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    inner, outer = real_pair
+    _seed(tmp_path, inner, store="promoted")
+    with TestClient(_app(tmp_path, inner, outer)):
+        _wait_outer_built(outer)
+
+    async def fail(self):  # type: ignore[no-untyped-def]
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(OuterMirror, "ensure_built", fail)
+    with TestClient(_app_retry(tmp_path, inner, outer, 60.0, 300.0)) as client:
+        assert _until(lambda: client.get("/health").json().get("outer_sync_next_retry_s") is not None)
+        task = client.app.state.outer_task
+    assert task.done()

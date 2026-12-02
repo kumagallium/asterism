@@ -42,7 +42,7 @@ class SparqlRequest(BaseModel):
 
 def _coded(status: int, code: str, message: str) -> HTTPException:
     # 待てば開く 503（not_ready）だけ ``Retry-After``。閉じたまま（closed）は付けない
-    headers = {"Retry-After": outer_errors.RETRY_AFTER_S} if code == outer_errors.CODE_NOT_READY else None
+    headers = {"Retry-After": outer_errors.retry_after()} if code == outer_errors.CODE_NOT_READY else None
     return HTTPException(status, detail={"code": code, "message": message}, headers=headers)
 
 

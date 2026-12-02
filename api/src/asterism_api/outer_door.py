@@ -33,6 +33,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import sys
@@ -45,7 +46,7 @@ from urllib.parse import parse_qs
 
 import httpx
 from asterism import substrate
-from asterism.outer_errors import RETRY_AFTER_S, refusal_for
+from asterism.outer_errors import refusal_for, retry_after, set_retry_after
 from asterism.sparql_canon import (
     DEFAULT_MAX_DEPTH,
     DEFAULT_MAX_TOKENS,
@@ -166,7 +167,7 @@ class OuterNotReady(DoorError):
     def response(self) -> JSONResponse:
         r = super().response()
         if self.waits:
-            r.headers["Retry-After"] = RETRY_AFTER_S
+            r.headers["Retry-After"] = retry_after()
         return r
 
 
@@ -976,6 +977,11 @@ class OuterDoor:
         # 既定は「待たない」（合わせが走らない形・試験の組み立てでは口を閉じたままにしない）。
         # 起動が裏で外側を合わせるときだけ ``expect_startup_sync`` で待ちにする
         self._startup_pending = False
+        # 起動の合わせの再試行の様子（``/health``・鍵つきの check に出す。例外の文字列は持たない）
+        self._startup_attempts = 0
+        self._startup_next_at: float | None = None
+        self._startup_event = asyncio.Event()
+        self._startup_event.set()
         # 読みの枠は呼び手で分ける（外の呼び手が枠を埋めても、アプリの中の呼び手は待たされない）
         self._pool = _ParsePool(settings.parse_workers, settings.parse_queue)
         self._pool_internal = _ParsePool(settings.parse_workers_internal, settings.parse_queue_internal)
@@ -1006,6 +1012,7 @@ class OuterDoor:
 
     async def aclose(self) -> None:
         _DOORS.discard(self)
+        set_retry_after(None)
         self._pool.close()
         self._pool_internal.close()
         if self._owns_readers and self._readers is not None:
@@ -1022,10 +1029,45 @@ class OuterDoor:
         """この起動の最初の外側の合わせが終わるまで、口を「準備中」にする（落ちる前の途中の姿で答えない）。
         口を開く前（起動の中）に呼ぶ。裏の合わせが走らない形では呼ばない。"""
         self._startup_pending = True
+        self._startup_attempts = 0
+        self._startup_next_at = None
+        self._startup_event.clear()
 
     def startup_synced(self) -> None:
-        """最初の外側の合わせが成功した。口を開けてよい（失敗した起動では呼ばない＝閉じたまま）。"""
+        """最初の外側の合わせが成功した（起動の合わせ・再試行・手の合わせのどれでも）。口を開けてよい。"""
         self._startup_pending = False
+        self._startup_next_at = None
+        self._startup_event.set()  # 眠っている再試行を起こして止める
+        set_retry_after(None)
+
+    @property
+    def startup_pending(self) -> bool:
+        return self._startup_pending
+
+    def startup_attempt_failed(self, next_in_s: float, max_s: float = 300.0) -> None:
+        """合わせの試行が 1 回失敗した。次の試行まで ``next_in_s`` 秒（``Retry-After`` もこれに合わせる）。"""
+        self._startup_attempts += 1
+        self._startup_next_at = time.monotonic() + next_in_s
+        set_retry_after(next_in_s, max_s=max_s)
+
+    async def wait_startup_done(self, timeout: float) -> bool:
+        """開くまで最大 ``timeout`` 秒待つ。開いた（待ちが外れた）なら True。"""
+        try:
+            await asyncio.wait_for(self._startup_event.wait(), timeout)
+        except TimeoutError:
+            return False
+        return True
+
+    def startup_status(self) -> dict[str, Any]:
+        """起動の合わせの待ちの様子（語と数だけ）。"""
+        nxt = self._startup_next_at
+        return {
+            "pending": self._startup_pending,
+            "attempts": self._startup_attempts,
+            "next_retry_s": (
+                max(0, round(nxt - time.monotonic())) if self._startup_pending and nxt else None
+            ),
+        }
 
     async def view(self) -> OuterView:
         if self._client is None:
