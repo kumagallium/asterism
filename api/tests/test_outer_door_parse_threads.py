@@ -78,8 +78,11 @@ def test_unlocked_concurrent_parse_is_unsafe_and_guard_recovers() -> None:
                     od._parse_raw(Q[(i + k) % len(Q)])
                 except BaseException:
                     pass
-        ts = [threading.Thread(target=raw, args=(i,)) for i in range(4)]
-        [t.start() for t in ts]; [t.join() for t in ts]
+        for _round in range(10):  # 壊れるまで繰り返す（同時の読みは確率で壊す）
+            ts = [threading.Thread(target=raw, args=(i,)) for i in range(4)]
+            [t.start() for t in ts]; [t.join() for t in ts]
+            if not od._GUARD.healthy():
+                break
         broken_before = not od._GUARD.healthy()
         one(0, 0)  # 壊れたあとの最初の読みが、作り直して通る
         print(broken_before, od._GUARD.state, od._GUARD.healthy())
