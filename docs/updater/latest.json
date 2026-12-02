@@ -1,11 +1,11 @@
 {
-  "version": "0.78.2",
-  "notes": "<!-- Release notes generated using configuration in .github/release.yml at 17cd5e166965586a081cb1be26587c263ac94bc6 -->\n\n## What's Changed\n* fix(outer): 写しに失敗した合わせで、公開済みの ID が引けなくなる不具合を直す by @kumagallium in https://github.com/kumagallium/asterism/pull/893\n* fix(door): 公開データの問いの読みを、別のプロセスへ出す（外の問いが、中の呼び手を待たせない） by @kumagallium in https://github.com/kumagallium/asterism/pull/895\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.78.1...v0.78.2",
-  "pub_date": "2026-12-02T11:05:08Z",
+  "version": "0.78.3",
+  "notes": "<!-- Release notes generated using configuration in .github/release.yml at b81eda52d0bad7978e94c9d4007f9b4c2fe6a834 -->\n\n## What's Changed\n* test(door): 時間の検査を、固定の秒数から、同じ検査の中で測った基準との比へ by @kumagallium in https://github.com/kumagallium/asterism/pull/896\n* fix(outer): 起こし直した直後、最初の合わせが済むまで公開データの口を「準備中」にする by @kumagallium in https://github.com/kumagallium/asterism/pull/898\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.78.2...v0.78.3",
+  "pub_date": "2026-12-02T22:21:32Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcVN0YTdTaERrNnJJWCtZMHBGZTlGZSsyL1pZYlRIaHJUNnA0MWl5TkFxeEw5RkpyNjFZY3g5dEZmT3ViT1RXUDdVclpBdm5lZGVKVFJ3NFdXUlJyZUFzPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MjA5NTA3CWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6CmFjY3ZHZWowNk54SXVYYmh0VThna0NNSlMwMVE1b1RXeU5zMTJXSTBvb2RwaWV1UXIvTmllOERKOXFnMGx0T1RCNXB6RERKQUI4L1pLcGcreXl1MUNnPT0K",
-      "url": "https://github.com/kumagallium/asterism/releases/download/v0.78.2/Asterism_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcVZZU3RxUHYxaHQwNk1QMFRzS3NiMTl5NlpOd0plYjcvOUtRbzdPTzBRSWxYL1dBZVZNNklhbElDSUxqQ09CdUJFZWZMaVNZVXpkNXl2cXRldCtnYXdFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MjUwMDkxCWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6CkE5M2owSTZBWms4eXBmQnNIOVpuOFhHVHcrd29tOGdlU1Q2VmV3cXpaTWxTeUpvREFCM2J4ekIwRW1EcTBKNkJTNzQ2Q0djZ1YvQklBN3RUZm1VOURRPT0K",
+      "url": "https://github.com/kumagallium/asterism/releases/download/v0.78.3/Asterism_aarch64.app.tar.gz"
     }
   }
 }
