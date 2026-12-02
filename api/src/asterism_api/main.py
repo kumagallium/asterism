@@ -6283,8 +6283,9 @@ def build_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         """サーバの形の本物の起動は、同じデータの根で 1 つのプロセスだけ（ADR §17.13）。
-        握れなければ起動を失敗にする。デスクトップ（単一ユーザー・差し込みのストア）は、
-        ストア自身の排他とポートが 2 つ目を断るので対象外。"""
+        握れなければ起動を失敗にする。デスクトップ（単一ユーザー）は、製品の入口
+        （``asterism-local`` の ``main``）が同じ印を握るので、ここでは握らない
+        （二重に握ると自分で断る）。"""
         plock = None
         if oxigraph_client is None and not cfg.single_user and cfg.data_root is not None:
             plock = process_lock_mod.acquire(cfg.data_root)

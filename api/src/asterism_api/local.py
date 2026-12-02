@@ -64,7 +64,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.websockets import WebSocketClose
 
-from asterism_api import appdata, demo_env, demo_sample, exchange, registry
+from asterism_api import appdata, demo_env, demo_sample, exchange, process_lock, registry
 from asterism_api.demo_relay import create_demo_relay
 from asterism_api.loopback import LOOPBACK_HOST_RE, is_loopback_client
 from asterism_api.mcp_mount import MCP_PATH, attach_mcp
@@ -1572,6 +1572,22 @@ def main(argv: list[str] | None = None) -> int:
     ).expanduser()
     home.mkdir(parents=True, exist_ok=True)
 
+    # 同じデータの置き場で、アプリのプロセスは 1 つだけ（ADR §17.13）。
+    # ストアを開く前・置き場のほかの物（トークン・控え・台帳）を触る前に握る。
+    # 握れなければ、殻に分かる終了コードで終わる。
+    # 握るのは製品の入口だけ（``build_local_app`` を直に組む検査は握らない）。
+    try:
+        plock = process_lock.acquire(home)
+    except process_lock.AlreadyRunning:
+        logger.error(process_lock.ALREADY_RUNNING_MESSAGE)
+        return process_lock.EXIT_ALREADY_RUNNING
+    try:
+        return _run_local(args, home)
+    finally:
+        plock.release()
+
+
+def _run_local(args: Any, home: Path) -> int:
     token = (os.environ.get("ASTERISM_API_TOKEN") or "").strip() or ensure_write_token(home)
 
     oxigraph_url = (
