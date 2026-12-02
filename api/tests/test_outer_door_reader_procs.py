@@ -728,8 +728,9 @@ def test_the_product_readers_are_two_separate_sets_with_the_configured_sizes_and
             def nice_of(pid: int) -> int:
                 return int(subprocess.run(["ps", "-o", "nice=", "-p", str(pid)], capture_output=True, text=True).stdout)
 
-            assert {nice_of(x) for x in ext} == {outer_door.EXTERNAL_CHILD_NICE}
-            assert {nice_of(x) for x in inn} == {0}
+            mine = os.nice(0)  # 親の優先度（子はこれを引き継ぐ）
+            assert {nice_of(x) for x in ext} == {mine + outer_door.EXTERNAL_CHILD_NICE}
+            assert {nice_of(x) for x in inn} == {mine}
     finally:
         sets.close()
     assert not sets.external.pids() and not sets.internal.pids()
