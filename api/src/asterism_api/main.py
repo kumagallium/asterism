@@ -1899,7 +1899,7 @@ async def _outer_startup_sync(
             len(res.dropped),
         )
         # この起動の最初の合わせが済んだ。口はここで開く。写せなかった物が在る（``res.failed``）・
-        # 届かなかった起動は開けない（準備中のまま・止まる向き）。理由は ``last_error`` として ``/health`` に出る
+        # 届かなかった起動は開けない（準備中のまま・止まる向き）。理由は ``/health`` に出る
         if not res.failed:
             mirror.last_error = None
             if door is not None:
@@ -6729,7 +6729,8 @@ def build_app(
         except Exception as exc:
             raise _outer_unreachable(exc) from exc
         if not res.failed:
-            app.state.outer_door.startup_synced()  # 起動の合わせが失敗していても、手で合わせて済めば開く
+            # 起動の合わせが失敗していても、手で合わせて済めば開く
+            app.state.outer_door.startup_synced()
         return JSONResponse(res.as_dict())
 
     @app.post("/api/outer/rebuild", dependencies=_write_auth)

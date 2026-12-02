@@ -262,3 +262,28 @@ def test_gate_answers_in_the_same_shape_as_not_ready(
         while time.monotonic() < deadline and client.get("/health").json()["outer_store"] != "ok":
             time.sleep(0.05)
         assert client.get("/describe", params={"iri": f"{EX}p/1"}).status_code == 200
+
+
+def test_failed_startup_sync_stays_closed_until_a_manual_sync_succeeds(
+    tmp_path: Path, real_pair: tuple[Proc, Proc], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """起動の合わせが失敗した起動は、準備中のまま（黙って古い姿を答えない・``/health`` に理由が出る）。
+    鍵つきの手の合わせが失敗なしで終われば開く（永久に閉じたままにならない）。"""
+    inner, outer = real_pair
+    _seed(tmp_path, inner, store="promoted")
+    with TestClient(_app(tmp_path, inner, outer)):
+        _wait_outer_built(outer)
+
+    async def fail(self):  # type: ignore[no-untyped-def]
+        raise httpx.ConnectError("outer unreachable")
+
+    monkeypatch.setattr(OuterMirror, "ensure_built", fail)
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        time.sleep(1.0)  # 失敗した合わせが終わるのを待つ
+        h = client.get("/health").json()
+        assert h["outer_store"] == "startup_sync"
+        assert h["outer_sync_error"] == "unreachable"
+        assert client.get("/describe", params={"iri": f"{EX}p/1"}).status_code == 503
+        assert client.post("/api/outer/sync", headers=H).status_code == 200
+        assert client.get("/health").json()["outer_store"] == "ok"
+        assert client.get("/describe", params={"iri": f"{EX}p/1"}).status_code == 200
