@@ -531,3 +531,20 @@ def test_startup_settles_a_pending_replaced_run(tmp_path: Path, real_pair: tuple
         _wait_outer_built(outer)
         assert list(_runs(inner).values()) == ["settled"] and list(_runs(outer).values()) == ["settled"]
         assert _status(client, gone) == 410 and _status(client, P1) == 200
+
+
+def test_the_not_current_message_has_no_metaphor(booted) -> None:  # type: ignore[no-untyped-def]
+    client, inner, _outer, did, key, _vg1 = booted
+    _publish(inner, did, key, 2, [P2, P3])
+    mirror = client.app.state.outer_mirror  # type: ignore[attr-defined]
+
+    def boom(name: str) -> None:
+        if name == "before-flip":
+            raise RuntimeError("injected")
+
+    mirror.checkpoint = boom
+    r = client.post(f"/api/datasets/{did}/retract", headers=_AUTH)
+    mirror.checkpoint = None
+    assert r.status_code == 503
+    for bad in ("口", "札", "控え", "door", "ticket"):
+        assert bad not in r.text

@@ -164,3 +164,13 @@ async def test_counts_for_health(world: Stores) -> None:
     c = await ri.counts(world.inner_client, fp)
     assert c == {"runs": 2, "pending": 1, "other_fingerprint": 1}
     assert await ri.runs_exist(world.inner_client)
+
+
+def test_the_wait_and_not_current_messages_use_no_metaphor_or_internal_names() -> None:
+    """契約 §0-2・§7.3: 画面・返事の文に、比喩と内部の名前（口・札・控え・回・door・ticket）を使わない。"""
+    from asterism import outer_mirror
+
+    for text in (outer_mirror.LOCK_WAIT_MESSAGE, outer_mirror.NOT_CURRENT_MESSAGE):
+        for bad in ("口", "札", "控え", "回", "戸", "門", "door", "ticket", "run", "gate"):
+            assert bad not in text, (text, bad)
+        assert "操作は行っていません" in text
