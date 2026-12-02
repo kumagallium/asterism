@@ -113,21 +113,31 @@ def _is_str_list(x: object) -> bool:
 
 def _well_formed(rep: dict[str, Any], canary: bool) -> bool:
     """子の返事の形を厳しく確かめる。要る鍵が全部在り、型が合う物だけを受け取る（無い鍵を「無し」と読まない）。
-    合わなければ「応答の崩れ」（子を捨てて読み直す）。"""
+    合わなければ「応答の崩れ」（子を捨てて読み直す）。
+
+    型は ``isinstance`` で先に見る（``kind`` に list などが来ても、集合に引いて例外にしない）。"""
     ok = rep.get("ok")
     if ok is False:
-        return set(rep) == {"id", "ok", "err"} and rep["err"] in _ERRS
+        err = rep.get("err")
+        return set(rep) == {"id", "ok", "err"} and isinstance(err, str) and err in _ERRS
     if ok is not True:
         return False
     if canary:
         return set(rep) == {"id", "ok"}
+    kind = rep.get("kind")
     return (
         set(rep) == {"id", "ok", "kind", "service", "d", "n"}
-        and rep["kind"] in _KINDS
+        and isinstance(kind, str)
+        and kind in _KINDS
         and isinstance(rep["service"], bool)
         and _is_str_list(rep["d"])
         and _is_str_list(rep["n"])
     )
+
+
+#: 子の返事 1 行の長さの上限（バイト）。返事は、種類と、足した読み範囲の名前の並びだけなので小さい。
+#: これを超える行は「応答の崩れ」（壊れた子が、親のメモリを食い続けないように）
+MAX_REPLY_BYTES: Final[int] = 1_000_000
 
 
 class _Slot:
@@ -247,7 +257,9 @@ class _Slot:
             rep = json.loads(raw)
         except ValueError as exc:
             raise _Died from exc
-        if not isinstance(rep, dict) or rep.get("id") != rid:
+        # 番号は、型まで見る（``1.0``・``True`` は ``1`` と等しいが、番号ではない）
+        got_id = rep.get("id") if isinstance(rep, dict) else None
+        if not isinstance(rep, dict) or type(got_id) is not int or got_id != rid:
             raise _Died  # 番号が合わない返事（1 つ遅れ・番号なし・余計な行）は捨てる
         if not _well_formed(rep, body.get("op") == "canary"):
             raise _Died
@@ -259,7 +271,14 @@ def _pump(proc: subprocess.Popen[bytes], lines: queue.Queue[bytes | None]) -> No
     try:
         out = proc.stdout
         assert out is not None
-        for line in iter(out.readline, b""):
+        # 1 行を、上限より 1 バイト多く読む。超えた行は、空の行（＝応答の崩れ）として渡して終える
+        while True:
+            line = out.readline(MAX_REPLY_BYTES + 1)
+            if not line:
+                break
+            if len(line) > MAX_REPLY_BYTES:
+                lines.put(b"\n")
+                break
             lines.put(line)
     except (OSError, ValueError):
         pass

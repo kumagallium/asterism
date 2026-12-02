@@ -614,6 +614,18 @@ FAKE_LIAR = textwrap.dedent(
             rep["d"] = [1]
         elif mode == "bad_kind":
             rep["kind"] = "update"
+        elif mode == "list_kind":  # 集合に引けない型（例外にせず、形の崩れとして捨てる）
+            rep["kind"] = ["select"]
+        elif mode == "dict_kind":
+            rep["kind"] = {"select": 1}
+        elif mode == "float_id":  # 1.0 == 1 だが、番号ではない
+            rep["id"] = float(req["id"])
+        elif mode == "bool_id":
+            rep["id"] = True
+        elif mode == "list_err":
+            rep = {"id": req["id"], "ok": False, "err": ["syntax"]}
+        elif mode == "huge_line":  # 上限を超える 1 行（親のメモリを食わせない）
+            rep["d"] = ["x" * 2_000_000]
         elif mode == "extra_key":
             rep["secret"] = "x"
         elif mode == "lie_service":
@@ -628,7 +640,10 @@ FAKE_LIAR = textwrap.dedent(
     """
 )
 
-_BAD_FORM = ["late", "noid", "extra", "nokey_service", "str_service", "int_service", "str_d", "num_in_d", "bad_kind", "extra_key"]
+_BAD_FORM = [
+    "late", "noid", "extra", "nokey_service", "str_service", "int_service", "str_d", "num_in_d", "bad_kind", "extra_key",
+    "list_kind", "dict_kind", "float_id", "bool_id", "list_err", "huge_line",
+]
 _LIES = ["lie_service", "lie_kind", "lie_d", "lie_n"]
 
 
@@ -807,3 +822,24 @@ def test_with_the_product_readers_a_read_over_the_limit_is_refused_and_the_next_
             await door.aclose()
 
     asyncio.run(go())
+
+
+def test_an_over_long_reply_line_is_not_buffered_whole() -> None:
+    """子の返事 1 行が上限を超えたら、全部を溜めずに「応答の崩れ」として渡す（親のメモリを食わせない）。"""
+    import io
+    import queue as _queue
+
+    class _P:
+        stdout = io.BytesIO(b"x" * (sparql_readers.MAX_REPLY_BYTES + 10) + b"\n" + b'{"id": 1}\n')
+
+    lines: _queue.Queue[bytes | None] = _queue.Queue()
+    sparql_readers._pump(_P(), lines)  # type: ignore[arg-type]
+    got = []
+    while True:
+        item = lines.get_nowait()
+        got.append(item)
+        if item is None:
+            break
+    # 長い行は空の行（JSON として読めない）に置き換わり、そこで読むのをやめる（後ろの行も渡さない）
+    assert got == [b"\n", None]
+    assert all(len(x) <= sparql_readers.MAX_REPLY_BYTES for x in got if x)
