@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.78.3](https://github.com/kumagallium/asterism/compare/v0.78.2...v0.78.3) - 2026-12-02
+
+- test(door): 時間の検査を、固定の秒数から、同じ検査の中で測った基準との比へ by @kumagallium in https://github.com/kumagallium/asterism/pull/896
+- fix(outer): 起こし直した直後、最初の合わせが済むまで公開データの口を「準備中」にする by @kumagallium in https://github.com/kumagallium/asterism/pull/898
+
 ## [v0.78.2](https://github.com/kumagallium/asterism/compare/v0.78.1...v0.78.2) - 2026-12-02
 
 - fix(outer): 写しに失敗した合わせで、公開済みの ID が引けなくなる不具合を直す by @kumagallium in https://github.com/kumagallium/asterism/pull/893
