@@ -1577,7 +1577,9 @@ def main(argv: list[str] | None = None) -> int:
     # 握れなければ、殻に分かる終了コードで終わる。
     # 握るのは製品の入口だけ（``build_local_app`` を直に組む検査は握らない）。
     try:
-        plock = process_lock.acquire(home)
+        plock = process_lock.acquire(
+            home, port=args.port, shell_pid=process_lock.shell_pid_from_env(os.environ)
+        )
     except process_lock.AlreadyRunning:
         logger.error(process_lock.ALREADY_RUNNING_MESSAGE)
         return process_lock.EXIT_ALREADY_RUNNING

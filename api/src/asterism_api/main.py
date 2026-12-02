@@ -6287,7 +6287,13 @@ def build_app(
         （``asterism-local`` の ``main``）が同じ印を握るので、ここでは握らない
         （二重に握ると自分で断る）。"""
         plock = None
-        if oxigraph_client is None and not cfg.single_user and cfg.data_root is not None:
+        if (
+            oxigraph_client is None
+            and not cfg.single_user
+            and cfg.data_root is not None
+            # ``asterism-api`` の入口（``_main``）が起動の前に握っている（二重に握らない）。
+            and os.environ.get(process_lock_mod.HELD_BY_ENTRY_ENV) != str(os.getpid())
+        ):
             plock = process_lock_mod.acquire(cfg.data_root)
         try:
             async with _lifespan_body(app):
@@ -13376,13 +13382,30 @@ def _main(argv: list[str] | None = None) -> int:
     # bundles, *.ttl, jobs.jsonl — is made 0600 / dirs 0700, so a shared host or a
     # bind-mounted data volume does not expose unpublished research data.
     os.umask(0o077)
-    uvicorn.run(
-        "asterism_api.main:build_app",
-        host=args.host,
-        port=args.port,
-        log_level=args.log_level,
-        factory=True,
-    )
+    # 同じデータの根で、アプリのプロセスは 1 つだけ（ADR §17.13）。uvicorn を起こす前に握る:
+    # ``--workers`` で子が起動に失敗すると、親は 0 で終わり、起動失敗が外から分からない。
+    # ここで握れなければ、決まった文と終了コード 75 で終わる。uvicorn の factory を直に使う形は
+    # この入口を通らず、``lifespan`` が握る（終了コードは uvicorn が決める）。
+    plock = None
+    if not _boot.single_user and _boot.data_root is not None:
+        try:
+            plock = process_lock_mod.acquire(_boot.data_root, port=args.port)
+        except process_lock_mod.AlreadyRunning as exc:
+            print(f"asterism-api: {exc}", file=sys.stderr)
+            return process_lock_mod.EXIT_ALREADY_RUNNING
+        os.environ[process_lock_mod.HELD_BY_ENTRY_ENV] = str(os.getpid())
+    try:
+        uvicorn.run(
+            "asterism_api.main:build_app",
+            host=args.host,
+            port=args.port,
+            log_level=args.log_level,
+            factory=True,
+        )
+    finally:
+        os.environ.pop(process_lock_mod.HELD_BY_ENTRY_ENV, None)
+        if plock is not None:
+            plock.release()
     return 0
 
 

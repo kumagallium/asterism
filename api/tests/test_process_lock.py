@@ -111,8 +111,9 @@ def test_the_lock_file_holds_the_pid_of_the_process_that_holds_it(tmp_path: Path
         lock.release()
     # 握り直したら、前より長い PID が残っていても、新しい PID だけになる
     (tmp_path / process_lock.LOCK_FILE_NAME).write_text("9999999999999999\n")
-    process_lock.acquire(tmp_path).release()
+    again = process_lock.acquire(tmp_path)
     assert (tmp_path / process_lock.LOCK_FILE_NAME).read_text().strip() == str(os.getpid())
+    again.release()
 
 
 def test_the_pid_in_the_file_is_the_holders_not_the_parents(tmp_path: Path) -> None:
@@ -198,3 +199,103 @@ def test_building_the_local_app_directly_does_not_take_the_mark(tmp_path: Path) 
     finally:
         p.kill()
         p.wait(timeout=10)
+
+
+# ---------------------------------------------------------------------------
+# 殻が読む印の中身（PID・ポート・殻の PID）・正常終了で消す・asterism-api の入口が握る（75）
+
+
+def test_the_mark_records_pid_port_and_the_shell_pid_and_is_emptied_on_a_normal_end(tmp_path: Path) -> None:
+    import os
+
+    lock = process_lock.acquire(tmp_path, port=8765, shell_pid=4321)
+    mark = tmp_path / process_lock.LOCK_FILE_NAME
+    assert mark.read_text().split("\n") == [str(os.getpid()), "8765", "4321", ""]
+    lock.release()
+    assert mark.read_text() == ""  # 古い PID を、殻が手掛かりにしない
+    # 無い欄は空行（手で起こした・サーバの形）
+    process_lock.acquire(tmp_path).release()
+    lock = process_lock.acquire(tmp_path)
+    assert mark.read_text().split("\n") == [str(os.getpid()), "", "", ""]
+    lock.release()
+
+
+def test_the_shell_pid_comes_only_from_a_plain_number_in_the_environment() -> None:
+    f = process_lock.shell_pid_from_env
+    assert f({process_lock.SHELL_PID_ENV: "4321"}) == 4321
+    for bad in ("", "0", "1", "-5", "abc", "12 3"):
+        assert f({process_lock.SHELL_PID_ENV: bad}) is None, bad
+    assert f({}) is None
+
+
+def test_asterism_local_writes_its_port_and_the_shell_pid_it_was_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from asterism_api import local
+
+    seen: dict[str, str] = {}
+
+    def _stop_here(*_a: object, **_k: object) -> None:
+        seen["mark"] = (tmp_path / "home" / process_lock.LOCK_FILE_NAME).read_text()
+        raise RuntimeError("stop")
+
+    monkeypatch.setenv(process_lock.SHELL_PID_ENV, "4321")
+    monkeypatch.setattr(local, "find_oxigraph_binary", _stop_here)
+    monkeypatch.delenv("CSV2RDF_OXIGRAPH_URL", raising=False)
+    monkeypatch.delenv("ASTERISM_INNER_STORE_URL", raising=False)
+    with pytest.raises(RuntimeError):
+        local.main(["--data-dir", str(tmp_path / "home"), "--port", "8123", "--no-browser"])
+    assert seen["mark"].split("\n")[1:3] == ["8123", "4321"]
+    process_lock.acquire(tmp_path / "home").release()  # 例外で終わっても放している
+
+
+def test_the_api_entry_takes_the_mark_before_uvicorn_and_ends_with_75_when_held(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--workers`` の子が起動に失敗すると親は 0 で終わるので、入口で握る（F4）。"""
+    from asterism_api import main as main_mod
+
+    monkeypatch.setenv("ASTERISM_API_TOKEN", "k")
+    monkeypatch.delenv("ASTERISM_SINGLE_USER", raising=False)
+    monkeypatch.setenv("ASTERISM_DATA_ROOT", str(tmp_path))
+    started: list[str] = []
+
+    def _run(*_a: object, **_k: object) -> None:
+        started.append((tmp_path / process_lock.LOCK_FILE_NAME).read_text())
+        with pytest.raises(process_lock.AlreadyRunning):
+            process_lock.acquire(tmp_path)  # 起動の間は握っている
+
+    monkeypatch.setattr("uvicorn.run", _run)
+    assert main_mod._main(["--port", "8123"]) == 0
+    assert started and started[0].split("\n")[1] == "8123"
+    process_lock.acquire(tmp_path).release()  # 終わったら放している
+
+    p = _hold_in_another_process(tmp_path)
+    try:
+        started.clear()
+        assert main_mod._main(["--port", "8123"]) == process_lock.EXIT_ALREADY_RUNNING == 75
+        assert not started  # 起動に進まない
+        assert process_lock.ALREADY_RUNNING_MESSAGE in capsys.readouterr().err
+    finally:
+        p.kill()
+        p.wait(timeout=10)
+
+
+def test_the_lifespan_does_not_take_the_mark_the_entry_already_holds(tmp_path: Path, real_pair, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """入口が握った同じプロセスの ``lifespan`` は、握り直さない（自分で自分を断らない）。"""
+    import os
+
+    from tests.test_retired_points_matrix import _settings
+
+    inner, outer = real_pair
+    root = _settings(tmp_path, inner, outer).data_root
+    assert root is not None
+    held = process_lock.acquire(root)
+    try:
+        with pytest.raises(process_lock.AlreadyRunning), TestClient(_app(tmp_path, inner, outer)):
+            raise AssertionError("入口が握っていなければ、lifespan が握ろうとして断られる")
+        monkeypatch.setenv(process_lock.HELD_BY_ENTRY_ENV, str(os.getpid()))
+        with TestClient(_app(tmp_path, inner, outer)) as c:
+            assert c.get("/health").status_code in (200, 503)
+    finally:
+        held.release()
