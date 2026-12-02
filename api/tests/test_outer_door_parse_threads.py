@@ -238,11 +238,13 @@ def _break_the_reader() -> None:
 _DOORS = ("/outer/query", "/describe", "/api/sparql", "/mcp sparql_query")
 
 
+@pytest.mark.parametrize("inline", [False, True], ids=["child", "inline"])
 @pytest.mark.parametrize("door", _DOORS)
 def test_each_public_door_still_answers_after_the_reader_is_hammered(
-    door: str, tmp_path, monkeypatch: pytest.MonkeyPatch
+    door: str, inline: bool, tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """読み手を壊しに行っても、公開データを読む 4 つの口（``/outer/query``・``/describe``・
+    """（``inline``＝読みの子を使わず、プロセスの中で読む逃げ道。``child``＝既定で、親の読み手を壊しても子は無傷）
+    読み手を壊しに行っても、公開データを読む 4 つの口（``/outer/query``・``/describe``・
     ``/api/sparql``・アプリ内 ``/mcp`` の読む道具）が、読めるはずの問いを断らない。
     口ごとに、壊した直後の最初の 1 本をその口で読む（直す前は 4 つとも断った）。"""
     import importlib
@@ -260,6 +262,8 @@ def test_each_public_door_still_answers_after_the_reader_is_hammered(
     q = "SELECT ?s ?n WHERE { GRAPH ?g { ?s ?p ?n } }"
     try:
         with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as c:
+            if inline:  # 読みの子を使わず、プロセスの中（錠つき）で読む逃げ道
+                monkeypatch.setattr(c.app.state.outer_door, "_readers", None)
             _break_the_reader()
             if door == "/outer/query":
                 r = c.post("/outer/query", content=q, headers={"Content-Type": "application/sparql-query"})
@@ -277,7 +281,7 @@ def test_each_public_door_still_answers_after_the_reader_is_hammered(
         importlib.reload(rdflib_parser)  # 他の検査に壊れた読み手を残さない
     print("DOOR", door, got, health)
     assert got == "200 True"
-    assert health in ("ok", "rebuilt")
+    assert health in (("inline",) if inline else ("ok", "rebuilt"))
 
 
 def test_a_second_break_right_after_a_rebuild_is_recovered_too(
@@ -299,6 +303,7 @@ def test_a_second_break_right_after_a_rebuild_is_recovered_too(
     q = "SELECT ?s ?n WHERE { GRAPH ?g { ?s ?p ?n } }"
     try:
         with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as c:
+            monkeypatch.setattr(c.app.state.outer_door, "_readers", None)  # プロセスの中の読み（錠つき）の検査
             _break_the_reader()
             r = c.post("/outer/query", content=q, headers={"Content-Type": "application/sparql-query"})
             assert r.status_code == 200 and "public thing" in r.text

@@ -50,6 +50,8 @@ Asterism を「本番と同じように運用」するための構成。`compose
 ネットワーク 5 枚で **oxigraph/docling を公開面（caddy）から隔離**する: `web`＝caddy・api・demo-agent・authgate／`data`＝api・demo-agent・内側のストア・docling／`outer`（内部）＝api と外側のストア／`relay`（内部）＝api と中継／`reader`＝中継と、外から入る MCP（実際の名前は `asterism-prod_reader`）。
 詳しくは [`proposal-confirmation-model.md`](proposal-confirmation-model.md)。
 
+**api コンテナのプロセス**: api は、公開データの問い（SPARQL）を読む**子プロセス**（同じ Python・`-I` で起こす小さなスクリプト）を、最大 4 つ（外の呼び手用 2・中の呼び手用 2）持つ。最初の読みのときに起き、1 つ 約 40〜50 MB（4 つ全部で約 200 MB を api のメモリの見積りに足す）。環境は空で起こす（秘密は届かない）。api が落ちる・止まると子も終わる。起こせないときは api のプロセスの中で読み、`/health` の `sparql_reader` が `inline`。数・上限の時間の設定は ADR §14.1（`ASTERISM_OUTER_DOOR_PARSE_WORKERS`・`…_PARSE_TIMEOUT_S` ほか）。Docker のコンテナでの起動は、手元では未確認（Docker を起こして確かめていない。束ねた物と同じ形の Python では確かめた）。
+
 ## TLS / 認証モデル
 
 - **TLS は env 駆動**（`infra/caddy/Caddyfile`）。`ASTERISM_DOMAIN` に**サーバ IP**を入れると

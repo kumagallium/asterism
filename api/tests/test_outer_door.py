@@ -707,6 +707,9 @@ def test_a_scope_that_cannot_be_placed_or_reread_is_refused_not_passed_through(m
         assert r.status_code == 500
         # 読み手が最終の文を読めない（例外）→ 断る（読むのは最終の文の 1 回だけ）
         monkeypatch.undo()
+        # ここは、プロセスの中の読み（錠つき）の検査。読みの子で読む道の「失敗 → 子を作り直して 1 回だけ読み直す」は
+        # test_outer_door_reader_procs.py が見る
+        monkeypatch.setattr(app.state.outer_door, "_readers", None)
         calls = {"n": 0}
 
         def flaky(text: str):  # type: ignore[no-untyped-def]

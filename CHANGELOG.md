@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.78.2](https://github.com/kumagallium/asterism/compare/v0.78.1...v0.78.2) - 2026-12-02
+
+- fix(outer): 写しに失敗した合わせで、公開済みの ID が引けなくなる不具合を直す by @kumagallium in https://github.com/kumagallium/asterism/pull/893
+- fix(door): 公開データの問いの読みを、別のプロセスへ出す（外の問いが、中の呼び手を待たせない） by @kumagallium in https://github.com/kumagallium/asterism/pull/895
+
 ## [v0.78.1](https://github.com/kumagallium/asterism/compare/v0.78.0...v0.78.1) - 2026-12-02
 
 - fix(door): 公開データを読む口が、同時の問いで止まったまま戻らなくなる不具合を直す by @kumagallium in https://github.com/kumagallium/asterism/pull/891
