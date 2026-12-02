@@ -10,7 +10,7 @@ import re
 from pathlib import Path
 
 import pytest
-from asterism import retired_ids
+from asterism import retired_ids, substrate
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from fastapi.testclient import TestClient
 
@@ -140,7 +140,10 @@ def test_every_kind_and_role_renders_only_the_table_sentence(
 
 def test_pending_run_answers_503_not_410_and_no_store(booted) -> None:  # type: ignore[no-untyped-def]
     client, inner, _outer, secret = booted
-    _plant(inner, secret, kind="withdrawn", at=AT, held=[GONE], pointed=[])
+    run = _plant(inner, secret, kind="withdrawn", at=AT, held=[GONE], pointed=[])
+    # 進行中の操作の回（索引に在る回は、合わせの絞りが触らない）
+    other = substrate.canonical_graph_iri("dataset-inflight0")
+    inner.update(f"INSERT DATA {{ GRAPH <{retired_ids.INDEX_GRAPH}> {{ <{other}> <{retired_ids.P_RUN}> <{run}> }} }}")
     _sync(client)
     r = client.get("/describe", params={"iri": GONE})
     assert r.status_code == 503 and r.headers["cache-control"] == "no-store"

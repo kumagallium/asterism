@@ -493,6 +493,13 @@ class OuterMirror:
         self._targets: dict[str, str] = {}
         #: いま公開へ戻している最中のデータセットの鍵（その回は、``restoring`` が外す）
         self._restoring: set[str] = set()
+        #: 進行中の操作の印（片付け・合わせが触らない）: 取り下げ・削除の最中のデータセットの ID（その間、
+        #: 在るべき姿から除く＝別の合わせが外した旗を戻さない）・進行中の回のグラフ・戻すに失敗して書きかけの
+        #: まま残った回のデータセットの鍵（公開へ戻った事が分かる回。これだけを ``_settle_restored`` が消す）
+        self._retiring: set[str] = set()
+        self._active_runs: set[str] = set()
+        self._detaching: set[str] = set()
+        self._restore_left: set[str] = set()
         #: 回が作れず（秘密が使えない）、控えなしで進めた操作を数える口（api が渡す）
         self.on_unrecorded: Callable[[], None] | None = None
         self._unrec_counted = False
@@ -524,7 +531,7 @@ class OuterMirror:
     async def plan(self, *, exclude: Iterable[str] = ()) -> Plan:
         """内側から在るべき姿を作る。``exclude`` は、公開中の一覧から除くデータセットの ID
         （取り下げ・削除の「外側が先」で、その ID を除いた姿を作る）。"""
-        skip = set(exclude)
+        skip = set(exclude) | self._retiring
         inner = self.inner
         p = Plan()
         data = await inner.sparql_select(
@@ -610,6 +617,12 @@ class OuterMirror:
         for rg in await _graph_names_with_prefix(inner, retired_ids.RETIRED_RUN_BASE):
             if await _has_triples(inner, rg):
                 p.smalls[rg] = self._whole(rg, "retired")
+        # 取り外しの最中のグラフ（線・ハブ）は、在るべき姿から除く（別の合わせが、外した物を戻さない）
+        for g in self._detaching:
+            p.smalls.pop(g, None)
+            p.control.pop(g, None)
+            if g in p.hubs:
+                p.hubs.remove(g)
         return p
 
     def _whole(self, graph: str, kind: str) -> SmallSpec:
@@ -1084,6 +1097,7 @@ class OuterMirror:
         # 3. 旗を 1 回の更新で切り替える
         await self._cp("before-flip")
         plan = await self._refresh_control(plan)
+        await self._keep_flag_of_uncopied_versions(plan, res)
         self._plan_guard = plan
         await self._gate_flip(plan)
         if await self._flip_control(plan):
@@ -1130,6 +1144,7 @@ class OuterMirror:
         names = await self._outer_graph_names()
         expected = plan.expected_graphs()
         for g in sorted(names - expected):
+            await self._gate_swap(g, None)  # 引ける範囲のグラフ（定義・線・ハブ…）なら、消える ID の回を先に置く
             await substrate.chunked_drop_graph(self.outer, g)
             res.dropped.append(g)
         await self._drop_unwanted_hubs(plan, res)
@@ -1142,6 +1157,12 @@ class OuterMirror:
             await self._settle_restored()
         except Exception:
             logger.warning("outer: could not clear the runs of restored datasets", exc_info=True)
+        if not res.failed and not res.hub_error and not res.deferred_hub:
+            # 合わせが成功したときだけ、落ちた操作が書きかけのまま残した回を、外側の今の姿で片付ける
+            try:
+                await self._sweep_pending()
+            except Exception:
+                logger.warning("outer: could not refine leftover pending runs", exc_info=True)
         if res.failed:
             self.last_error = "; ".join(res.failed)[:300]
         elif res.hub_error:
@@ -1187,6 +1208,23 @@ class OuterMirror:
                 wanted[key] = lg
         plan.control = wanted
         return plan
+
+    async def _keep_flag_of_uncopied_versions(self, plan: Plan, res: SyncResult) -> None:
+        """新しい版が写せなかった（``res.failed``）旗は切り替えない。外側の前の旗と版を、在るべき姿に残す
+        （外側に無い版へ旗を向けて、前の版の ID を「更新で無くなりました」と答えない）。"""
+        failed = {f.split(": ", 1)[0] for f in res.failed}
+        if not failed:
+            return
+        names = await self._outer_graph_names()
+        out_ctl = await self._outer_control()
+        for key, lg in list(plan.control.items()):
+            if lg and lg in failed and lg not in names:
+                old = out_ctl.get(key)
+                if old and old in names:
+                    plan.control[key] = old
+                    plan.versions[old] = key
+                else:
+                    plan.control.pop(key)
 
     async def _flip_control(self, plan: Plan) -> bool:
         """外側の旗を、在るべき姿に合わせる（ハブの行は触らない）。1 回の更新。"""
@@ -1756,9 +1794,14 @@ class OuterMirror:
         try:
             async with self._locked_for_op():
                 run = await self._retire_begin(dataset_id, key, job, started)
+                self._retiring.add(dataset_id)
+                self._active_runs.add(run)
         except BaseException as exc:
             if started:
+                self._retiring.discard(dataset_id)
                 await self._retire_abort(job, key, run)
+                if run is not None:
+                    self._active_runs.discard(run)
             if isinstance(exc, OuterWithdrawError):
                 raise
             if isinstance(exc, Exception):
@@ -1769,13 +1812,23 @@ class OuterMirror:
         token = _OPEN_RUN.set(_OpenRun(self, job, run))
         try:
             try:
+                # 錠の外（外側の旗を外したあと、呼び手が内側の正を書くまで）。ほかの合わせが入りうる
+                await self._cp("retire-gap-after-begin")
                 yield run
             finally:
                 _OPEN_RUN.reset(token)
         except BaseException:
-            await self._retire_abort(job, key, run)
+            self._retiring.discard(dataset_id)  # 外側を元（内側の今の姿）へ戻す合わせには、このデータセットを含める
+            try:
+                await self._retire_abort(job, key, run)
+            finally:
+                self._active_runs.discard(run)
             raise
-        await self._retire_settle(job, dataset_id, run)
+        try:
+            await self._retire_settle(job, dataset_id, run)
+        finally:
+            self._retiring.discard(dataset_id)
+            self._active_runs.discard(run)
 
     async def _retire_begin(
         self, dataset_id: str, key: str, job: retired_ids.RetireJob, started: list[bool]
@@ -1912,6 +1965,8 @@ class OuterMirror:
         key = substrate.canonical_graph_iri(dataset_id)
         run = await job.index_get(key)
         self._restoring.add(key)
+        if run is not None:
+            self._active_runs.add(run)
         try:
             if run is not None:
                 await job.set_state(run, retired_ids.STATE_PENDING)
@@ -1920,6 +1975,7 @@ class OuterMirror:
                     await self._copy_run(run)
                 await self._cp("restore-1-after-outer-pending")
             yield
+            await self._cp("restore-gap-after-body")  # 錠の外。内側の旗を書いたあと
             if run is not None:
                 await self.sync(deep=False)
                 if key not in await self._outer_control():
@@ -1934,9 +1990,13 @@ class OuterMirror:
                         await job.set_state(run, retired_ids.STATE_SETTLED)
                         async with self._lock:
                             await self._copy_run(run)
+                    else:
+                        self._restore_left.add(key)  # 公開へ戻った事が分かる回（外側の旗が切り替わったら外す）
             raise
         finally:
             self._restoring.discard(key)
+            if run is not None:
+                self._active_runs.discard(run)
         if run is not None:
             await job.drop_run(run)
             await job.index_drop(key)
@@ -1953,7 +2013,14 @@ class OuterMirror:
             return
         out_ctl = await self._outer_control()
         for key, run in entries.items():
-            if substrate.dataset_id_of_key(key) is None or key not in out_ctl or key in self._restoring:
+            if (
+                substrate.dataset_id_of_key(key) is None
+                or key not in out_ctl
+                or key in self._restoring
+                or key not in self._restore_left  # 戻すの操作が書きかけにした回だけ（取り下げ・削除の回は触らない）
+                or run in self._active_runs
+                or substrate.dataset_id_of_key(key) in self._retiring
+            ):
                 continue
             if retired_ids.STATUS_PROMOTED_WORD not in await retired_ids.dataset_status(self.inner, key):
                 continue
@@ -1963,6 +2030,34 @@ class OuterMirror:
             await job.drop_run(run)
             await job.index_drop(key)
             await self._drop_outer_run(run)
+            self._restore_left.discard(key)
+
+    async def _sweep_pending(self) -> None:
+        """置き換え・取り外しの書きかけの回（落ちた操作・失敗した合わせが残した物）から、外側で今も引ける ID を
+        外し、残りが無ければ回を消し、残れば成り立たせる。進行中の操作の回と、索引に在る回（取り下げ・削除・
+        戻す・取り外しの途中。起動の片付けと操作そのものが決める）は触らない。"""
+        factory = self.retire_job_factory
+        if factory is None:
+            return
+        skip = set(self._active_runs) | {
+            run
+            for key, run in (await retired_ids.index_entries(self.inner)).items()
+            if substrate.dataset_id_of_key(key) is not None  # データセットの鍵の索引（取り下げ・削除・戻す）
+        }
+        if self._rep is not None and self._rep.run is not None:
+            skip.add(self._rep.run)  # 失敗した合わせの回は、次の合わせが同じ回へ足して成り立たせる
+        todo = [r.graph for r in await retired_ids.pending_runs(self.inner) if r.graph not in skip]
+        if not todo:
+            return
+        job = factory(retired_ids.KIND_REPLACED, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        if job is None:
+            return
+        hashes = {job.key_of(i) for i in await self.scope_ids()}
+        out = await retired_ids.refine_pending(self.inner, hashes, exclude=skip)
+        for g in out["dropped"]:
+            await self._drop_outer_run(g)
+        for g in out["settled"]:
+            await self._copy_run(g)
 
     async def _drop_bodies(self, dataset_id: str, *, timeout_s: float = 60.0) -> list[str]:
         """そのデータセットの版の本体（旗が無い物）を外側から消す。消し残った名前を返す。"""
@@ -2069,6 +2164,8 @@ class OuterMirror:
                         await self._cp("detach-1-after-inner-run")
                         await self._copy_run(run)
                         await self._cp("detach-2-after-outer-run")
+                if open_ is None and old:
+                    self._detaching.update(gs)
                 await self.outer.sparql_update(" ;\n".join(stmts))
                 await self._cp("detach-3-after-outer-removal")
                 if run is not None and (held or pointed):
@@ -2078,6 +2175,7 @@ class OuterMirror:
                     await self._copy_run(run)
                 await self._cp("detach-4-after-narrow")
         except BaseException as exc:
+            self._detaching.difference_update(gs)
             if open_ is None and run is not None:
                 await self._retire_abort(job, gs[0], run)
             if isinstance(exc, OuterWithdrawError) or not isinstance(exc, Exception):
@@ -2089,13 +2187,22 @@ class OuterMirror:
             yield  # 削除の回の本体: 成り立たせるのは ``retiring`` の最後
             await self._release_pending()
             return
+        if run is not None:
+            self._active_runs.add(run)  # 内側の正を書き終えるまで、片付け・合わせが触らない
         try:
+            await self._cp("detach-gap-before-inner-write")  # 錠の外。ほかの合わせが入りうる
             yield
         except BaseException:
+            self._detaching.difference_update(gs)
             if run is not None:
-                await self._retire_abort(job, gs[0], run)
+                try:
+                    await self._retire_abort(job, gs[0], run)
+                finally:
+                    self._active_runs.discard(run)
             raise
+        self._detaching.difference_update(gs)
         if run is not None:
+            self._active_runs.discard(run)
             if await retired_ids.run_key_count(self.inner, run) == 0:
                 await job.drop_run(run)
                 await self._drop_outer_run(run)

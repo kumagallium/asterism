@@ -182,3 +182,84 @@ def test_step5_sentences_have_no_short_internal_words() -> None:
     for name, text in sentences.items():
         for bad in (*SHORT_BANNED, "外側", "戸口", "写す役", "outer"):
             assert bad not in text, (name, bad, text)
+
+
+# ---------------------------------------------------------------------------
+# 文の中身を固定する（禁止の語の走査だけでは、別の文に替えても通る）。文を変えたら、ここも ADR §17 の表も直す
+
+#: ADR §17.3 の表と同じ物（日本語・英語）。〈日付〉は ``{date}``
+EXPECTED_RETIRED = {
+    "ja": {
+        ("withdrawn", "held"): "この ID のデータは、{date}（UTC）に取り下げられました",
+        ("withdrawn", "pointed"): "この ID を指していたデータは、{date}（UTC）に取り下げられました",
+        ("deleted", "held"): "この ID のデータは、{date}（UTC）に削除されました",
+        ("deleted", "pointed"): "この ID を指していたデータは、{date}（UTC）に削除されました",
+        ("replaced", "held"): "この ID のデータは、{date}（UTC）の更新で無くなりました",
+        ("replaced", "pointed"): "この ID を指していたデータは、{date}（UTC）の更新で無くなりました",
+        ("detached", "held"): "この ID の内容は、{date}（UTC）に取り外されました",
+        ("detached", "pointed"): "この ID を指していた内容は、{date}（UTC）に取り外されました",
+    },
+    "en": {
+        ("withdrawn", "held"): "The data for this ID was withdrawn on {date} (UTC)",
+        ("withdrawn", "pointed"): "The data that referred to this ID was withdrawn on {date} (UTC)",
+        ("deleted", "held"): "The data for this ID was deleted on {date} (UTC)",
+        ("deleted", "pointed"): "The data that referred to this ID was deleted on {date} (UTC)",
+        ("replaced", "held"): "The data for this ID was removed by an update on {date} (UTC)",
+        ("replaced", "pointed"): "The data that referred to this ID was removed by an update on {date} (UTC)",
+        ("detached", "held"): "The content of this ID was detached on {date} (UTC)",
+        ("detached", "pointed"): "The content that referred to this ID was detached on {date} (UTC)",
+    },
+}
+EXPECTED_CHECKING = {
+    "ja": "この ID の状態を確かめている所です。少し待ってから、もう一度開いてください",
+    "en": "We are checking the status of this ID. Please wait a moment and open it again",
+}
+EXPECTED_CONSTANTS = {
+    "outer_errors.NOT_READY_MESSAGE": "公開データの準備中です。出来てから、もう一度お試しください",
+    "outer_mirror.LOCK_WAIT_MESSAGE": "公開データの更新に時間が掛かっています。しばらく待ってから、もう一度押してください（操作は行っていません）",
+    "outer_mirror.NOT_CURRENT_MESSAGE": "公開データを最新にできませんでした。少し待ってから、もう一度押してください（操作は行っていません）",
+}
+#: 返事・道具の誤りの文のうち、定数でなく関数の中に在る物。(ファイル, その文字列に含まれる断片)。ファイルの文字列の
+#: 定数のどこかに、この断片が（そのままの字で）在る事を確かめる
+EXPECTED_FRAGMENTS = (
+    ("api/src/asterism_api/outer_door.py", "公開データが時間内に答えませんでした"),
+    ("api/src/asterism_api/outer_door.py", "公開データが問いに失敗しました"),
+    ("api/src/asterism_api/outer_door.py", "公開データの時間切れで、答えが途中で切れました。問いを絞ってください"),
+    ("api/src/asterism_api/outer_door.py", "公開データの読み出しで失敗しました"),
+    ("api/src/asterism_api/outer_door.py", "指定した範囲は、いま読める範囲にありません。データセットの一覧を取り直してください"),
+    ("api/src/asterism_api/main.py", "公開データが設定されていません"),
+    ("api/src/asterism_api/main.py", "公開データに届きません。届くようになってから、もう一度お試しください"),
+    ("api/src/asterism_api/main.py", "いまは削除できません。管理する人に、この語を伝えてください: "),
+    ("ingest/src/asterism/store_outer.py", "公開データに届きません（準備中かもしれません）"),
+    ("ingest/src/asterism/store_outer.py", "公開データは準備中です（届きません）"),
+    ("ingest/src/asterism/store_outer.py", "公開データが断りました"),
+    ("ingest/src/asterism/store_outer.py", "公開データの答えを読めません"),
+    ("ingest/src/asterism/outer_mirror.py", "公開データから外せませんでした（操作は行っていません）: "),
+    ("ingest/src/asterism/outer_mirror.py", "公開データに届きません（操作は行っていません）。届くようになってから、もう一度押してください"),
+    ("mcp/src/asterism_mcp/server.py", "公開データにつながっていません（"),
+    ("mcp/src/asterism_mcp/server.py", "ASTERISM_OUTER_DOOR_URL に、公開データの読み取り専用の URL（アプリのアドレスの末尾を "),
+)
+
+
+def _constant_text(rel: str) -> str:
+    tree = ast.parse((REPO / rel).read_text())
+    return "\n".join(
+        n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+    )
+
+
+def test_the_sentences_are_exactly_the_ones_in_the_adr_table() -> None:
+    from asterism import outer_errors, outer_mirror
+
+    from asterism_api import describe as describe_mod
+
+    assert describe_mod.RETIRED_SENTENCES == EXPECTED_RETIRED
+    assert describe_mod.CHECKING_SENTENCES == EXPECTED_CHECKING
+    assert EXPECTED_CONSTANTS["outer_errors.NOT_READY_MESSAGE"] == outer_errors.NOT_READY_MESSAGE
+    assert EXPECTED_CONSTANTS["outer_mirror.LOCK_WAIT_MESSAGE"] == outer_mirror.LOCK_WAIT_MESSAGE
+    assert EXPECTED_CONSTANTS["outer_mirror.NOT_CURRENT_MESSAGE"] == outer_mirror.NOT_CURRENT_MESSAGE
+
+
+@pytest.mark.parametrize(("rel", "fragment"), EXPECTED_FRAGMENTS)
+def test_the_sentences_inside_functions_are_the_expected_ones(rel: str, fragment: str) -> None:
+    assert fragment in _constant_text(rel), (rel, fragment)

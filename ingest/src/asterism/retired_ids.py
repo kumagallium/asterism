@@ -505,12 +505,17 @@ async def dataset_status(reader: Any, key: str) -> set[str]:
     return {b["s"]["value"] for b in _rows(data)}
 
 
-async def refine_pending(client: Any, scope_hashes: set[str]) -> dict[str, list[str]]:
+async def refine_pending(
+    client: Any, scope_hashes: set[str], exclude: Iterable[str] = ()
+) -> dict[str, list[str]]:
     """起動時の片付けの後半（外側の合わせのあと）。置き換え・取り外しの書きかけの回から、外側で今も
     引ける ID（鍵のハッシュが一致する物）を外す。残りが無ければ回を消す（操作は成り立たなかった）。
     残れば成り立たせる。ID の値は要らない（回の鍵と、外側の ID のハッシュを突き合わせる）。"""
     out: dict[str, list[str]] = {"dropped": [], "settled": []}
+    skip = set(exclude)  # 進行中の操作の回（触らない）
     for r in await pending_runs(client):
+        if r.graph in skip:
+            continue
         data = await client.sparql_select(
             f"SELECT ?k WHERE {{ GRAPH <{r.graph}> {{ ?n <{P_KEY}> ?k }} }}"
         )

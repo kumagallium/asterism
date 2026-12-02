@@ -300,6 +300,14 @@ def _op_republish_hub(c: Ctx) -> None:
     _do_rebuild(c)
 
 
+def _op_remove_hub(c: Ctx) -> None:
+    async def go() -> None:
+        await crosswalk_runtime.remove_hub(c.client.app.state.client)  # type: ignore[attr-defined]
+
+    with contextlib.suppress(Exception):
+        c.client.portal.call(go)  # type: ignore[union-attr]
+
+
 @dataclass
 class Sc:
     name: str
@@ -312,9 +320,14 @@ class Sc:
     new_ids: tuple[str, ...] = ()
     #: 落ち着かせる道（既定は /api/outer/sync。ハブは署名が変わらないので rebuild）
     settle: str = "/api/outer/sync"
+    #: 割り込む合わせの地点（錠が覆っていない区間。そこから sync を 1 回走らせて操作を続ける）
+    gaps: tuple[tuple[str, int], ...] = ()
+    #: 割り込みのあと、成り立った回の数（取り下げ・削除・線を外す＝1・公開へ戻す＝0）
+    runs_after: int = 0
 
 
 RETIRE_ALL = [
+    ("retire-gap-after-begin", 1),  # 錠の外（外側の旗を外したあと、内側の正を書くまで）
     ("retire-1-after-inner-run", 1),
     ("retire-2-after-outer-run", 1),
     ("retire-2-after-flag", 1),
@@ -323,7 +336,7 @@ RETIRE_ALL = [
     ("retire-5-after-inner-settled", 1),
 ]
 DELETE_ALL = [
-    *RETIRE_ALL[:5],
+    *RETIRE_ALL[:6],
     ("detach-1-after-inner-run", 1),  # 削除の中の根拠の外し（外側の更新の 2 回目）
     ("detach-2-after-outer-run", 1),
     ("detach-3-after-outer-removal", 1),
@@ -331,11 +344,13 @@ DELETE_ALL = [
     ("retire-5-after-inner-settled", 1),
 ]
 RESTORE_ALL = [
+    ("restore-gap-after-body", 1),  # 錠の外（内側の旗を書いたあと）
     ("restore-1-after-pending", 1),
     ("restore-1-after-outer-pending", 1),
     ("restore-2-after-flag", 1),
 ]
 DETACH_ALL = [
+    ("detach-gap-before-inner-write", 1),  # 錠の外
     ("detach-1-after-inner-run", 1),
     ("detach-2-after-outer-run", 1),
     ("detach-3-after-outer-removal", 1),
@@ -344,10 +359,11 @@ DETACH_ALL = [
 ]
 
 SCENARIOS: dict[str, Sc] = {
-    "retract": Sc("retract", RETIRE_ALL, _op_retract, lambda c: [P1, P2]),
-    "delete": Sc("delete", DELETE_ALL, _op_delete, lambda c: [P1, P2, SENT, A_TERM], prepare=_prep_delete),
-    "reinstate": Sc("reinstate", RESTORE_ALL, _op_reinstate, lambda c: [P1, P2], prepare=_prep_reinstate),
-    "remove-line": Sc("remove-line", DETACH_ALL, _op_remove_line, lambda c: [A_TERM, B_TERM, c.extra["node"], P1], prepare=_prep_line),
+    "retract": Sc("retract", RETIRE_ALL, _op_retract, lambda c: [P1, P2], gaps=(("retire-gap-after-begin", 1), ("retire-5-after-inner-settled", 1)), runs_after=1),
+    "delete": Sc("delete", DELETE_ALL, _op_delete, lambda c: [P1, P2, SENT, A_TERM], prepare=_prep_delete, gaps=(("retire-gap-after-begin", 1), ("retire-5-after-inner-settled", 1)), runs_after=1),
+    "reinstate": Sc("reinstate", RESTORE_ALL, _op_reinstate, lambda c: [P1, P2], prepare=_prep_reinstate, gaps=tuple(RESTORE_ALL), runs_after=0),
+    "remove-line": Sc("remove-line", DETACH_ALL, _op_remove_line, lambda c: [A_TERM, B_TERM, c.extra["node"], P1], prepare=_prep_line, gaps=(("detach-gap-before-inner-write", 1), ("detach-5-after-inner-settled", 1)), runs_after=1),
+    "remove-hub": Sc("remove-hub", DETACH_ALL, _op_remove_hub, lambda c: [HUB0, HUB1, P1], prepare=_prep_hub, gaps=(("detach-gap-before-inner-write", 1), ("detach-5-after-inner-settled", 1)), runs_after=1),
     "republish-flip": Sc("republish-flip", [("replace-after-run", 1)], _op_republish_flip, lambda c: [P1, P2, P3], lag_ok=True, new_ids=(P3,)),
     "republish-move": Sc("republish-move", [("before-move", 1), ("replace-after-run", 1)], _op_republish_move, lambda c: [P1, P2], lag_ok=True),
     "republish-small": Sc("republish-small", [("replace-after-run", 1)], _op_republish_small, lambda c: [A_TERM, B_TERM, c.extra["node"], P1], prepare=_prep_two_lines, lag_ok=True),
@@ -359,7 +375,7 @@ SCENARIOS: dict[str, Sc] = {
 # 見る・回す
 
 
-def _check(c: Ctx, sc: Sc, where: str, *, final: bool = False) -> None:
+def _check(c: Ctx, sc: Sc, where: str, *, final: bool = False, lag: bool = False) -> None:
     promoted = _promoted_in(c.inner)
     for iri in sc.probes(c):
         present = _inner_has(c.inner, promoted, iri)
@@ -373,7 +389,7 @@ def _check(c: Ctx, sc: Sc, where: str, *, final: bool = False) -> None:
         elif present:
             ok = {200, 503}
         else:
-            ok = {410, 503} | ({200} if sc.lag_ok and _outer_has(c.outer, iri) else set())
+            ok = {410, 503} | ({200} if (sc.lag_ok or lag) and _outer_has(c.outer, iri) else set())
         assert code in ok, (sc.name, where, iri, "inner-has" if present else "inner-lacks", code, sorted(ok))
     if final:  # 落ち着いたあとに、書きかけの回が残らない（消えたか、成り立った）
         assert "pending" not in _runs(c.inner).values(), (sc.name, where, "内側に書きかけの回が残った")
@@ -427,11 +443,27 @@ def run_case(tmp: Path, inner: Proc, outer: Proc, sc: Sc, point: tuple[str, int]
                     snap = _take(tmp, inner, outer)
                 raise RuntimeError("injected")
 
-        mirror.checkpoint = cp
+        async def interrupt(n: str) -> None:
+            count[n] += 1
+            if n == name and count[n] == k and not hit:
+                hit.append(True)
+                res = await mirror.sync(deep=False)  # 操作の途中に、別の合わせが割り込む
+                assert not res.failed, res.failed
+
+        mirror.checkpoint = interrupt if mode == "interrupt" else cp
         with contextlib.suppress(Exception):
             sc.operate(c)
         mirror.checkpoint = None
         assert hit, f"地点が通らなかった: {point}"
+        if mode == "interrupt":
+            # 割り込んだ合わせが、まだ内側に在る物を外側へ戻した分は、次の合わせまで外側に残りうる（遅れ）
+            _check(c, sc, f"{point} / 割り込みのあと", lag=True)
+            _sync(c, sc.settle)
+            _check(c, sc, f"{point} / 割り込みのあとに合わせた", final=True)
+            assert list(_runs(c.inner).values()) == ["settled"] * sc.runs_after, (point, _runs(c.inner))
+            assert list(_runs(c.outer).values()) == ["settled"] * sc.runs_after, (point, _runs(c.outer))
+            h = client.get("/health").json()["retired_ids"]
+            assert h["unrecorded_operations"] == 0 and h.get("pending_runs") in (0, None), h
         if mode == "raise":
             _check(c, sc, f"{point} / 失敗のあと")
             _sync(c, sc.settle)
@@ -452,6 +484,8 @@ def _cases() -> list[Any]:
         for p in sc.points:
             for mode in ("raise", "crash"):
                 out.append(pytest.param(sc.name, p, mode, id=f"{sc.name}:{p[0]}#{p[1]}:{mode}"))
+        for p in sc.gaps:
+            out.append(pytest.param(sc.name, p, "interrupt", id=f"{sc.name}:{p[0]}#{p[1]}:interrupt"))
     return out
 
 

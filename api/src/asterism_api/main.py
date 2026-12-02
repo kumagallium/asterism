@@ -6494,17 +6494,10 @@ def build_app(
         if outer_mirror is not None:
             outer_marks.attach_mirror(client, outer_mirror)
             async def _startup_outer() -> None:
+                # 書きかけの置き換え・取り外しの回の絞りは、合わせが成功するたびに写す役が行う
+                # （``OuterMirror._sweep_pending``。起動の合わせが失敗しても、次の成功で片付く。
+                # 失敗・ハブの誤り・遅れの在る半端な合わせでは絞らない＝書きかけのまま 503）
                 await _outer_startup_sync(outer_mirror, outer_guard)
-                # 書きかけの置き換え・取り外しの回を、外側で今も引ける ID を外してから成り立たせる
-                _s = app.state.retired_secret
-                if outer_mirror.last_error is None and _s.usable and _s.secret is not None:
-                    try:
-                        _ids = await outer_mirror.scope_ids()
-                        _hs = {retired_ids_mod.key_of(_s.secret, i) for i in _ids}
-                        await retired_ids_mod.refine_pending(client, _hs)
-                        await outer_mirror.sync(deep=False)  # 成り立った回を外側へ写す
-                    except Exception:
-                        logger.warning("retired ids: refining pending runs failed", exc_info=True)
 
             outer_task = asyncio.create_task(_startup_outer(), name="asterism-outer-startup")
         stop = asyncio.Event()
