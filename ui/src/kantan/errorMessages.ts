@@ -109,6 +109,11 @@ const BY_CODE: Record<string, PlainError> = {
     body: 'kantan:s5.plain.designBody',
     hint: 'fix',
   },
+  'dataset.busy': {
+    title: 'kantan:s5.plain.datasetBusyTitle',
+    body: 'kantan:s5.plain.datasetBusyBody',
+    hint: 'wait',
+  },
   'dataset.not_ingested': {
     title: 'kantan:s5.plain.notIngestedTitle',
     body: 'kantan:s5.plain.notIngestedBody',
@@ -283,6 +288,14 @@ export function plainError(raw: string, code?: string): PlainError {
     return {
       title: 'kantan:s5.plain.reshapeConservationTitle',
       body: 'kantan:s5.plain.reshapeConservationBody',
+    }
+  }
+  // 同じデータセットの別の操作の途中（409）。少し待って押し直す
+  if (has('dataset.busy')) {
+    return {
+      title: 'kantan:s5.plain.datasetBusyTitle',
+      body: 'kantan:s5.plain.datasetBusyBody',
+      hint: 'wait',
     }
   }
   // Publish refused because nothing was ingested yet: retrying the publish can

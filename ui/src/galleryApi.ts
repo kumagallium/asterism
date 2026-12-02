@@ -447,6 +447,8 @@ export async function promoteDataset(
  */
 async function _errText(res: Response, op: string): Promise<string> {
   const body = await res.text().catch(() => '')
+  // 同じデータセットを変える別の操作が進んでいる（409・{code, message}）。画面の言語の文にする
+  if (res.status === 409 && body.includes('"dataset.busy"')) return i18n.t('gallery:api.datasetBusy')
   const detail = _detailSentence(body)
   if (detail) return detail
   return `${op} failed (HTTP ${res.status})${body ? `: ${body}` : ''}`

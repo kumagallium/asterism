@@ -290,6 +290,8 @@
       "reshapeInvalidBody": "There's a conflict in the combination you chose (check whether the same spelling is going into two tables, or two table names collide).",
       "reshapeConservationTitle": "Could not build the table",
       "reshapeConservationBody": "The row counts did not add up. You can also continue without shaping the table (\"Continue without shaping\").",
+      "datasetBusyTitle": "Another action is in progress for this dataset",
+      "datasetBusyBody": "Wait a moment and press the button again (nothing was changed).",
       "notIngestedTitle": "This is not in your unpublished draft yet",
       "notIngestedBody": "Go back to the item meanings, finish loading it into the draft, and then publish.",
       "uncompiledTitle": "This design could not be turned into conversion rules",

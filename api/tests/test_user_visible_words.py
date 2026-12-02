@@ -153,12 +153,14 @@ def step5_sentences() -> dict[str, str]:
     """Step 5 で利用者に見える文の定数を集める（名前 → 文）。足したときは、ここに足す。"""
     from asterism import outer_errors, outer_mirror
 
+    from asterism_api import dataset_locks
     from asterism_api import describe as describe_mod
 
     out: dict[str, str] = {
         "outer_errors.NOT_READY_MESSAGE": outer_errors.NOT_READY_MESSAGE,
         "outer_mirror.LOCK_WAIT_MESSAGE": outer_mirror.LOCK_WAIT_MESSAGE,
         "outer_mirror.NOT_CURRENT_MESSAGE": outer_mirror.NOT_CURRENT_MESSAGE,
+        "dataset_locks.BUSY_MESSAGE": dataset_locks.BUSY_MESSAGE,
     }
     for lang, text in describe_mod.CHECKING_SENTENCES.items():
         out[f"describe.CHECKING_SENTENCES[{lang}]"] = text
@@ -178,7 +180,7 @@ def step5_sentences() -> dict[str, str]:
 def test_step5_sentences_have_no_short_internal_words() -> None:
     sentences = step5_sentences()
     assert "main.delete_unavailable" in sentences  # 集め損ねていない
-    assert len(sentences) >= 3 + 2 + 16 + 1
+    assert len(sentences) >= 4 + 2 + 16 + 1
     for name, text in sentences.items():
         for bad in (*SHORT_BANNED, "外側", "戸口", "写す役", "outer"):
             assert bad not in text, (name, bad, text)
@@ -218,6 +220,7 @@ EXPECTED_CONSTANTS = {
     "outer_errors.NOT_READY_MESSAGE": "公開データの準備中です。出来てから、もう一度お試しください",
     "outer_mirror.LOCK_WAIT_MESSAGE": "公開データの更新に時間が掛かっています。しばらく待ってから、もう一度押してください（操作は行っていません）",
     "outer_mirror.NOT_CURRENT_MESSAGE": "公開データを最新にできませんでした。少し待ってから、もう一度押してください（操作は行っていません）",
+    "dataset_locks.BUSY_MESSAGE": "このデータセットは、別の操作の途中です。少し待ってから、もう一度押してください（操作は行っていません）",
 }
 #: 返事・道具の誤りの文のうち、定数でなく関数の中に在る物。(ファイル, その文字列に含まれる断片)。ファイルの文字列の
 #: 定数のどこかに、この断片が（そのままの字で）在る事を確かめる
@@ -258,6 +261,9 @@ def test_the_sentences_are_exactly_the_ones_in_the_adr_table() -> None:
     assert EXPECTED_CONSTANTS["outer_errors.NOT_READY_MESSAGE"] == outer_errors.NOT_READY_MESSAGE
     assert EXPECTED_CONSTANTS["outer_mirror.LOCK_WAIT_MESSAGE"] == outer_mirror.LOCK_WAIT_MESSAGE
     assert EXPECTED_CONSTANTS["outer_mirror.NOT_CURRENT_MESSAGE"] == outer_mirror.NOT_CURRENT_MESSAGE
+    from asterism_api import dataset_locks
+
+    assert EXPECTED_CONSTANTS["dataset_locks.BUSY_MESSAGE"] == dataset_locks.BUSY_MESSAGE
 
 
 @pytest.mark.parametrize(("rel", "fragment"), EXPECTED_FRAGMENTS)

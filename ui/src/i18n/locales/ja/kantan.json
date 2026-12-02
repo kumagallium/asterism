@@ -290,6 +290,8 @@
       "reshapeInvalidBody": "選んだ組み合わせに矛盾があります（同じ表記を2つの表に入れようとしていないか、表の名前が重なっていないかを確かめてください）。",
       "reshapeConservationTitle": "表を組み立てられませんでした",
       "reshapeConservationBody": "行の数が合いませんでした。「このまま進む」で、表の形をととのえずに進むこともできます。",
+      "datasetBusyTitle": "このデータセットは、別の操作の途中です",
+      "datasetBusyBody": "少し待ってから、もう一度押してください（操作は行っていません）。",
       "notIngestedTitle": "まだ公開前の下書きに取り込まれていません",
       "notIngestedBody": "「③ 意味をつける」に戻って、下書きへの取り込みを済ませてから公開してください。",
       "uncompiledTitle": "この設計は変換ルールに変換できていません",

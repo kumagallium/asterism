@@ -187,6 +187,7 @@ from asterism_api.cards_routes import register_cards
 from asterism_api.class_schema_routes import register_class_schema
 from asterism_api.classes_routes import register_classes
 from asterism_api.converse_routes import register_converse
+from asterism_api.dataset_locks import BUSY_CODE, BUSY_MESSAGE, DatasetBusy, locks_of
 from asterism_api.dataset_summary_routes import register_dataset_summary
 from asterism_api.demo_relay import create_demo_relay
 from asterism_api.export_routes import register_export
@@ -4972,7 +4973,30 @@ class AppendError(Exception):
         self.detail = detail
 
 
+#: 追記が、同じデータセットの別の操作（追記どうし・取り下げ・公開）の終わりを待つ長さ（秒）。
+#: 画面の押下の待ち（既定 2 秒）より長い: 機械の追記（ファイルの監視）は、断られても人が押し直さない
+_APPEND_BUSY_WAIT_S = 30.0
+
+
 async def _append_batch_to_dataset(
+    registry_root: Path,
+    client: OxigraphClient,
+    dataset_id: str,
+    batch: list[tuple[str, bytes]],
+    *,
+    rebuilder: CrosswalkRebuilder | None = None,
+) -> dict[str, object]:
+    """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+    try:
+        async with locks_of(client).hold(dataset_id, wait_s=_APPEND_BUSY_WAIT_S):
+            return await _append_batch_to_dataset_locked(
+                registry_root, client, dataset_id, batch, rebuilder=rebuilder
+            )
+    except DatasetBusy as exc:
+        raise AppendError(409, BUSY_MESSAGE) from exc
+
+
+async def _append_batch_to_dataset_locked(
     registry_root: Path,
     client: OxigraphClient,
     dataset_id: str,
@@ -5301,6 +5325,24 @@ async def _append_batch_to_dataset(
 
 
 async def _append_document_to_dataset(
+    registry_root: Path,
+    client: OxigraphClient,
+    dataset_id: str,
+    upload: UploadFile,
+    *,
+    docling_url: str | None = None,
+) -> dict[str, object]:
+    """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+    try:
+        async with locks_of(client).hold(dataset_id, wait_s=_APPEND_BUSY_WAIT_S):
+            return await _append_document_to_dataset_locked(
+                registry_root, client, dataset_id, upload, docling_url=docling_url
+            )
+    except DatasetBusy as exc:
+        raise AppendError(409, BUSY_MESSAGE) from exc
+
+
+async def _append_document_to_dataset_locked(
     registry_root: Path,
     client: OxigraphClient,
     dataset_id: str,
@@ -6531,6 +6573,7 @@ def build_app(
                 name="asterism-append-watcher",
             )
         app.state.client = client
+        app.state.dataset_locks = locks_of(client)  # 同じデータセットを変える操作は同時に 1 つ
         app.state.inner = InnerStore.wrap(client)
         app.state.outer_writer = outer_writer
         app.state.outer_mirror = outer_mirror
@@ -6632,6 +6675,15 @@ def build_app(
     if cfg.demo_relay_url:
         app.include_router(create_demo_relay(cfg.demo_relay_url, on_usage=_record_ask_usage))
         app.state.demo_relay_attached = True
+
+    @app.exception_handler(DatasetBusy)
+    async def _dataset_busy(request: Request, exc: Exception) -> JSONResponse:
+        """同じデータセットを変える別の操作が進んでいる。何も変えていない（409）。"""
+        return JSONResponse(
+            {"detail": {"code": BUSY_CODE, "message": BUSY_MESSAGE}},
+            status_code=409,
+            headers={"Retry-After": "5"},
+        )
 
     @app.exception_handler(OuterWithdrawError)
     async def _outer_withdraw_failed(request: Request, exc: Exception) -> JSONResponse:
@@ -11775,6 +11827,13 @@ def build_app(
     async def _promote_dataset_impl(
         dataset_id: str, ticket: record_ticket_mod.RecordTicket
     ) -> JSONResponse:
+        """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+        async with locks_of(app.state.client).hold(dataset_id):
+            return await _promote_dataset_impl_locked(dataset_id, ticket)
+
+    async def _promote_dataset_impl_locked(
+        dataset_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
         """Phase 5 (#15 S4): human-gated promotion of a staged version graph to citable.
 
         Memory-bounded + off-critical-path: the triples were already streamed into a
@@ -11969,6 +12028,13 @@ def build_app(
     async def _publish_dataset_names_impl(
         dataset_id: str, ticket: record_ticket_mod.RecordTicket
     ) -> dict[str, object]:
+        """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+        async with locks_of(app.state.client).hold(dataset_id):
+            return await _publish_dataset_names_impl_locked(dataset_id, ticket)
+
+    async def _publish_dataset_names_impl_locked(
+        dataset_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> dict[str, object]:
         data = registry.load_dataset(cfg.registry_root, dataset_id)
         if data is None:
             raise HTTPException(404, f"dataset {dataset_id!r} not found")
@@ -12077,6 +12143,13 @@ def build_app(
     async def _retract_dataset_impl(
         dataset_id: str, ticket: record_ticket_mod.RecordTicket
     ) -> JSONResponse:
+        """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+        async with locks_of(app.state.client).hold(dataset_id):
+            return await _retract_dataset_impl_locked(dataset_id, ticket)
+
+    async def _retract_dataset_impl_locked(
+        dataset_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
         data = registry.load_dataset(cfg.registry_root, dataset_id)
         if data is None:
             raise HTTPException(404, f"dataset {dataset_id!r} not found")
@@ -12130,6 +12203,13 @@ def build_app(
             return await _reinstate_dataset_impl(dataset_id, ticket)
 
     async def _reinstate_dataset_impl(
+        dataset_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
+        """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+        async with locks_of(app.state.client).hold(dataset_id):
+            return await _reinstate_dataset_impl_locked(dataset_id, ticket)
+
+    async def _reinstate_dataset_impl_locked(
         dataset_id: str, ticket: record_ticket_mod.RecordTicket
     ) -> JSONResponse:
         data = registry.load_dataset(cfg.registry_root, dataset_id)
@@ -12207,6 +12287,13 @@ def build_app(
             return await _delete_dataset_impl(dataset_id, force, ticket)
 
     async def _delete_dataset_impl(
+        dataset_id: str, force: bool, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
+        """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+        async with locks_of(app.state.client).hold(dataset_id):
+            return await _delete_dataset_impl_locked(dataset_id, force, ticket)
+
+    async def _delete_dataset_impl_locked(
         dataset_id: str, force: bool, ticket: record_ticket_mod.RecordTicket
     ) -> JSONResponse:
         data = registry.load_dataset(cfg.registry_root, dataset_id)
@@ -12295,6 +12382,9 @@ def build_app(
         else:
             mirror = outer_marks.mirror_of(client)
             earlier = await job.index_get(dataset_key)
+            if earlier is not None and mirror.is_run_active(earlier):
+                # 錠を取っているので通常は起きない（念のため）。進行中の操作の回は、捨てずに断る
+                raise DatasetBusy
             if earlier is not None:
                 # 書き換えは、取り下げ済みで回が今の版の物のときだけ。違えば古い回を捨てる
                 _live = await substrate.live_graph_of(client, dataset_key) or dataset_key
@@ -13039,8 +13129,18 @@ def build_app(
         if registry.load_dataset(cfg.registry_root, rid) is None:
             raise HTTPException(404, f"crosswalk perspective {pid!r} not found")
         client: OxigraphClient = app.state.client
-        await crosswalk_runtime.remove_hub(client, pid)
-        await asyncio.to_thread(registry.delete_dataset, cfg.registry_root, rid)
+        # ハブを外すと、参加しているデータセットの ID が引けなくなる事がある。関わる錠を
+        # 鍵の文字列の順に全部取る（取り下げ・削除の途中と重ならない）。ADR §17.13
+        try:
+            _hub_cfg = await asyncio.to_thread(
+                crosswalk_runtime.load_config, cfg.registry_root, pid
+            )
+        except Exception:
+            _hub_cfg = None  # 読めない設定でも、外す操作自体は止めない（参加者の錠は取れない）
+        _members = sorted(_hub_cfg.dataset_ids()) if _hub_cfg is not None else []
+        async with locks_of(client).hold(*_members):
+            await crosswalk_runtime.remove_hub(client, pid)
+            await asyncio.to_thread(registry.delete_dataset, cfg.registry_root, rid)
         return JSONResponse({"deleted": True, "perspective_id": pid, "dataset_id": rid})
 
     @app.post("/api/crosswalks/{perspective_id}/join", dependencies=_write_auth)

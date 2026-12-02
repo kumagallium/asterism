@@ -308,6 +308,7 @@
     "error": "Failed to add the document"
   },
   "api": {
+    "datasetBusy": "Another action is in progress for this dataset. Wait a moment and press the button again (nothing was changed).",
     "ontologyDescription": "A design saved from \"Add data\" ({{date}}). A draft, not published yet.",
     "stage": {
       "designBadge": "Not loaded yet (design saved)",

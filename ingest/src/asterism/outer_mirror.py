@@ -1781,6 +1781,10 @@ class OuterMirror:
             f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{graph}> ?p ?o }} }}"
         )
 
+    def is_run_active(self, run: str) -> bool:
+        """進行中の操作（取り下げ・削除・戻す・取り外し）が使っている回か。捨ててはいけない回の確かめ。"""
+        return run in self._active_runs
+
     @contextlib.asynccontextmanager
     async def retiring(
         self, dataset_id: str, job: retired_ids.RetireJob

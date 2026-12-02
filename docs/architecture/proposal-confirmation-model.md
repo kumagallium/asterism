@@ -1364,3 +1364,36 @@ Turtle の「外側が空なら 404」の早い返しは、3・4 のあとへ動
 検査: `test_retired_points_matrix.py` に「割り込む合わせ」の列（`interrupt`）を足した（各操作の上の地点から `sync` を 1 回走らせて操作を続け、最後に在る ID は 200・無い ID は 410・成り立った回の数・`unrecorded_operations` 0 を見る）。ハブを外す操作（`remove-hub`）の各地点も表に足した。`test_retired_followups.py`: N2〜N4・削除の書き換えの守り・起動の片付けが公開中の回と索引を消す所・HTML／Turtle の 503 の `Retry-After`。`test_user_visible_words.py`: 文の中身を ADR §17.3 の表と同じ物に固定（別の文に替えると落ちる。替えたら ADR の表も直す）。
 
 外から見えて変わる動き: #24 写せなかった版へ旗を切り替えなくなった（失敗した合わせのあとも前の版が引ける）／#25 書きかけの回の絞りが、合わせの成功のたびに走る。
+
+### 17.13 同じデータセットを変える操作は、同時に 1 つだけ（6 回目の作業）
+
+**穴**: 取り下げが外側の旗を外したあと（`retire-gap-after-begin`）に、同じデータセットの削除が割り込むと、2 つとも 200 で成功し、そのデータセットの ID が全部 404・控えは 0 件になった。原因は、削除の最初の「索引の回が今の物か」の確かめが、進行中の取り下げの書きかけの回を「古い回」として捨てた事。写す役の進行中の印（`_retiring`・`_active_runs`・`_detaching`・`_restore_left`）は、同じ API の別の操作からは見ていなかった。個別の並びを 1 つずつ塞がず、**作りで起こらないようにした**: 同じデータセットの公開の状態・版・線を変える操作は、同時に 1 つだけ。
+
+**前提**: 錠はプロセスの中だけ（`asterism_api/dataset_locks.py`・`DatasetLocks`。台帳は `app.state.dataset_locks`＝ストアの口に付く）。アプリのプロセスは 1 つ（uvicorn の worker は 1 つ・`compose*.yaml` に workers の指定なし）である事を前提にする。**worker を増やす構成では、この守りは効かない**（プロセスをまたぐ錠は作っていない）。
+
+| 道（route・関数） | 錠 | 鍵 |
+|---|---|---|
+| `POST /api/datasets/{id}/retract` | 取る（`_retract_dataset_impl`。本体の前） | そのデータセット |
+| `POST /api/datasets/{id}/reinstate` | 取る | そのデータセット |
+| `DELETE /api/datasets/{id}` | 取る | そのデータセット |
+| `POST /api/datasets/{id}/promote`（`place_routes` の内部の呼び・MCP の `resync_rows` の公開・知識の写し・チャットの公開も同じ関数） | 取る | そのデータセット |
+| `POST /api/datasets/{id}/publish-names` | 取る | そのデータセット |
+| `POST /api/datasets/{id}/append`・追記の監視（機械）・`/api/inbox/rows` の `append`・文書の追記 | 取る（`_append_batch_to_dataset`・`_append_document_to_dataset`） | そのデータセット |
+| `/api/inbox/rows` の `resync`（`resync_rows`） | **自分では取らない**。中の `promote` が取る（取り込みは下書きの版を作るだけで、公開の状態を変えない） | — |
+| `DELETE /api/crosswalk/{pid}`（ハブを外す＝`detaching`） | 取る | 参加しているデータセットの全部（鍵の文字列の順） |
+| `POST /api/datasets/{id}/ingest`・`/source`・`/documents`（下書きの版・設計の保存） | 取らない（公開の状態・版・線を変えない。長い） | — |
+| 線・ハブ以外の取り外し（`crosswalk/align` の取り消し・テーマ・関係・共通の語彙・取り込み元の目録＝`detaching` を通る書き込み） | 取らない（データセットの鍵を持たない。回は 1 つ 1 つ別。写す役の錠と進行中の印が守る）。**線を外す操作の参加者を調べられない物は、錠で守れない** | — |
+| 起動の種まき・見本の入れ直し（`local.py`・`demo_sample.py`） | 取らない（受け付ける前） | — |
+| 裏の物: 足す向きのあとの外側の合わせ・10 秒おきの掃除・起動の片付け・ハブの自動の組み直し | 取らない（写す役の錠と進行中の印が守る。ここで待つと、利用者の操作が掃除に塞がれる） | — |
+
+- **取る順**: 複数の鍵は、鍵の文字列の順に全部取る（デッドロックにならない）。1 つでも取れなければ、取った分を放して断る。例外・取り消しのあとも `finally` で放す（検査: 失敗した操作のあと次の操作が通る・取り消しのあと台帳が空）。**再入はできない**: 錠を持ったまま、同じデータセットの錠つきの操作を呼ばない（上げ直しは取り込み→公開を別々の呼びで送り、錠を持たない）。
+- **待つか断るか**: 画面の押下（取り下げ・戻す・削除・公開・名前だけの公開・ハブを外す）は **2 秒待ってから 409**（`ASTERISM_DATASET_BUSY_WAIT_S`）。理由: 押し直しの 2 度押しや、公開の最中の取り下げでは、人が文を読んで押し直せる。画面は `{code: "dataset.busy", message}` を、カタログ（`galleryApi._errText`）では `gallery:api.datasetBusy`、かんたんの止まったカード（`errorMessages.ts`）では `kantan:s5.plain.datasetBusy*` の文にする（今の誤りの出し方に乗る）。**追記だけは 30 秒待つ**（機械の追記＝ファイルの監視は、断られても人が押し直さない。追記どうしは順に走る）。追記は、材料を作る間も錠を持つので、長い追記の間は同じデータセットの取り下げ・削除が 409 になる（人は押し直せる）。
+- **削除の確かめの守り**: 削除の最初の「古い回を捨てる」確かめは、写す役の進行中の印（`OuterMirror.is_run_active`）に在る回なら、捨てずに断る（錠を取ったあとは通常起きない。念のため）。
+
+| 文（ja） | 文（en） | 置き場 |
+|---|---|---|
+| このデータセットは、別の操作の途中です。少し待ってから、もう一度押してください（操作は行っていません） | Another action is in progress for this dataset. Wait a moment and press the button again (nothing was changed). | 返事の `message`（`dataset_locks.BUSY_MESSAGE`・ja）／画面の辞書（`gallery:api.datasetBusy`・`kantan:s5.plain.datasetBusyTitle`/`Body`） |
+
+検査 `api/tests/test_dataset_locks.py`: 台帳の単体 5 件・全 route が最初に錠を取る 6 件＋ハブ 1 件・実物の Oxigraph で（取り下げ・削除・戻す）を途中で止めて 2 つ目（取り下げ・戻す・削除・公開・名前だけの公開・追記）を送る 18 組（2 つ目は 409・最終は 1 つ目だけの姿。終わったあとの 2 つ目は通る）・反証役の並び・別のデータセットは待たない・失敗のあとに錠が残らない。壊す変異（`hold` が何もしない）で、反証役の並びと全 route の検査が落ちる。
+
+外から見えて変わる動き: #26 同じデータセットへ、別の取り下げ・戻す・削除・公開・名前だけの公開・追記・ハブを外す操作が重なると、後の操作は **409 `dataset.busy`**（前は両方走り、まれに ID が全部 404 になった）／#27 追記が、同じデータセットの別の操作の終わりを待つ（最大 30 秒。前は並行に走った）。
