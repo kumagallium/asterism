@@ -161,8 +161,19 @@ def _serve(stdin: Any, out: Any) -> None:
         send(handle(req))
 
 
+def _lower_priority() -> None:
+    """``argv[1]`` が在れば、その分だけ優先度を下げる（外の呼び手用の子。CPU が少ない機械で、外の重い読みが、
+    中の呼び手の読み・親のイベントループから CPU を奪わないように）。Windows など無ければ何もしない。"""
+    try:
+        if len(sys.argv) > 1:
+            os.nice(int(sys.argv[1]))
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def main() -> int:
     ppid = os.getppid()
+    _lower_priority()
     # 応答用の出口を複製して、標準出力は標準エラー（親は捨てる）へ向ける。読み手が何か出力しても、
     # 応答の行を壊さない
     out = os.fdopen(os.dup(1), "w", encoding="ascii", newline="\n")

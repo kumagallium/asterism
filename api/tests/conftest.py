@@ -72,7 +72,7 @@ def _shared_reader_sets():
     from asterism_api.sparql_readers import ReaderSet, ReaderSets
 
     sets = ReaderSets(
-        ReaderSet(2, timeout_s=10.0, name="test-external"),
+        ReaderSet(2, timeout_s=20.0, name="test-external", nice=10),
         ReaderSet(2, timeout_s=30.0, name="test-internal"),
     )
     yield sets

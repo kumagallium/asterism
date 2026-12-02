@@ -713,15 +713,23 @@ def test_the_product_readers_are_two_separate_sets_with_the_configured_sizes_and
     try:
         assert owns is True and sets.external is not sets.internal
         assert (sets.external.size, sets.internal.size) == (3, 1)
+        assert (sets.external.nice, sets.internal.nice) == (outer_door.EXTERNAL_CHILD_NICE, 0)
         assert (sets.external.timeout_s, sets.internal.timeout_s) == (7.0, 9.0)
         # 既定は外 2・中 2・20 秒／30 秒
         d, _ = PRODUCT_MAKE_READERS(outer_door.DoorSettings(outer_url=None))
-        assert (d.external.size, d.internal.size, d.external.timeout_s, d.internal.timeout_s) == (2, 2, 20.0, 30.0)
+        assert (d.external.size, d.internal.size, d.external.timeout_s, d.internal.timeout_s) == (
+            outer_door.DEFAULT_PARSE_WORKERS, 2, 20.0, 30.0)
         for _ in range(3):
             sets.external.parse(Q[0])
         sets.internal.parse(Q[0])
         ext, inn = set(sets.external.pids()), set(sets.internal.pids())
         assert ext and inn and not (ext & inn)  # 子の PID の集合が交わらない
+        if sys.platform != "win32":  # 外の子だけ優先度が下がっている
+            def nice_of(pid: int) -> int:
+                return int(subprocess.run(["ps", "-o", "nice=", "-p", str(pid)], capture_output=True, text=True).stdout)
+
+            assert {nice_of(x) for x in ext} == {outer_door.EXTERNAL_CHILD_NICE}
+            assert {nice_of(x) for x in inn} == {0}
     finally:
         sets.close()
     assert not sets.external.pids() and not sets.internal.pids()
@@ -738,7 +746,7 @@ def test_with_the_product_readers_an_external_flood_does_not_make_internal_calle
 
     _product(monkeypatch)
 
-    async def go() -> float:
+    async def go() -> tuple[float, float]:
         app, _sent, ac = _door_app()
         door: OuterDoor = app.state.outer_door
         assert door._owns_readers and door._readers is not None
@@ -746,6 +754,9 @@ def test_with_the_product_readers_an_external_flood_does_not_make_internal_calle
         try:
             await inner.sparql_select("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1")  # 中の子を起こす
             heavy = _heavy(9)
+            t0 = time.perf_counter()
+            await ac.post("/outer/query", content=heavy, headers=Q_HDR)
+            one = time.perf_counter() - t0
             flood = [asyncio.create_task(ac.post("/outer/query", content=heavy, headers=Q_HDR)) for _ in range(10)]
             t0 = time.monotonic()
             while door._readers.external._idle.qsize() > 0:  # type: ignore[union-attr]  外の子が全部読みに使われるまで
@@ -758,13 +769,14 @@ def test_with_the_product_readers_an_external_flood_does_not_make_internal_calle
                 worst = max(worst, time.perf_counter() - t0)
             assert not all(t.done() for t in flood)
             await asyncio.gather(*flood)
-            return worst
+            return worst, one
         finally:
             await inner.aclose()
             await ac.aclose()
             await door.aclose()
 
-    assert asyncio.run(go()) < 0.5
+    worst, one = asyncio.run(go())
+    assert worst < 0.5 * max(1.0, one / 1.3), (worst, one)  # 機械が遅いときは、外の読み 1 本の長さの比で伸ばす
 
 
 def test_with_the_product_readers_a_read_over_the_limit_is_refused_and_the_next_query_is_fine(

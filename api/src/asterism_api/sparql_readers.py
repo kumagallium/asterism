@@ -80,7 +80,7 @@ def child_path() -> str:
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), "sparql_reader_child.py")
 
 
-def spawn_child() -> subprocess.Popen[bytes]:
+def spawn_child(nice: int = 0) -> subprocess.Popen[bytes]:
     """子を起こす。環境は空（Windows だけ、起動に要る ``SYSTEMROOT``）・作業の場所は ``/``・標準エラーは捨てる。
 
     ``-I``: ``PYTHON*`` の環境変数・利用者の site・作業の場所／スクリプトの場所を ``sys.path`` に入れない
@@ -93,7 +93,7 @@ def spawn_child() -> subprocess.Popen[bytes]:
     if sys.platform == "win32":
         env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", "")
     return subprocess.Popen(
-        [exe, "-I", child_path()],
+        [exe, "-I", child_path(), *([str(nice)] if nice else [])],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -149,7 +149,7 @@ class _Slot:
         self.kill()
         lines: queue.Queue[bytes | None] = queue.Queue()
         try:
-            proc = spawn_child()
+            proc = spawn_child(self.owner.nice) if self.owner.nice else spawn_child()
         except Exception as exc:
             raise _StartFailed from exc
         self.proc = proc
@@ -286,7 +286,10 @@ class ReaderSet:
         timeout_s: float,
         startup_timeout_s: float = DEFAULT_STARTUP_TIMEOUT_S,
         name: str = "",
+        nice: int = 0,
     ) -> None:
+        #: 子の優先度を下げる量（外の呼び手用の集まりだけ）
+        self.nice = nice
         self.size = max(1, size)
         self.timeout_s = timeout_s
         self.startup_timeout_s = startup_timeout_s

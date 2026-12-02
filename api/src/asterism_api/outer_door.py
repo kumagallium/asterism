@@ -101,7 +101,12 @@ DEFAULT_MAX_QUERY_CHARS: Final[int] = 20_000
 DEFAULT_MAX_QUERY_CHARS_INTERNAL: Final[int] = 200_000
 DEFAULT_MAX_TOKENS_INTERNAL: Final[int] = 30_000
 #: 読みを走らせる専用のスレッドの数（同時に走る読みの数）と、待ってよい数。超えたら 429 の決まった形
-DEFAULT_PARSE_WORKERS: Final[int] = 2
+#: 外の呼び手用の読みの数は、CPU が少ない機械では減らす（CPU が 2 本なら 1 つ。外の重い読みが全部の CPU を占めて、
+#: 中の呼び手の読みと親のイベントループを遅らせないため）。中の呼び手用は 2 のまま（読みは短い）
+DEFAULT_PARSE_WORKERS: Final[int] = max(1, min(2, (os.cpu_count() or 2) - 1))
+DEFAULT_PARSE_WORKERS_INTERNAL: Final[int] = 2
+#: 外の呼び手用の読みの子の優先度を下げる量（``nice``）。中の呼び手用は下げない
+EXTERNAL_CHILD_NICE: Final[int] = 10
 DEFAULT_PARSE_QUEUE: Final[int] = 8
 #: 読みの上限の時間（秒）。超えたら読みの子ごと止める。外から通る最悪の問い（6 KB の入れ子の式）は、空いた機械で
 #: 1.1〜1.3 秒。CPU を 10 本・busy を 30 本載せて 2 本同時に読ませると 7.2〜7.7 秒になったので、外は 20 秒。
@@ -774,7 +779,7 @@ class DoorSettings:
     #: 上限と読みの枠。実際に作られる問いの長さを測って決めた
     max_query_chars_internal: int = DEFAULT_MAX_QUERY_CHARS_INTERNAL
     max_tokens_internal: int = DEFAULT_MAX_TOKENS_INTERNAL
-    parse_workers_internal: int = DEFAULT_PARSE_WORKERS
+    parse_workers_internal: int = DEFAULT_PARSE_WORKERS_INTERNAL
     parse_queue_internal: int = DEFAULT_PARSE_QUEUE
     max_depth: int = DEFAULT_MAX_DEPTH
     #: 読みの上限の時間（秒）。超えたら読みの子ごと止める（外・中の呼び手で別）
@@ -810,7 +815,7 @@ class DoorSettings:
                 _num("ASTERISM_OUTER_DOOR_MAX_TOKENS_INTERNAL", DEFAULT_MAX_TOKENS_INTERNAL)
             ),
             parse_workers_internal=int(
-                _num("ASTERISM_OUTER_DOOR_PARSE_WORKERS_INTERNAL", DEFAULT_PARSE_WORKERS)
+                _num("ASTERISM_OUTER_DOOR_PARSE_WORKERS_INTERNAL", DEFAULT_PARSE_WORKERS_INTERNAL)
             ),
             parse_queue_internal=int(
                 _num("ASTERISM_OUTER_DOOR_PARSE_QUEUE_INTERNAL", DEFAULT_PARSE_QUEUE)
@@ -924,7 +929,12 @@ def _make_readers(settings: DoorSettings) -> tuple[ReaderSets, bool]:
     （スレッド 1 本に子 1 つ）。検査は、これを差し替えて、プロセスで 1 組を使い回す（持ち主にしない）。"""
     return (
         ReaderSets(
-            ReaderSet(settings.parse_workers, timeout_s=settings.parse_timeout_s, name="external"),
+            ReaderSet(
+                settings.parse_workers,
+                timeout_s=settings.parse_timeout_s,
+                name="external",
+                nice=EXTERNAL_CHILD_NICE,
+            ),
             ReaderSet(
                 settings.parse_workers_internal, timeout_s=settings.parse_timeout_internal_s, name="internal"
             ),
