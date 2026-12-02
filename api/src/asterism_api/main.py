@@ -1877,7 +1877,9 @@ def make_outer_hub_builder(registry_root: Path) -> HubBuilder:
 
 
 async def _outer_startup_sync(
-    mirror: OuterMirror, guard: outer_netcheck.OuterNetGuard | None = None
+    mirror: OuterMirror,
+    guard: outer_netcheck.OuterNetGuard | None = None,
+    door: OuterDoor | None = None,
 ) -> None:
     """起動時に外側を合わせる（出来た印が無ければ全部を作る）。失敗は警告して続ける。
 
@@ -1896,7 +1898,12 @@ async def _outer_startup_sync(
             len(res.copied),
             len(res.dropped),
         )
-        mirror.last_error = None
+        # この起動の最初の合わせが済んだ。口はここで開く。写せなかった物が在る（``res.failed``）・
+        # 届かなかった起動は開けない（準備中のまま・止まる向き）。理由は ``last_error`` として ``/health`` に出る
+        if not res.failed:
+            mirror.last_error = None
+            if door is not None:
+                door.startup_synced()
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -6424,8 +6431,12 @@ def build_app(
             logger.warning("startup: settling write marks failed (continuing)", exc_info=True)
         if outer_mirror is not None:
             outer_marks.attach_mirror(client, outer_mirror)
+            # 外側の口は、この起動の最初の合わせが済むまで「準備中」（口を開く前に待ちにする。
+            # 出来た印は落ちる前から立っているので、これが無いと落ちる前の途中の姿で答える）
+            app.state.outer_door.expect_startup_sync()
             outer_task = asyncio.create_task(
-                _outer_startup_sync(outer_mirror, outer_guard), name="asterism-outer-startup"
+                _outer_startup_sync(outer_mirror, outer_guard, app.state.outer_door),
+                name="asterism-outer-startup",
             )
         stop = asyncio.Event()
         task: asyncio.Task[None] | None = None
@@ -6717,6 +6728,8 @@ def build_app(
             res = await mirror.sync(deep=True)
         except Exception as exc:
             raise _outer_unreachable(exc) from exc
+        if not res.failed:
+            app.state.outer_door.startup_synced()  # 起動の合わせが失敗していても、手で合わせて済めば開く
         return JSONResponse(res.as_dict())
 
     @app.post("/api/outer/rebuild", dependencies=_write_auth)
@@ -6727,6 +6740,9 @@ def build_app(
             res = await mirror.rebuild()
         except Exception as exc:
             raise _outer_unreachable(exc) from exc
+        else:
+            if not res.failed:
+                app.state.outer_door.startup_synced()
         finally:
             # 作り直しのあとも確かめを効かせる（覚えた結果を捨てて、次の口の確認で取り直す）
             guard: outer_netcheck.OuterNetGuard | None = getattr(app.state, "outer_guard", None)

@@ -1,4 +1,4 @@
-# ruff: noqa: E501
+# ruff: noqa: E501, RUF001
 """起動の直後、最初の外側の合わせが終わるまで、外側の口は 503（準備中）で、偽の 404・古い 200 を返さない。
 
 落ちる（SIGKILL・停電）のは、写す役の止める地点で止めて内側・外側を撮り、その姿からアプリを作り直して
@@ -19,8 +19,8 @@ import pytest
 from asterism import crosswalk_runtime, substrate
 from asterism import outer_errors as oe
 from asterism import record_ticket as rt
-from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from asterism.outer_mirror import OuterMirror
+from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from fastapi.testclient import TestClient
 
 from asterism_api import registry
@@ -186,7 +186,7 @@ def test_crash_while_republishing_does_not_serve_stale_200_after_restart(
     """公開し直しの途中（新しい版を外側へ写したあと・旗を切り替える前）で落ちる → 起こし直した直後、
     内側には無い古い版の ID を 200 と答えず、内側に在る新しい版の ID を 404 と答えない。"""
     inner, outer = real_pair
-    did, key, vg1 = _seed(tmp_path, inner, store="promoted")
+    did, key, _vg1 = _seed(tmp_path, inner, store="promoted")
     old_only, new_only = f"{EX}p/2", f"{EX}p/3"
     snap: dict = {}
     with TestClient(_app(tmp_path, inner, outer)) as client:
@@ -253,6 +253,9 @@ def test_gate_answers_in_the_same_shape_as_not_ready(
             client.post("/api/sparql", json={"query": "SELECT * WHERE { ?s ?p ?o } LIMIT 1"}, headers=H),
         ):
             assert r.status_code == 503, r.request.url
+            if "describe" in str(r.request.url):
+                assert "準備中" in r.text  # 人が読むページ（既存の「準備中」の画面）
+                continue
             assert r.headers.get("retry-after") == oe.RETRY_AFTER_S
             assert oe.CODE_NOT_READY in r.text and oe.NOT_READY_MESSAGE in r.text
         deadline = time.monotonic() + 30

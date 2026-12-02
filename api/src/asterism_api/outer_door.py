@@ -648,11 +648,15 @@ class OuterGate(Protocol):
         ...
 
 
+#: この起動の最初の外側の合わせが済むまでの状態の語（待てば開く側＝``/health`` の ``outer_store``）
+STATE_STARTUP_SYNC: Final[str] = "startup_sync"
+
+
 @dataclass(frozen=True)
 class OuterView:
     """外側の今の姿。``state`` が ``ok`` のときだけ範囲が意味を持つ。"""
 
-    state: str  # ok | building | down
+    state: str  # ok | building | down | startup_sync（ほか、閉じた物の語）
     default: tuple[str, ...] = ()
     named: tuple[str, ...] = ()
     detail: str = ""
@@ -968,6 +972,10 @@ class OuterDoor:
         # 外側が「外へつなげない」物と確かめられているか（P0 Step 4d）。確かめる役（写す役の側）が
         # 起動で ``set_gate`` する。戸口は答え（印の語）を受け取るだけで、確かめには関わらない。
         self._gate: OuterGate | None = None
+        # この起動の最初の外側の合わせが済んだか（プロセスの中の印＝起動ごとに必ず消える）。
+        # 既定は「待たない」（合わせが走らない形・試験の組み立てでは口を閉じたままにしない）。
+        # 起動が裏で外側を合わせるときだけ ``expect_startup_sync`` で待ちにする
+        self._startup_pending = False
         # 読みの枠は呼び手で分ける（外の呼び手が枠を埋めても、アプリの中の呼び手は待たされない）
         self._pool = _ParsePool(settings.parse_workers, settings.parse_queue)
         self._pool_internal = _ParsePool(settings.parse_workers_internal, settings.parse_queue_internal)
@@ -1010,6 +1018,15 @@ class OuterDoor:
     def set_gate(self, gate: OuterGate | None) -> None:
         self._gate = gate
 
+    def expect_startup_sync(self) -> None:
+        """この起動の最初の外側の合わせが終わるまで、口を「準備中」にする（落ちる前の途中の姿で答えない）。
+        口を開く前（起動の中）に呼ぶ。裏の合わせが走らない形では呼ばない。"""
+        self._startup_pending = True
+
+    def startup_synced(self) -> None:
+        """最初の外側の合わせが成功した。口を開けてよい（失敗した起動では呼ばない＝閉じたまま）。"""
+        self._startup_pending = False
+
     async def view(self) -> OuterView:
         if self._client is None:
             return OuterView("unset", detail="外側のストアが設定されていない")
@@ -1030,6 +1047,10 @@ class OuterDoor:
             blocked = "net_unknown"
         if blocked is not None:
             return OuterView(blocked, detail="外側のストアが外へつなげないと確かめられていない")
+        if self._startup_pending:
+            # 出来た印は落ちる前から立っている。だが外側は落ちる前の途中の姿のままかもしれない
+            # （外した途中のハブ・旗を向ける前の版）。この起動の最初の合わせが済むまで答えない
+            return OuterView(STATE_STARTUP_SYNC, detail="この起動の最初の合わせがまだ済んでいない")
         return view
 
     async def _view_of_store(self) -> OuterView:
