@@ -306,6 +306,7 @@ def test_an_external_flood_does_not_make_internal_callers_wait(monkeypatch: pyte
     """外から最悪の入力を枠いっぱいに投げている間も、アプリの中の呼び手の問いが普通の速さで返る。
     検査の速さのための差し替えをせず、製品の読みの子の組み（外と中で別の集まり・外の子は優先度を下げる）を使う。"""
     from asterism.store_outer import OuterStore
+
     from tests.conftest import PRODUCT_MAKE_READERS
 
     monkeypatch.setattr(outer_door, "_make_readers", PRODUCT_MAKE_READERS)
