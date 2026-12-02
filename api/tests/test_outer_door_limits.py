@@ -308,6 +308,7 @@ def test_an_external_flood_does_not_make_internal_callers_wait() -> None:
         door: OuterDoor = app.state.outer_door
         inner = OuterStore.over(DoorTransport(door))
         try:
+            await inner.sparql_select("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1")  # 中の子を起こしておく（起動は最初の読みのとき）
             heavy = _heavy(9)
             flood = [asyncio.create_task(ac.post("/outer/query", content=heavy, headers=Q_HDR)) for _ in range(10)]
             await asyncio.sleep(0.3)  # 外向きの枠（同時 2・待ち 8）がいっぱい
@@ -319,9 +320,9 @@ def test_an_external_flood_does_not_make_internal_callers_wait() -> None:
                 data = await inner.sparql_select("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1")  # アプリの中の呼び手
                 worst = max(worst, time.perf_counter() - t0)
                 assert "results" in data
-            # 読みは全枠で同時に 1 本（rdflib は同時の読みが安全でない）。中の呼び手は錠を先に通るので、待つのは
-            # 走っている外の 1 本が終わるまで（通る最悪の問い 1 本の読み＝約 1.1 秒）。枠が共有なら数秒待たされる
-            assert worst < 2.5, worst
+            # 外の読みは外用の子、中の読みは中用の子で走る（別のプロセス）。外が枠いっぱいでも、中は待たない
+            # （4b の約束 0.5 秒未満。読みを同時に 1 本にしていた間は 2.5 秒に緩めていた）
+            assert worst < 0.5, worst
             assert not all(t.done() for t in flood)  # 外の読みはまだ走っている間に返った
             rs = await asyncio.gather(*flood)
             assert any(x.status_code == 429 for x in rs)

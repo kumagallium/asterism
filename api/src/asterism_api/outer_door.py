@@ -37,6 +37,7 @@ import logging
 import os
 import sys
 import time
+import weakref
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
@@ -63,7 +64,10 @@ from asterism.store_role import (
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from rdflib.plugins.sparql.parser import parseQuery
-from rdflib.plugins.sparql.parserutils import CompValue
+
+from asterism_api.sparql_reader_child import KIND_OF as _KIND_OF
+from asterism_api.sparql_reader_child import TooComplex, walk_parts
+from asterism_api.sparql_readers import Parsed, ReaderSet, ReaderSets, ReaderUnavailable, ReadRefused
 
 logger = logging.getLogger(__name__)
 
@@ -77,12 +81,6 @@ _BUILT_AT: Final[str] = substrate.ASTERISM_NS + "builtAt"
 VOID_GRAPH: Final[str] = "https://kumagallium.github.io/asterism/graph/void/outer-door-empty"
 
 QUERY_KINDS: Final[tuple[str, ...]] = ("select", "ask", "construct", "describe")
-_KIND_OF = {
-    "SelectQuery": "select",
-    "AskQuery": "ask",
-    "ConstructQuery": "construct",
-    "DescribeQuery": "describe",
-}
 
 #: 問いの長さの上限（既定）。**呼び手で分ける**（読みの枠も別）。
 #:
@@ -99,6 +97,10 @@ DEFAULT_MAX_TOKENS_INTERNAL: Final[int] = 30_000
 #: 読みを走らせる専用のスレッドの数（同時に走る読みの数）と、待ってよい数。超えたら 429 の決まった形
 DEFAULT_PARSE_WORKERS: Final[int] = 2
 DEFAULT_PARSE_QUEUE: Final[int] = 8
+#: 読みの上限の時間（秒）。超えたら読みの子ごと止める。外から通す最悪の問い（長さの上限いっぱいの入れ子。実測で約 2.5〜5 秒）の
+#: 2 倍ほど。中の呼び手は、コードが作る大きい問い（実測で最大でも 0.1 秒未満）に、機械が遅い場合の余裕を足した値
+DEFAULT_PARSE_TIMEOUT_S: Final[float] = 10.0
+DEFAULT_PARSE_TIMEOUT_INTERNAL_S: Final[float] = 30.0
 #: 専用のスレッドのスタック（再帰の深い読みが落ちないように）と、そのための再帰の上限
 PARSE_STACK_BYTES: Final[int] = 256 * 1024 * 1024
 PARSE_RECURSION_LIMIT: Final[int] = 20_000
@@ -177,22 +179,10 @@ class QueryShape:
 
 def _walk(node: object, found: set[str]) -> None:
     """読み手が作った木を全部歩いて、部品の名前を集める（入れ子・EXISTS・部分問いの中も）。"""
-    stack: list[object] = [node]
-    seen = 0
-    while stack:
-        n = stack.pop()
-        seen += 1
-        if seen > 2_000_000:  # 病的な入力の保険
-            raise _bad("too_complex", "問いが複雑すぎます")
-        if isinstance(n, CompValue):
-            found.add(n.name)
-            stack.extend(n.values())
-        elif isinstance(n, dict):
-            stack.extend(n.values())
-        elif isinstance(n, (list, tuple, set, frozenset)):
-            stack.extend(n)
-        elif hasattr(n, "asList"):
-            stack.extend(n.asList())
+    try:
+        walk_parts(node, found)
+    except TooComplex as exc:  # 病的な入力の保険
+        raise _bad("too_complex", "問いが複雑すぎます") from exc
 
 
 def _canon_of(
@@ -295,9 +285,20 @@ class _ReadGuard:
 _GUARD = _ReadGuard()
 
 
+#: 開いている戸口（``reader_state`` が、読みの子の状態も合わせて見る）
+_DOORS: weakref.WeakSet[OuterDoor] = weakref.WeakSet()
+
+
 def reader_state() -> str:
-    """``/health`` に出す語（``ok``／``rebuilt``／``broken``）。例外の文字列は出さない。"""
-    return _GUARD.state
+    """``/health`` に出す語。例外の文字列は出さない。
+
+    ``ok``／``rebuilt``（作り直して戻った）／``broken``（作り直しても読めない）／``inline``（読みの子を
+    起こせない・設定で使わないので、プロセスの中で読んでいる）。複数あれば ``broken``＞``inline``＞``rebuilt``＞``ok``。"""
+    states = {_GUARD.state, *(d.reader_state() for d in list(_DOORS))}
+    for word in ("broken", "inline", "rebuilt"):
+        if word in states:
+            return word
+    return "ok"
 
 
 def _parse_raw(text: str) -> Any:
@@ -564,8 +565,39 @@ def dataset_clause_text(default: list[str], named: list[str]) -> str:
     return "".join(f"FROM <{g}>\n" for g in d) + "".join(f"FROM NAMED <{g}>\n" for g in n)
 
 
+def _inline_parse(text: str, internal: bool = False) -> Parsed:
+    """プロセスの中で読む（``_ReadGuard`` の錠つき）。読みの子へ頼らない道（検査・子を起こせないときの落ち先）。"""
+    parsed, kind, found = _parse(text, internal=internal)
+    try:
+        form = parsed[1]
+        got = form["datasetClause"] if "datasetClause" in form else []  # noqa: SIM401  CompValue.get は別物
+        got_d = [str(c["default"]) for c in got if "default" in c]
+        got_n = [str(c["named"]) for c in got if "named" in c]
+    except Exception as exc:
+        raise _bad("scope_failed", "読む範囲を問いに足せませんでした", status=400) from exc
+    return Parsed(kind=kind, service="ServiceGraphPattern" in found, default=got_d, named=got_n)
+
+
+def _refusal_of(reason: str) -> DoorError:
+    """読みの子が断った理由（決まった語）を、戸口の断る形にする。"""
+    if reason == "recursion":
+        return _bad("unreadable_query", "問いを読めませんでした")
+    if reason == "too_complex":
+        return _bad("too_complex", "問いが複雑すぎます")
+    if reason == "shape":
+        return _bad("scope_failed", "読む範囲を問いに足せませんでした", status=400)
+    if reason == "timeout":
+        return _bad("unreadable_query", "問いが重く、読み終えられませんでした。問いを短く、単純にしてください")
+    return _bad("unreadable_query", _UNREADABLE)
+
+
 def apply_scope(
-    query: str, shape: QueryShape, default: list[str], named: list[str], internal: bool = False
+    query: str,
+    shape: QueryShape,
+    default: list[str],
+    named: list[str],
+    internal: bool = False,
+    parser: Any = None,
 ) -> str:
     """正準形に範囲を足した文を作る。足したあとを ``rdflib`` で読み直し、(a) 種類が同じ (b) ``SERVICE`` が
     無い (c) データセットの節が、足した ``FROM``／``FROM NAMED`` とちょうど同じ、を確かめる。
@@ -581,15 +613,9 @@ def apply_scope(
     want_d = _iri_list(default) or [VOID_GRAPH]
     want_n = _iri_list(named) or [VOID_GRAPH]
     # rdflib で読むのは、この最終の文の 1 回だけ（読めなければ、呼び手の問いが読めない物）
-    parsed, kind, found = _parse(out, internal=internal)
-    try:
-        form = parsed[1]
-        got = form["datasetClause"] if "datasetClause" in form else []  # noqa: SIM401  CompValue.get は別物
-        got_d = [str(c["default"]) for c in got if "default" in c]
-        got_n = [str(c["named"]) for c in got if "named" in c]
-    except Exception as exc:
-        raise _bad("scope_failed", "読む範囲を問いに足せませんでした", status=400) from exc
-    if kind != shape.kind or "ServiceGraphPattern" in found or got_d != want_d or got_n != want_n:
+    # ``parser`` は文 → :class:`Parsed`（読みの子・または既定のプロセスの中の読み）。木は受け取らない
+    got = parser(out) if parser is not None else _inline_parse(out, internal)
+    if got.kind != shape.kind or got.service or got.default != want_d or got.named != want_n:
         raise _bad("scope_failed", "読む範囲を問いに足せませんでした", status=400)
     return out
 
@@ -744,6 +770,11 @@ class DoorSettings:
     parse_workers_internal: int = DEFAULT_PARSE_WORKERS
     parse_queue_internal: int = DEFAULT_PARSE_QUEUE
     max_depth: int = DEFAULT_MAX_DEPTH
+    #: 読みの上限の時間（秒）。超えたら読みの子ごと止める（外・中の呼び手で別）
+    parse_timeout_s: float = DEFAULT_PARSE_TIMEOUT_S
+    parse_timeout_internal_s: float = DEFAULT_PARSE_TIMEOUT_INTERNAL_S
+    #: ``True`` なら、読みの子を使わずプロセスの中で読む（錠つき。子を起こせない環境の逃げ道。``/health`` は ``inline``）
+    parse_in_process: bool = False
     #: 外側の Oxigraph の ``--timeout-s`` と同じ値（これ以上走ったら切れた物と見る）
     upstream_timeout_s: float = DEFAULT_UPSTREAM_TIMEOUT_S
 
@@ -778,6 +809,12 @@ class DoorSettings:
                 _num("ASTERISM_OUTER_DOOR_PARSE_QUEUE_INTERNAL", DEFAULT_PARSE_QUEUE)
             ),
             max_depth=int(_num("ASTERISM_OUTER_DOOR_MAX_DEPTH", DEFAULT_MAX_DEPTH)),
+            parse_timeout_s=_num("ASTERISM_OUTER_DOOR_PARSE_TIMEOUT_S", DEFAULT_PARSE_TIMEOUT_S),
+            parse_timeout_internal_s=_num(
+                "ASTERISM_OUTER_DOOR_PARSE_TIMEOUT_INTERNAL_S", DEFAULT_PARSE_TIMEOUT_INTERNAL_S
+            ),
+            parse_in_process=(e.get("ASTERISM_OUTER_DOOR_PARSE_IN_PROCESS", "") or "").strip().lower()
+            in ("1", "true", "yes"),
             upstream_timeout_s=_num("ASTERISM_OUTER_DOOR_UPSTREAM_TIMEOUT_S", DEFAULT_UPSTREAM_TIMEOUT_S),
         )
 
@@ -875,6 +912,20 @@ def _set_exc(fut: Any, exc: BaseException) -> None:
         fut.set_exception(exc)
 
 
+def _make_readers(settings: DoorSettings) -> tuple[ReaderSets, bool]:
+    """読みの子の集まりを作る。``(集まり, この戸口が持ち主か)``。子の数は読みの専用スレッドの数と同じ
+    （スレッド 1 本に子 1 つ）。検査は、これを差し替えて、プロセスで 1 組を使い回す（持ち主にしない）。"""
+    return (
+        ReaderSets(
+            ReaderSet(settings.parse_workers, timeout_s=settings.parse_timeout_s, name="external"),
+            ReaderSet(
+                settings.parse_workers_internal, timeout_s=settings.parse_timeout_internal_s, name="internal"
+            ),
+        ),
+        True,
+    )
+
+
 class OuterDoor:
     """外側を、範囲つきで読む。戸口の route・``/api/sparql``・``/describe``・アプリ内 MCP が共有する。"""
 
@@ -904,10 +955,36 @@ class OuterDoor:
         self._pool = _ParsePool(settings.parse_workers, settings.parse_queue)
         self._pool_internal = _ParsePool(settings.parse_workers_internal, settings.parse_queue_internal)
         self._active_internal = 0
+        # 読みは別のプロセス（子）で。外の呼び手用と中の呼び手用は別の集まり（外が全部ふさがっても、中の子は空く）。
+        # 子は最初の読みのときに起こす（使わない戸口は、子も持たない）
+        self._readers: ReaderSets | None = None
+        self._owns_readers = False
+        if not settings.parse_in_process:
+            self._readers, self._owns_readers = _make_readers(settings)
+        _DOORS.add(self)
+
+    def reader_state(self) -> str:
+        if self._readers is None:
+            return "inline"
+        return self._readers.state()
+
+    def _read(self, text: str, internal: bool) -> Parsed:
+        """最終の文を読む（読みの専用スレッドから呼ぶ）。子で読む。子を使えなければ、プロセスの中で読む。"""
+        if self._readers is not None:
+            try:
+                return self._readers.of(internal).parse(text)
+            except ReaderUnavailable:
+                pass  # 止まるより待ちが延びる方を選ぶ（錠つきの読み）
+            except ReadRefused as exc:
+                raise _refusal_of(exc.reason) from exc
+        return _inline_parse(text, internal)
 
     async def aclose(self) -> None:
+        _DOORS.discard(self)
         self._pool.close()
         self._pool_internal.close()
+        if self._owns_readers and self._readers is not None:
+            self._readers.close()
         if self._owns and self._client is not None:
             await self._client.aclose()
 
@@ -1005,7 +1082,9 @@ class OuterDoor:
                 default = list(dict.fromkeys(shape.user_default or ()))
                 named = list(dict.fromkeys(shape.user_named or ()))
             # 範囲を足して読み直す（rdflib の読みはここだけ・専用のスレッドで走らせる）
-            scoped = await pool.run(apply_scope, text, shape, default, named, internal)
+            scoped = await pool.run(
+                apply_scope, text, shape, default, named, internal, lambda t: self._read(t, internal)
+            )
             return await self._send(scoped, shape, accept_ntriples=accept_ntriples)
         finally:
             if internal:

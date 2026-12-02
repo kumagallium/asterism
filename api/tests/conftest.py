@@ -59,16 +59,37 @@ def _warn_only_for_the_net_check_when_unspecified(
     monkeypatch.setattr(outer_netcheck, "UNSET_POLICY", lambda: outer_netcheck.POLICY_WARN)
 
 
+@pytest.fixture(scope="session")
+def _shared_reader_sets():  # noqa: ANN202
+    """公開データを読む子の集まりを、検査のプロセスで 1 組だけ使い回す（検査ごとに子を起こすと、全件の時間が
+    大きく延びる）。子の起動は最初の読みのとき。終わりに止める。"""
+    from asterism_api.sparql_readers import ReaderSet, ReaderSets
+
+    sets = ReaderSets(
+        ReaderSet(2, timeout_s=10.0, name="test-external"),
+        ReaderSet(2, timeout_s=30.0, name="test-internal"),
+    )
+    yield sets
+    sets.close()
+
+
 @pytest.fixture(autouse=True)
-def _fresh_sparql_reader_state() -> None:
+def _fresh_sparql_reader_state(
+    _shared_reader_sets, monkeypatch: pytest.MonkeyPatch  # noqa: ANN001
+) -> None:
     """公開データを読む部品の状態（``/health`` の ``sparql_reader``）は、プロセスに 1 つ。
 
     読み手をわざと壊す検査（``test_outer_door_parse_threads.py``）のあとに ``rebuilt`` が残り、
-    ``/health`` の形を確かめる別の検査が、走る順で落ちた。検査ごとに ``ok`` から始める。"""
+    ``/health`` の形を確かめる別の検査が、走る順で落ちた。検査ごとに ``ok`` から始める。
+    読みの子は、戸口の既定の作り方をこの 1 組に差し替える（持ち主にしないので ``aclose`` で止まらない）。
+    前の検査が子の状態を ``ok`` 以外にしていたら、子を捨てて、きれいな子から始める。"""
     from asterism_api import outer_door
 
+    monkeypatch.setattr(outer_door, "_make_readers", lambda settings: (_shared_reader_sets, False))
+    if _shared_reader_sets.state() != "ok":
+        _shared_reader_sets.discard_children()
+    _shared_reader_sets.reset_state()
     guard = outer_door._GUARD
     guard.state = "ok"
     guard.rebuilds = 0
     guard._last_rebuild = -1e9
-
