@@ -111,7 +111,7 @@ _MARK_WITHS = {"marking", "writing", "appending"}
 #: 印の関数を通らない書き手（``パス::関数名``）と、通らなくてよい理由。
 UNMARKED_ALLOWED: dict[str, str] = {
     "ingest/src/asterism/crosswalk_runtime.py::build_hub": "内側のハブの書き込み。ハブは外側へ写さず、外側で作り直す（札が MIRROR_HUB を触り、札を閉じるとき外側のハブを作り直す）。外側の口（OuterIO）が受けるときは印を置かない",
-    "ingest/src/asterism/crosswalk_runtime.py::remove_hub": "内側のハブの取り壊し。外側のハブは apply_removal で先に外し、あとで after_write で合わせる",
+    "ingest/src/asterism/crosswalk_runtime.py::_inner": "``remove_hub`` の内側のハブの取り壊し（外側のハブは ``detaching`` の中で先に外し、あとで after_write で合わせる）",
     "ingest/src/asterism/substrate.py::mark_graph_promoted": "旗の行（1 回の更新）。写す役が毎回、内側の旗を読み直して比べる。札が版を触った事を覚える",
     "ingest/src/asterism/watcher.py::process_csv": "既定のグラフへの書き込み（target が None の枝）は外側へ写さない。名前つきの枝は writing の中",
     "ingest/src/asterism/substrate.py::_set_control_iri": "同上（旗の行）",
@@ -299,3 +299,85 @@ def test_a_new_unmarked_writer_is_caught() -> None:
         "    await client.sparql_update('DROP GRAPH <https://x/graph/meta/ds>')\n"
     )
     assert find_unmarked_writers("ingest/src/asterism/l.py", lit) == ["ingest/src/asterism/l.py::l"]
+
+
+# ---------------------------------------------------------------------------
+# C. 消えた ID の控え: 回のグラフ・内側だけの索引のグラフへ書く関数（契約 §7.2）
+#    回のグラフは上の B（``RETIRED_RUN_BASE``・``new_run_graph``・``/graph/retired-run/``）が見る。
+#    索引のグラフは外側へ写さないので印は要らないが、書くのは ``retired_ids.py`` だけ。
+#    写す役（``outer_mirror.py``）は、内側へ書く口を持たない（書き手は api が注入する）。
+
+_INDEX_NAMES = {"INDEX_GRAPH"}
+_INDEX_LITERALS = ("retired-index",)
+RETIRED_WRITER_FILES = ("ingest/src/asterism/retired_ids.py",)
+
+
+def find_index_writers(path: str, text: str) -> list[str]:
+    """索引のグラフを指して書き込みの呼びを持つ関数（``パス::関数名``）。"""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    aliases = _import_aliases(tree)
+    out: list[str] = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        names = _names_in(fn, aliases)
+        has_lit = any(
+            isinstance(n, ast.Constant) and isinstance(n.value, str) and any(lit in n.value for lit in _INDEX_LITERALS)
+            for n in ast.walk(fn)
+        )
+        if not (names & _INDEX_NAMES or has_lit):
+            continue
+        if any(isinstance(c, ast.Call) and _call_name(c) in _WRITE_CALLS for c in ast.walk(fn)):
+            out.append(f"{path}::{fn.name}")
+    return out
+
+
+def test_the_retired_index_graph_is_written_only_by_retired_ids() -> None:
+    found: list[str] = []
+    for path, text in _read_sources().items():
+        if path.endswith("/test_outer_writers.py"):
+            continue
+        found += find_index_writers(path, text)
+    stray = sorted(f for f in found if not f.startswith(RETIRED_WRITER_FILES))
+    assert stray == [], f"索引のグラフへ書く関数は retired_ids.py に置く: {stray}"
+    assert found, "索引の書き手が見つからない（検査が空振りしている）"
+
+
+def test_a_new_index_writer_is_caught() -> None:
+    src = (
+        "async def sneaky(client):\n"
+        "    await client.sparql_update(f'INSERT DATA {{ GRAPH <{retired_ids.INDEX_GRAPH}> {{ <a> <b> <c> }} }}')\n"
+    )
+    assert find_index_writers("ingest/src/asterism/sneaky.py", src) == [
+        "ingest/src/asterism/sneaky.py::sneaky"
+    ]
+    lit = (
+        "async def lit(client):\n"
+        "    await client.sparql_update('DROP GRAPH <https://x/graph/retired-index>')\n"
+    )
+    assert find_index_writers("ingest/src/asterism/lit.py", lit) == ["ingest/src/asterism/lit.py::lit"]
+    read_only = (
+        "async def r(client):\n"
+        "    return await client.sparql_select(f'SELECT * WHERE {{ GRAPH <{INDEX_GRAPH}> {{ ?s ?p ?o }} }}')\n"
+    )
+    assert find_index_writers("ingest/src/asterism/r.py", read_only) == []
+
+
+def test_the_mirror_has_no_inner_write_door() -> None:
+    """写す役は、内側へ書く口を持たない（回の内側への書き込みは、api が注入する書き手を通る）。"""
+    text = (ROOT / "ingest/src/asterism/outer_mirror.py").read_text(encoding="utf-8")
+    tree = ast.parse(text)
+    bad: list[str] = []
+    for c in ast.walk(tree):
+        if (
+            isinstance(c, ast.Call)
+            and isinstance(c.func, ast.Attribute)
+            and c.func.attr in _WRITE_CALLS
+            and isinstance(c.func.value, ast.Attribute)
+            and c.func.value.attr == "inner"
+        ):
+            bad.append(f"line {c.lineno}")
+    assert bad == [], f"写す役が内側へ書いている: {bad}"

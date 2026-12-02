@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import contextlib
+
 import pytest
 from conftest import _Proc
 from outer_world import EX, Stores, build_world, lit, make_stores, publish, put, toy_hub_builder
@@ -30,6 +32,11 @@ class FailMirror:
 
     async def apply_removal(self, update: str, graphs=()) -> None:  # type: ignore[no-untyped-def]
         raise OuterWithdrawError("outer down")
+
+    @contextlib.asynccontextmanager
+    async def detaching(self, update: str, graphs=()):  # type: ignore[no-untyped-def]
+        raise OuterWithdrawError("outer down")
+        yield
 
     async def ensure_reachable(self) -> None:
         raise OuterWithdrawError("outer down")
@@ -280,6 +287,11 @@ async def test_role_and_provenance_updates_send_only_the_removal_first(tmp_path)
     class _M:
         async def apply_removal(self, update: str, graphs=()) -> None:  # type: ignore[no-untyped-def]
             seen.append(update)
+
+        @contextlib.asynccontextmanager
+        async def detaching(self, update: str, graphs=()):  # type: ignore[no-untyped-def]
+            seen.append(update)
+            yield
 
         async def sync_after(self, graphs=(), *, hub: bool = False) -> None:  # type: ignore[no-untyped-def]
             return None

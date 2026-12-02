@@ -470,6 +470,13 @@ async def run_key_count(reader: Any, graph: str) -> int:
     return int(rows[0]["c"]["value"]) if rows else 0
 
 
+async def index_forget(client: Any, dataset_key: str) -> None:
+    """索引の行を消す（片付けた回の分）。"""
+    await client.sparql_update(
+        f"DELETE WHERE {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> <{P_RUN}> ?o }} }}"
+    )
+
+
 async def index_entries(reader: Any) -> dict[str, str]:
     """索引の全部（鍵 → 回のグラフ）。"""
     data = await reader.sparql_select(
@@ -514,7 +521,5 @@ async def resolve_pending(client: Any) -> dict[str, list[str]]:
             await drop_run(client, r.graph)
             out["dropped" if verdict == "drop" else "rebuilt"].append(r.graph)
         if key is not None:
-            await client.sparql_update(
-                f"DELETE WHERE {{ GRAPH <{INDEX_GRAPH}> {{ <{key}> <{P_RUN}> ?o }} }}"
-            )
+            await index_forget(client, key)
     return out

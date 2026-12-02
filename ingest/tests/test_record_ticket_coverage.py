@@ -52,6 +52,10 @@ ALLOWED_WITHOUT_TICKET: dict[tuple[str, str], str] = {
         "remove_hub",
     ): "ハブのグラフと旗の取り壊し。ハブは線でも版でもなく、置かれているかの写しに載らない",
     (
+        "ingest/src/asterism/crosswalk_runtime.py",
+        "_inner",
+    ): "``remove_hub`` の内側の取り壊し（同上）",
+    (
         "ingest/src/asterism/outer_mirror.py",
         "_flip_control",
     ): "外側の旗の切り替え。外側へ書くのは写す役だけ。内側の物は何も書かない（置かれているかの写しに載らない）",

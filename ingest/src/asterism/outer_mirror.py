@@ -1523,6 +1523,20 @@ class OuterMirror:
         out |= {g for g in names if g.startswith(substrate.ONTOLOGY_GRAPH_BASE)}
         return sorted(g for g in out if g in names)
 
+    async def _ids_in(self, graphs: Iterable[str]) -> set[str]:
+        """グラフ群の IRI の全部（主語・目的語）。小さいグラフ（線・ハブ・ontology）の候補の絞りに使う。"""
+        gl = sorted(set(graphs))
+        out: set[str] = set()
+        if not gl:
+            return out
+        gvals = " ".join(f"<{g}>" for g in gl)
+        for pat in ("?i ?p ?o", "?s ?p ?i"):
+            data = await self.outer.sparql_select(
+                f"SELECT DISTINCT ?i WHERE {{ VALUES ?g {{ {gvals} }} GRAPH ?g {{ {pat} }} FILTER(isIRI(?i)) }}"
+            )
+            out.update(b["i"]["value"] for b in _bindings(data))
+        return out
+
     async def _lost_ids(self, old: list[str], keep: list[str]) -> tuple[set[str], set[str]]:
         """``old`` で引けて、``keep`` では引けない ID（主語＝データが在った／目的語だけ＝指していただけ）。"""
         if not old:
@@ -1668,28 +1682,6 @@ class OuterMirror:
     def _bookkeeping(self) -> set[str]:
         return {substrate.CONTROL_GRAPH_IRI, STORE_ROLE_GRAPH, OUTER_SYNCED_GRAPH, OUTER_BUILT_GRAPH}
 
-    async def _describable(self, exclude_key: str | None = None) -> list[str]:
-        """外側で、``/describe`` が引けるグラフ（旗の立った版・ハブ・線・語彙・目録・ontology・meta・moved）。
-        帳簿のグラフ・仮のグラフ・回のグラフ・旗の無い版の本体は入れない。"""
-        names = await self._outer_graph_names()
-        ctl = await self._outer_control()
-        live = {
-            (lg or key)
-            for key, lg in ctl.items()
-            if not substrate.is_hub_graph(key) and key != exclude_key
-        }
-        bk = self._bookkeeping()
-        out: list[str] = []
-        for g in sorted(names):
-            if g in bk or g.startswith(OUTER_TMP_BASE) or g.startswith(retired_ids.RETIRED_RUN_BASE):
-                continue
-            if g.startswith(substrate.CANONICAL_GRAPH_BASE):
-                if substrate.is_hub_graph(g) or g in live:
-                    out.append(g)
-                continue
-            out.append(g)
-        return out
-
     async def _iris_of(self, graphs: Iterable[str]) -> tuple[set[str], set[str]]:
         """グラフ群の IRI を、主語（その ID のデータが在る）と、目的語だけ（指されているだけ）に分ける。"""
         held: set[str] = set()
@@ -1783,8 +1775,13 @@ class OuterMirror:
         gone += sorted(h for h in ctl if substrate.is_hub_graph(h))
         if substrate.ALIGNMENT_GRAPH in outer_names:
             gone.append(substrate.ALIGNMENT_GRAPH)
-        # ① 回を、内側へ書きかけで書く（候補は上位集合）
-        held, pointed = await self._iris_of(gone)
+        # ① 回を、内側へ書きかけで書く。候補は、外す版・定義・線・ハブの ID のうち、ほかのデータセットの
+        #    版・定義で引ける物を除いた物（線とハブは作り直したあとでないと分からないので、全部を候補にする
+        #    ＝上位集合。あとの ④ で、メモリの上で絞る）
+        scope0 = await self._scope_graphs(ctl, outer_names)
+        gone_set = set(gone)
+        keep0 = [g for g in scope0 if g not in gone_set]
+        held, pointed = await self._lost_ids(gone, keep0)
         run = await job.write_run(held, pointed)
         await job.index_set(key, run)
         await self._cp("retire-1-after-inner-run")
@@ -1819,16 +1816,19 @@ class OuterMirror:
         hub_plan.hubs = sorted(k for k in out_ctl if substrate.is_hub_graph(k))
         await self._rebuild_hubs(hub_plan, SyncResult(), only=hub_plan.hubs, gate=False)
         await self._cp("retire-3-after-rebuild")
-        # ④ いま引ける候補を、回から外す（外側の今の姿で決める）
-        still = await self._retrievable(held | pointed, await self._describable(exclude_key=key))
-        keep_h, keep_p = held - still, pointed - still
+        # ④ いま引ける候補を、回から外す。作り直した線とハブ（と ontology）の ID を外側から読んで、メモリの
+        #    候補と突き合わせる（版の本体は旗が無く、ほかのデータセットの物は ① で除いてある）
+        ctl_after = await self._outer_control()
+        names_after = await self._outer_graph_names()
+        rebuilt = [
+            k
+            for k in ctl_after
+            if (substrate.is_hub_graph(k) or k == substrate.ALIGNMENT_GRAPH) and k in names_after
+        ]
+        still = (await self._ids_in(rebuilt)) & (held | pointed)
         if still:
-            new = await job.write_run(keep_h, keep_p)
-            await job.index_set(key, new)
-            await self._copy_run(new)
-            await job.drop_run(run)
-            await self._drop_outer_run(run)
-            run = new
+            await job.drop_keys(run, still)
+            await self._copy_run(run)
         await self._cp("retire-4-after-narrow")
         return run
 

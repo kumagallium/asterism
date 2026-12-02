@@ -233,7 +233,7 @@ def test_a_failure_while_removing_a_line_never_answers_a_false_410(booted, point
             raise RuntimeError("injected")
 
     mirror.checkpoint = boom
-    with pytest.raises(Exception):  # noqa: B017, PT011
+    with pytest.raises(Exception):  # noqa: B017
         _remove_line(client)
     mirror.checkpoint = None
     # 内側の線は外れていない。外側は元へ戻り、回は残らない
@@ -253,7 +253,7 @@ def test_the_inner_write_failing_after_the_outer_removal_restores_the_line(boote
             raise RuntimeError("injected")
 
     mirror.checkpoint = boom
-    with pytest.raises(Exception):  # noqa: B017, PT011
+    with pytest.raises(Exception):  # noqa: B017
         _remove_line(client)
     mirror.checkpoint = None
     assert _status(client, node) == 200 and _runs(outer) == {}
@@ -355,3 +355,179 @@ def test_waiting_for_the_mirror_lock_too_long_fails_the_withdrawal(booted) -> No
     for bad in ("口", "札", "控え", "door", "ticket"):
         assert bad not in r.text
     assert _status(client, P1) == 200 and _runs(inner) == {}
+
+
+# ---------------------------------------------------------------------------
+# 書きかけの回が外側に在る時点で、データが在る ID は実際に 200（§7.7・§7.8）
+
+
+def test_ids_that_still_have_data_answer_200_while_a_pending_run_lists_them(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    """2 つのデータセットが p/1 を持つ。1 つ目の取り下げの各地点で止めて、/describe を実際に叩く。
+    p/1（2 つ目にも在る）は 200・1 つ目だけの p/2 は、旗が外れたあと 503（書きかけ）・外れる前は 200。"""
+    from tests.test_retired_lifecycle import _seed_second
+
+    inner, outer = real_pair
+    did1, _k1, _vg1 = _seed(tmp_path, inner, store="promoted")
+    _seed_second(tmp_path, inner)
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        _wait_outer_built(outer)
+        mirror = client.app.state.outer_mirror  # type: ignore[attr-defined]
+        asgi = httpx.ASGITransport(app=client.app)
+        seen: dict[str, tuple[int, int, dict[str, str]]] = {}
+
+        async def probe(name: str) -> None:
+            if not name.startswith("retire-"):
+                return
+            async with httpx.AsyncClient(transport=asgi, base_url="http://t") as c:
+                a = (await c.get("/describe", params={"iri": P1})).status_code
+                b = (await c.get("/describe", params={"iri": P2})).status_code
+            seen[name] = (a, b, _runs(outer))
+
+        mirror.checkpoint = probe
+        assert client.post(f"/api/datasets/{did1}/retract", headers=_AUTH).status_code == 200
+        mirror.checkpoint = None
+        for name in ("retire-1-after-inner-run", "retire-2-after-outer-run"):
+            assert seen[name][:2] == (200, 200), name
+        for name in ("retire-2-after-flag", "retire-3-after-rebuild", "retire-4-after-narrow"):
+            a, b, runs = seen[name]
+            assert a == 200 and b == 503, (name, a, b)  # データが在る ID は 503 にならない
+            assert "pending" in runs.values()
+        assert _status(client, P1) == 200 and _status(client, P2) == 410
+
+
+def test_a_pending_run_left_by_a_failed_restore_never_hides_data_that_exists(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    """失敗のあと、外側を戻す合わせも失敗して、書きかけの回が残る。データが在る ID（p/1）は 200・
+    消えた ID（p/2）は 503（偽の 410 にも 404 にもならない）。次の合わせで直る。"""
+    from tests.test_retired_lifecycle import _seed_second
+
+    inner, outer = real_pair
+    did1, _k1, _vg1 = _seed(tmp_path, inner, store="promoted")
+    _seed_second(tmp_path, inner)
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        _wait_outer_built(outer)
+        mirror = client.app.state.outer_mirror  # type: ignore[attr-defined]
+
+        def boom(name: str) -> None:
+            if name in ("retire-4-after-narrow", "before-flip"):
+                raise RuntimeError("injected")
+
+        mirror.checkpoint = boom
+        r = client.post(f"/api/datasets/{did1}/retract", headers=_AUTH)
+        mirror.checkpoint = None
+        assert r.status_code >= 400
+        assert "pending" in _runs(outer).values()
+        assert _status(client, P1) == 200 and _status(client, P2) == 503
+        _sync(client)  # 外側が内側（公開のまま）へ戻る
+        assert _status(client, P2) == 200
+
+
+# ---------------------------------------------------------------------------
+# 削除の中の根拠の外しは、削除の回と同じ 1 つの回
+
+
+SENT = f"{EX}sentence/1"
+
+
+def test_delete_with_evidence_removal_leaves_one_run(booted) -> None:  # type: ignore[no-untyped-def]
+    client, inner, outer, did, _key, vg1 = booted
+    inner.update(
+        f"INSERT DATA {{ GRAPH <{vg1}> {{ <{SENT}> a <http://purl.org/spar/doco/Sentence> }} }}"
+    )
+
+    async def line() -> None:
+        c = OxigraphClient(OxigraphConfig(base_url=inner.url))
+        try:
+            await crosswalk_runtime.assert_alignment(
+                c, A_TERM, B_TERM, "lowers", at="2026-10-20T00:00:00+00:00", drafted_by="human",
+                evidence=[SENT], ticket=rt.RecordTicket(kind=rt.TICKET_MACHINE, entry=rt.ENTRY_TEST),
+            )
+        finally:
+            await c.aclose()
+
+    asyncio.run(line())
+    _sync(client)
+    assert _status(client, SENT) == 200
+    r = client.delete(f"/api/datasets/{did}?force=true", headers=_AUTH)
+    assert r.status_code == 200, r.text
+    # 根拠の外し（線のグラフの更新）は、削除の回に入る。回は 1 つ・種類は削除した
+    assert len(_runs(inner)) == 1 and _kinds(inner) == {"deleted"}
+    assert list(_runs(outer).values()) == ["settled"]
+    assert _status(client, SENT) == 410 and _status(client, P1) == 410
+    assert _status(client, A_TERM) == 200  # 線そのものは残る
+
+
+# ---------------------------------------------------------------------------
+# 起動時の片付け（書きかけの回が残ったまま起動する）
+
+_SECRET = "s" * 40
+
+
+def _prepare_secret(tmp: Path) -> bytes:
+    d = tmp / "data-root"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / "retired-id-secret"
+    f.write_text(_SECRET + "\n", encoding="utf-8")
+    f.chmod(0o600)
+    return _SECRET.encode()
+
+
+def _craft_pending(inner: Proc, secret: bytes, kind: str, iris: list[str], index_key: str | None) -> None:
+    async def go() -> None:
+        c = OxigraphClient(OxigraphConfig(base_url=inner.url))
+        try:
+            run = await retired_ids.write_run(
+                c, kind=kind, at="2026-06-04T00:00:00Z",
+                held=[retired_ids.key_of(secret, i) for i in iris], pointed=[],
+                fingerprint=retired_ids.fingerprint_of(secret), state=retired_ids.STATE_PENDING,
+            )
+            if index_key is not None:
+                await c.sparql_update(
+                    f"INSERT DATA {{ GRAPH <{retired_ids.INDEX_GRAPH}> {{ <{index_key}> <{retired_ids.P_RUN}> <{run}> }} }}"
+                )
+        finally:
+            await c.aclose()
+
+    asyncio.run(go())
+
+
+def test_startup_drops_a_pending_run_when_the_inner_dataset_is_still_published(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    inner, outer = real_pair
+    _did, key, _vg = _seed(tmp_path, inner, store="promoted")
+    secret = _prepare_secret(tmp_path)
+    _craft_pending(inner, secret, retired_ids.KIND_WITHDRAWN, [P1, P2], key)
+    assert list(_runs(inner).values()) == ["pending"]
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        _wait_outer_built(outer)
+        assert _runs(inner) == {} and _runs(outer) == {}
+        assert _status(client, P1) == 200 and _status(client, P2) == 200
+
+
+def test_startup_settles_a_pending_run_when_the_inner_dataset_is_withdrawn(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    inner, outer = real_pair
+    _did, key, _vg = _seed(tmp_path, inner, store="retracted")
+    secret = _prepare_secret(tmp_path)
+    _craft_pending(inner, secret, retired_ids.KIND_WITHDRAWN, [P1], key)
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        _wait_outer_built(outer)
+        assert list(_runs(inner).values()) == ["settled"] and list(_runs(outer).values()) == ["settled"]
+        assert _status(client, P1) == 410 and _status(client, P2) == 410
+
+
+def test_startup_settles_a_pending_replaced_run(tmp_path: Path, real_pair: tuple[Proc, Proc]) -> None:
+    inner, outer = real_pair
+    _seed(tmp_path, inner, store="promoted")
+    secret = _prepare_secret(tmp_path)
+    gone = f"{EX}p/gone"
+    _craft_pending(inner, secret, retired_ids.KIND_REPLACED, [gone], None)
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        _wait_outer_built(outer)
+        assert list(_runs(inner).values()) == ["settled"] and list(_runs(outer).values()) == ["settled"]
+        assert _status(client, gone) == 410 and _status(client, P1) == 200
