@@ -9,8 +9,8 @@ import json
 from pathlib import Path
 
 import pytest
-from asterism import retired_ids, substrate
 from asterism import record_ticket as rt
+from asterism import retired_ids, substrate
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from fastapi.testclient import TestClient
 

@@ -37,7 +37,6 @@ from asterism_api.main import build_app
 from tests.outer_real import Proc
 from tests.test_outer_startup import EX, _promoted_in, _seed, _settings, _wait_outer_built
 from tests.test_retired_replace_detach import (
-    _runs,
     A_TERM,
     B_TERM,
     P1,
@@ -46,6 +45,7 @@ from tests.test_retired_replace_detach import (
     SENT,
     _publish,
     _remove_line,
+    _runs,
     _with_line,
 )
 
