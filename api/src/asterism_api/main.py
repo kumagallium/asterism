@@ -179,6 +179,7 @@ from asterism_api import (
     staging,
     togomcp_sync,
 )
+from asterism_api import process_lock as process_lock_mod
 from asterism_api import read_keys as read_keys_mod
 from asterism_api import retired_secret as retired_secret_mod
 from asterism_api import usage as usage_ledger
@@ -6281,6 +6282,21 @@ def build_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """サーバの形の本物の起動は、同じデータの根で 1 つのプロセスだけ（ADR §17.13）。
+        握れなければ起動を失敗にする。デスクトップ（単一ユーザー・差し込みのストア）は、
+        ストア自身の排他とポートが 2 つ目を断るので対象外。"""
+        plock = None
+        if oxigraph_client is None and not cfg.single_user and cfg.data_root is not None:
+            plock = process_lock_mod.acquire(cfg.data_root)
+        try:
+            async with _lifespan_body(app):
+                yield
+        finally:
+            if plock is not None:
+                plock.release()
+
+    @asynccontextmanager
+    async def _lifespan_body(app: FastAPI) -> AsyncIterator[None]:
         startup_fixes.clear()
         # 本物の起動（URL からストアのクライアントを作る形）で、サーバの形なのに鍵が未設定なら、
         # 起動を失敗にする（P0 Step 4c・C16）。`asterism-api` を通らない起こし方
