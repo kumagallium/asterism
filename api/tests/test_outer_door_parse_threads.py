@@ -214,11 +214,11 @@ def test_each_public_door_still_answers_after_the_reader_is_hammered(
 
     monkeypatch.setattr(od._ReadGuard, "MIN_REBUILD_INTERVAL_S", 0.0, raising=False)
     monkeypatch.setenv("ASTERISM_EXPOSE_RAW_SPARQL", "1")
-    if inline:
-        monkeypatch.setenv("ASTERISM_OUTER_DOOR_PARSE_IN_PROCESS", "1")
     q = "SELECT ?s ?n WHERE { GRAPH ?g { ?s ?p ?n } }"
     try:
         with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as c:
+            if inline:  # 読みの子を使わず、プロセスの中（錠つき）で読む逃げ道
+                monkeypatch.setattr(c.app.state.outer_door, "_readers", None)
             _break_the_reader()
             if door == "/outer/query":
                 r = c.post("/outer/query", content=q, headers={"Content-Type": "application/sparql-query"})
@@ -255,10 +255,10 @@ def test_a_second_break_right_after_a_rebuild_is_recovered_too(
 
     monkeypatch.setattr(od._ReadGuard, "MIN_REBUILD_INTERVAL_S", 0.0, raising=False)
     monkeypatch.setenv("ASTERISM_EXPOSE_RAW_SPARQL", "1")
-    monkeypatch.setenv("ASTERISM_OUTER_DOOR_PARSE_IN_PROCESS", "1")  # プロセスの中の読み（錠つき）の検査
     q = "SELECT ?s ?n WHERE { GRAPH ?g { ?s ?p ?n } }"
     try:
         with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as c:
+            monkeypatch.setattr(c.app.state.outer_door, "_readers", None)  # プロセスの中の読み（錠つき）の検査
             _break_the_reader()
             r = c.post("/outer/query", content=q, headers={"Content-Type": "application/sparql-query"})
             assert r.status_code == 200 and "public thing" in r.text

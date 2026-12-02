@@ -53,7 +53,7 @@ def _alive(pid: int) -> bool:
         return True
     # ゾンビ（親が wait していない終わった子）は居ないものとして数える
     st = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
-    return bool(st) and not st.startswith("Z")
+    return not st.startswith("Z")  # ps が取れなかったとき（空）は、kill が通ったので居るとみなす
 
 
 def _wait_gone(pids: list[int], within_s: float) -> float:
