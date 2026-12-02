@@ -204,18 +204,129 @@ def _canon_of(
         raise _bad(exc.code, exc.message) from exc
 
 
-def _parse(text: str) -> tuple[Any, str | None, set[str]]:
-    """``rdflib`` で読む。``(木, 種類, 部品の名前)``。読めなければ :class:`DoorError`。"""
+class _ReadGuard:
+    """rdflib（pyparsing）の SPARQL の読みを、プロセスの中で**同時に 1 本だけ**にする錠と、壊れの手当て。
+
+    pyparsing の読みは、スレッドをまたいで安全ではない（動作の引数の数を確かめる内部の状態が、同時の読みで
+    壊れ、以後ずっと同じ型エラーで読めなくなる。初期化のあとも同じ）。読みの専用スレッドは枠ごとに複数在る
+    ので、錠は全枠で 1 つ。アプリの中の呼び手を先に通す（外の重い問いの間、中の呼び手を永く待たせない）。
+    壊れが起きたら（決まった読める問いが読めない）、読み手のモジュールを作り直して 1 回だけ読み直す。
+    """
+
+    #: いつでも読める問い（壊れの見張り用）
+    CANARY: Final[str] = "SELECT ?s WHERE { ?s ?p ?o } LIMIT 1"
+
+    def __init__(self) -> None:
+        import threading
+
+        self._cond = threading.Condition()
+        self._held = False
+        self._waiting_internal = 0
+        #: ok | rebuilt（作り直して戻った）| broken（作り直しても読めない）
+        self.state = "ok"
+        self.rebuilds = 0
+
+    def acquire(self, internal: bool) -> None:
+        with self._cond:
+            if internal:
+                self._waiting_internal += 1
+                try:
+                    while self._held:
+                        self._cond.wait()
+                finally:
+                    self._waiting_internal -= 1
+            else:
+                while self._held or self._waiting_internal:
+                    self._cond.wait()
+            self._held = True
+
+    def release(self) -> None:
+        with self._cond:
+            self._held = False
+            self._cond.notify_all()
+
+    def healthy(self) -> bool:
+        import rdflib.plugins.sparql.parser as _p
+
+        try:
+            # 呼び手の問いの読みとは別の入口で読む（読みの回数を増やさない）
+            _p.parseQuery(self.CANARY)
+        except Exception:
+            return False
+        return True
+
+    def rebuild(self) -> bool:
+        """読み手（rdflib の SPARQL の文法）を作り直す。錠を持っている間に呼ぶ。"""
+        import importlib
+
+        import rdflib.plugins.sparql.parser as _p
+
+        try:
+            importlib.reload(_p)
+        except Exception:
+            self.state = "broken"
+            return False
+        self.rebuilds += 1
+        if self.healthy():
+            self.state = "rebuilt"
+            return True
+        self.state = "broken"
+        return False
+
+
+_GUARD = _ReadGuard()
+
+
+def reader_state() -> str:
+    """``/health`` に出す語（``ok``／``rebuilt``／``broken``）。例外の文字列は出さない。"""
+    return _GUARD.state
+
+
+def _parse_raw(text: str) -> Any:
+    return parseQuery(text)
+
+
+def _parse(text: str, *, internal: bool = False) -> tuple[Any, str | None, set[str]]:
+    """``rdflib`` で読む。``(木, 種類, 部品の名前)``。読めなければ :class:`DoorError`。
+
+    読みは、プロセスの中で同時に 1 本だけ（``_ReadGuard``）。"""
+    import pyparsing
+
+    parsed: Any = None
+    err: BaseException | None = None
+    _GUARD.acquire(internal)
     try:
-        parsed = parseQuery(text)
-    except RecursionError as exc:
-        raise _bad("unreadable_query", "問いを読めませんでした") from exc
-    except Exception as exc:
-        # 読めない・更新・複数の文は、ここで落ちる
+        if _GUARD.state == "broken":
+            _GUARD.rebuild()  # 次の読みで、作り直しを試す（戻れば state は rebuilt）
+        for attempt in (0, 1):
+            try:
+                parsed = _parse_raw(text)
+                err = None
+                break
+            except RecursionError as exc:
+                err = exc
+                break
+            except pyparsing.ParseBaseException as exc:
+                # 読めない・更新・複数の文は、ここで落ちる（読み手の壊れではない）
+                err = exc
+                break
+            except Exception as exc:
+                err = exc
+                # 文法の不具合ではない種類の失敗。読み手が壊れていないか、決まった問いで確かめる
+                if attempt == 0 and not _GUARD.healthy() and _GUARD.rebuild():
+                    continue
+                if _GUARD.state == "ok" and not _GUARD.healthy():
+                    _GUARD.state = "broken"
+                break
+    finally:
+        _GUARD.release()
+    if isinstance(err, RecursionError):
+        raise _bad("unreadable_query", "問いを読めませんでした") from err
+    if err is not None:
         raise _bad(
             "unreadable_query",
             "読めない問いです。読むだけの問い（SELECT／ASK／CONSTRUCT／DESCRIBE）を 1 つだけ送ってください",
-        ) from exc
+        ) from err
     found: set[str] = set()
     _walk(parsed, found)
     return parsed, _KIND_OF.get(getattr(parsed[1], "name", "")), found
@@ -432,7 +543,9 @@ def dataset_clause_text(default: list[str], named: list[str]) -> str:
     return "".join(f"FROM <{g}>\n" for g in d) + "".join(f"FROM NAMED <{g}>\n" for g in n)
 
 
-def apply_scope(query: str, shape: QueryShape, default: list[str], named: list[str]) -> str:
+def apply_scope(
+    query: str, shape: QueryShape, default: list[str], named: list[str], internal: bool = False
+) -> str:
     """正準形に範囲を足した文を作る。足したあとを ``rdflib`` で読み直し、(a) 種類が同じ (b) ``SERVICE`` が
     無い (c) データセットの節が、足した ``FROM``／``FROM NAMED`` とちょうど同じ、を確かめる。
     どれかが外れたら :class:`DoorError`（送らない・素通しの fallback は無い）。**送る文はこの戻り値だけ。**"""
@@ -447,7 +560,7 @@ def apply_scope(query: str, shape: QueryShape, default: list[str], named: list[s
     want_d = _iri_list(default) or [VOID_GRAPH]
     want_n = _iri_list(named) or [VOID_GRAPH]
     # rdflib で読むのは、この最終の文の 1 回だけ（読めなければ、呼び手の問いが読めない物）
-    parsed, kind, found = _parse(out)
+    parsed, kind, found = _parse(out, internal=internal)
     try:
         form = parsed[1]
         got = form["datasetClause"] if "datasetClause" in form else []  # noqa: SIM401  CompValue.get は別物
@@ -871,7 +984,7 @@ class OuterDoor:
                 default = list(dict.fromkeys(shape.user_default or ()))
                 named = list(dict.fromkeys(shape.user_named or ()))
             # 範囲を足して読み直す（rdflib の読みはここだけ・専用のスレッドで走らせる）
-            scoped = await pool.run(apply_scope, text, shape, default, named)
+            scoped = await pool.run(apply_scope, text, shape, default, named, internal)
             return await self._send(scoped, shape, accept_ntriples=accept_ntriples)
         finally:
             if internal:
