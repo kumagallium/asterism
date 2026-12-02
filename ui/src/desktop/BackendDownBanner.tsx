@@ -10,13 +10,19 @@
 
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { getBackendState, restartBackend, subscribeBackendState, type BackendState } from './backend'
+import {
+  getBackendState,
+  restartBackend,
+  restartFailureKey,
+  subscribeBackendState,
+  type BackendState,
+} from './backend'
 
 export function BackendDownBanner() {
   const { t } = useTranslation('settings')
   const [state, setState] = useState<BackendState>(() => getBackendState())
   const [restarting, setRestarting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ raw: string; key: ReturnType<typeof restartFailureKey> } | null>(null)
 
   useEffect(() => subscribeBackendState(setState), [])
 
@@ -28,7 +34,7 @@ export function BackendDownBanner() {
       window.location.reload()
     } catch (e) {
       setRestarting(false)
-      setError(e instanceof Error ? e.message : String(e))
+      setError({ raw: e instanceof Error ? e.message : String(e), key: restartFailureKey(e) })
     }
   }
 
@@ -43,9 +49,10 @@ export function BackendDownBanner() {
         </button>
       </span>
       {/* 生の Tauri/Rust エラー（英語）は本文に出さず title に退避する — UpdateBanner と同じ流儀。 */}
+      {/* 「すでに動いている」は、利用者が別の Asterism を終了すれば直る（ボタンは残す。押し直せる）。 */}
       {error && (
-        <span className="backend-down-banner-error" title={error}>
-          {t('backendDown.restartFailed')}
+        <span className="backend-down-banner-error" title={error.raw}>
+          {t(error.key)}
         </span>
       )}
     </div>

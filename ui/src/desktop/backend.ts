@@ -94,3 +94,20 @@ export async function restartBackend(): Promise<number> {
   const { invoke } = await import('@tauri-apps/api/core')
   return await invoke<number>('restart_backend')
 }
+
+/**
+ * 殻（Rust）の `restart_backend` が、新しいバックエンドがデータの置き場を握れなかった
+ * （ほかの Asterism がまだ動いている）ときに返す文字列。殻の `ALREADY_RUNNING_CODE` と同じ。
+ */
+export const ALREADY_RUNNING_CODE = 'already_running'
+
+/** 再起動の失敗が「アプリがすでに動いている」ためか。Tauri の Err は文字列で届く（Error のこともある）。 */
+export function isAlreadyRunning(e: unknown): boolean {
+  const text = e instanceof Error ? e.message : String(e)
+  return text.trim() === ALREADY_RUNNING_CODE
+}
+
+/** 再起動に失敗したときに画面へ出す文の鍵（settings の名前空間）。 */
+export function restartFailureKey(e: unknown): 'backendDown.alreadyRunning' | 'backendDown.restartFailed' {
+  return isAlreadyRunning(e) ? 'backendDown.alreadyRunning' : 'backendDown.restartFailed'
+}

@@ -153,7 +153,7 @@ def step5_sentences() -> dict[str, str]:
     """Step 5 で利用者に見える文の定数を集める（名前 → 文）。足したときは、ここに足す。"""
     from asterism import outer_errors, outer_mirror
 
-    from asterism_api import dataset_locks
+    from asterism_api import dataset_locks, process_lock
     from asterism_api import describe as describe_mod
 
     out: dict[str, str] = {
@@ -161,7 +161,22 @@ def step5_sentences() -> dict[str, str]:
         "outer_mirror.LOCK_WAIT_MESSAGE": outer_mirror.LOCK_WAIT_MESSAGE,
         "outer_mirror.NOT_CURRENT_MESSAGE": outer_mirror.NOT_CURRENT_MESSAGE,
         "dataset_locks.BUSY_MESSAGE": dataset_locks.BUSY_MESSAGE,
+        "process_lock.ALREADY_RUNNING_MESSAGE": process_lock.ALREADY_RUNNING_MESSAGE,
     }
+    # デスクトップの画面（殻・分割画面・UI）の「すでに動いています」の文。ja／en とも同じ文で、内部の名前を使わない
+    import json
+
+    for lang in ("ja", "en"):
+        settings = json.loads((REPO / f"ui/src/i18n/locales/{lang}/settings.json").read_text())
+        out[f"ui.backendDown.alreadyRunning[{lang}]"] = settings["backendDown"]["alreadyRunning"]
+    splash = (REPO / "desktop/splash/index.html").read_text()
+    for lang, m in zip(("ja", "en"), re.finditer(r"'card\.alreadyRunning':\s*'([^']+)'", splash), strict=True):
+        out[f"splash.card.alreadyRunning[{lang}]"] = m.group(1)
+    shell = (REPO / "desktop/src-tauri/src/lib.rs").read_text()
+    m = re.search(r'"menu\.alreadyRunning" => \{\s*if ja \{\s*"([^"]+)"\s*\} else \{\s*"([^"]+)"', shell)
+    assert m is not None, "殻の menu.alreadyRunning を集め損ねた"
+    out["shell.menu.alreadyRunning[ja]"] = m.group(1)
+    out["shell.menu.alreadyRunning[en]"] = m.group(2)
     for lang, text in describe_mod.CHECKING_SENTENCES.items():
         out[f"describe.CHECKING_SENTENCES[{lang}]"] = text
     for lang, table in describe_mod.RETIRED_SENTENCES.items():
@@ -180,10 +195,28 @@ def step5_sentences() -> dict[str, str]:
 def test_step5_sentences_have_no_short_internal_words() -> None:
     sentences = step5_sentences()
     assert "main.delete_unavailable" in sentences  # 集め損ねていない
-    assert len(sentences) >= 4 + 2 + 16 + 1
+    assert len(sentences) >= 4 + 2 + 16 + 1 + 1 + 2 + 2 + 2
     for name, text in sentences.items():
         for bad in (*SHORT_BANNED, "外側", "戸口", "写す役", "outer"):
+            if bad == "run":  # 「running」（動いている）は普通の語。内部の語としての「run」だけ断る
+                assert not re.search(r"\brun\b", text), (name, bad, text)
+                continue
             assert bad not in text, (name, bad, text)
+
+
+ALREADY_RUNNING_JA = "アプリがすでに動いています。開いている Asterism を終了してから、もう一度開いてください。"
+ALREADY_RUNNING_EN = "Asterism is already running. Quit the running Asterism, then open it again."
+
+
+def test_the_already_running_sentence_is_the_same_on_every_screen() -> None:
+    """殻のメニュー・分割画面・UI の 3 か所が、決めた文のまま（ja／en）。比喩・内部の名前を使わない。"""
+    sentences = step5_sentences()
+    for key in ("ui.backendDown.alreadyRunning", "splash.card.alreadyRunning", "shell.menu.alreadyRunning"):
+        ja = sentences[f"{key}[ja]"]
+        assert ja.rstrip("。") == ALREADY_RUNNING_JA.rstrip("。"), key
+        assert sentences[f"{key}[en]"].rstrip(".") == ALREADY_RUNNING_EN.rstrip("."), key
+        for bad in ("ロック", "印", "PID", "lock", "flock", "バックエンド", "backend", "プロセス", "process"):
+            assert bad not in ja + sentences[f"{key}[en]"], (key, bad)
 
 
 # ---------------------------------------------------------------------------

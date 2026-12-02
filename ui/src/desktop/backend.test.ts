@@ -8,8 +8,38 @@
 // 正しく読めること」の確認まで。down への遷移は backendState.test.ts の純粋関数テストが
 // 別途カバーしている。
 import { test, assert } from 'vitest'
-import { getBackendState } from './backend'
+import { ALREADY_RUNNING_CODE, getBackendState, isAlreadyRunning, restartFailureKey } from './backend'
+import ja from '../i18n/locales/ja/settings.json'
+import en from '../i18n/locales/en/settings.json'
 
 test('getBackendState はモジュールの現在値を返す（初期値は ok）', () => {
   assert.equal(getBackendState(), 'ok')
+})
+
+test('殻が already_running を返したときだけ、別の文の鍵を選ぶ', () => {
+  // 殻（desktop/src-tauri の ALREADY_RUNNING_CODE）と同じ文字列。どちらかだけ変えると、画面が別の文に落ちる
+  assert.equal(ALREADY_RUNNING_CODE, 'already_running')
+  // Tauri の Err は文字列で届く
+  assert.equal(restartFailureKey(ALREADY_RUNNING_CODE), 'backendDown.alreadyRunning')
+  assert.equal(restartFailureKey(`${ALREADY_RUNNING_CODE}\n`), 'backendDown.alreadyRunning')
+  assert.equal(restartFailureKey(new Error(ALREADY_RUNNING_CODE)), 'backendDown.alreadyRunning')
+  // ほかの失敗は、いつもの文
+  assert.equal(restartFailureKey('port 8765 is held by another program'), 'backendDown.restartFailed')
+  assert.equal(restartFailureKey('no backend runtime found'), 'backendDown.restartFailed')
+  assert.equal(restartFailureKey(new Error('boom')), 'backendDown.restartFailed')
+  assert.equal(isAlreadyRunning('not already_running at all'), false)
+})
+
+test('「すでに動いています」の文（ja／en）は決めた文のまま・内部の名前を使わない', () => {
+  assert.equal(
+    ja.backendDown.alreadyRunning,
+    'アプリがすでに動いています。開いている Asterism を終了してから、もう一度開いてください。',
+  )
+  assert.equal(
+    en.backendDown.alreadyRunning,
+    'Asterism is already running. Quit the running Asterism, then open it again.',
+  )
+  for (const text of [ja.backendDown.alreadyRunning, en.backendDown.alreadyRunning]) {
+    assert.notMatch(text, /lock|flock|PID|asterism-api|ロック|印|バックエンド|backend/i)
+  }
 })
