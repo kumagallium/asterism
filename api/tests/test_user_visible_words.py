@@ -30,19 +30,19 @@ _LOG_NAMES = {"debug", "info", "warning", "warn", "error", "exception", "critica
 
 #: 利用者に見えない（管理する人・開発者だけが見る）物。(ファイル, 文字列に含まれる断片, 理由)
 OPERATOR_ONLY: tuple[tuple[str, str, str], ...] = (
-    ("api/src/asterism_api/local.py", "the outer store (a running Oxigraph)", "コマンドの --help（管理する人向け。引数名 --outer-store-url と同じ呼び名）【要判断】"),
-    ("api/src/asterism_api/outer_cli.py", "内側と外側の URL が要ります", "コマンド asterism-outer の引数の誤り（管理する人向け。引数名 --outer-url と同じ呼び名）【要判断】"),
+    ("api/src/asterism_api/local.py", "the outer store (a running Oxigraph)", "コマンドの --help（管理する人向け。引数名 --outer-store-url と同じ呼び名）。設定の名前と同じ呼び名のまま残す（design §26.14 の判断）"),
+    ("api/src/asterism_api/outer_cli.py", "内側と外側の URL が要ります", "コマンド asterism-outer の引数の誤り（管理する人向け。引数名 --outer-url と同じ呼び名）。設定の名前と同じ呼び名のまま残す（design §26.14 の判断）"),
     ("api/src/asterism_api/outer_door.py", "つないだ先の印が外側ではない", "OuterView.detail。HTTP の返事に出ない（state の語だけ出る）"),
     ("api/src/asterism_api/outer_door.py", "外側のストアが設定されていない", "同上"),
     ("api/src/asterism_api/outer_door.py", "外側のストアが外へつなげないと確かめられていない", "同上"),
     ("api/src/asterism_api/outer_door.py", "外側のストアに届かない", "同上"),
     ("api/src/asterism_api/read_keys.py", "外側の読むだけの戸口", "鍵なしの口の一覧の理由（開発者向けの台帳。画面・返事に出ない）"),
     ("api/src/asterism_api/read_keys.py", "外側の戸口と同じ読み手", "同上"),
-    ("ingest/src/asterism/outer_netcheck.py", "外側のストアが外へつなげない事を確かめる守り", "起動を断るときの、管理する人向けの文（環境変数の名前を含む）【要判断】"),
+    ("ingest/src/asterism/outer_netcheck.py", "外側のストアが外へつなげない事を確かめる守り", "起動を断るときの、管理する人向けの文（環境変数の名前を含む）。設定の名前と同じ呼び名のまま残す（design §26.14 の判断）"),
     ("ingest/src/asterism/outer_marks.py", "外側へ写すグラフへ、印の関数を通らずに書いた", "AssertionError（作りの誤りを検出する文。画面・返事に出ない）"),
-    ("ingest/src/asterism/store_role.py", "外側のストア", "起動のときの、ストアの取り違えを知らせる文（管理する人向け。環境変数 ASTERISM_OUTER_STORE_URL の名前を含む）【要判断】"),
+    ("ingest/src/asterism/store_role.py", "外側のストア", "起動のときの、ストアの取り違えを知らせる文（管理する人向け。環境変数 ASTERISM_OUTER_STORE_URL の名前を含む）。設定の名前と同じ呼び名のまま残す（design §26.14 の判断）"),
     ("ingest/src/asterism/store_role.py", "外側", "同上"),
-    ("ingest/src/asterism/store_copy.py", "外側のストア", "store_role の取り違えの文に差し込む呼び名【要判断】"),
+    ("ingest/src/asterism/store_copy.py", "外側のストア", "store_role の取り違えの文に差し込む呼び名。設定の名前と同じ呼び名のまま残す（design §26.14 の判断）"),
     ("ingest/src/asterism/store_outer.py", "外側のストア", "同上"),
 )
 
