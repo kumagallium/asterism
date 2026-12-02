@@ -121,7 +121,7 @@ def test_the_child_gets_an_empty_environment(own_set, monkeypatch: pytest.Monkey
     calls: list[tuple[list[str], dict]] = []
     real = subprocess.Popen
 
-    def spy(args, **kw):  # noqa: ANN001, ANN202
+    def spy(args, **kw):
         calls.append((args, kw))
         return real(args, **kw)
 
@@ -499,7 +499,7 @@ def test_hammering_the_app_while_children_are_killed_gives_no_502(monkeypatch: p
     assert kills[0] >= 25, kills
     assert not [c for c in codes if c >= 500], codes
     assert codes[200] >= 0.95 * sum(codes.values()), codes
-    assert httpx  # noqa: S101
+    assert httpx
 
 
 # ---------------------------------------------------------------------------

@@ -60,7 +60,7 @@ def _warn_only_for_the_net_check_when_unspecified(
 
 
 @pytest.fixture(scope="session")
-def _shared_reader_sets():  # noqa: ANN202
+def _shared_reader_sets():
     """公開データを読む子の集まりを、検査のプロセスで 1 組だけ使い回す（検査ごとに子を起こすと、全件の時間が
     大きく延びる）。子の起動は最初の読みのとき。終わりに止める。"""
     from asterism_api.sparql_readers import ReaderSet, ReaderSets
@@ -75,7 +75,7 @@ def _shared_reader_sets():  # noqa: ANN202
 
 @pytest.fixture(autouse=True)
 def _fresh_sparql_reader_state(
-    _shared_reader_sets, monkeypatch: pytest.MonkeyPatch  # noqa: ANN001
+    _shared_reader_sets, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """公開データを読む部品の状態（``/health`` の ``sparql_reader``）は、プロセスに 1 つ。
 

@@ -1,4 +1,4 @@
-# ruff: noqa: E501, RUF001
+# ruff: noqa: E501
 """公開データを読む問いを、別のプロセスで読む小さな子（ADR ``proposal-confirmation-model.md`` §14.1）。
 
 ``python -I -m asterism_api.sparql_reader_child`` で起こし、**標準入出力で 1 行ずつ**やり取りする
@@ -83,7 +83,7 @@ def summarize(parsed: Any) -> dict[str, Any]:
     walk_parts(parsed, found)
     form = parsed[1]
     kind = KIND_OF.get(getattr(form, "name", ""))
-    got = form["datasetClause"] if "datasetClause" in form else []  # CompValue.get は別物
+    got = form["datasetClause"] if "datasetClause" in form else []  # noqa: SIM401  CompValue.get は別物
     return {
         "kind": kind,
         "service": "ServiceGraphPattern" in found,

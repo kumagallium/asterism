@@ -67,7 +67,13 @@ from rdflib.plugins.sparql.parser import parseQuery
 
 from asterism_api.sparql_reader_child import KIND_OF as _KIND_OF
 from asterism_api.sparql_reader_child import TooComplex, walk_parts
-from asterism_api.sparql_readers import Parsed, ReaderSet, ReaderSets, ReaderUnavailable, ReadRefused
+from asterism_api.sparql_readers import (
+    Parsed,
+    ReaderSet,
+    ReaderSets,
+    ReaderUnavailable,
+    ReadRefused,
+)
 
 logger = logging.getLogger(__name__)
 

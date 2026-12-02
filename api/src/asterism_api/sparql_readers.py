@@ -19,6 +19,7 @@ rdflib（pyparsing）の SPARQL の読みは、スレッドをまたいで安全
 from __future__ import annotations
 
 import atexit
+import contextlib
 import json
 import logging
 import os
@@ -147,14 +148,10 @@ class _Slot:
                     stream.close()
             except OSError:
                 pass
-        try:
+        with contextlib.suppress(OSError):
             proc.kill()
-        except OSError:
-            pass
-        try:
+        with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
         try:
             if proc.stdout:
                 proc.stdout.close()
@@ -197,10 +194,8 @@ class _Slot:
 
         def _expire() -> None:
             self._timed_out = True
-            try:
+            with contextlib.suppress(OSError):
                 proc.kill()  # 書き込みの途中で固まっても、ここで解ける
-            except OSError:
-                pass
 
         timer = threading.Timer(timeout_s, _expire)
         timer.daemon = True
