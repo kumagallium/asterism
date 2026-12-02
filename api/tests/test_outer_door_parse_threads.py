@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """rdflib（pyparsing）の SPARQL の読みを、スレッドをまたいで同時に走らせても壊れない（ADR §14.1）。
 
 まっさらなプロセスで走らせる（壊れは最初の読みの前後で起きるため、同じプロセスの中では再現しない）。
@@ -5,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
 import sys
 import textwrap
@@ -139,3 +141,86 @@ def _waiting(g: object, t: threading.Thread) -> bool:
 
     time.sleep(0.05)
     return t.is_alive()
+
+
+# ---------------------------------------------------------------------------
+# 読み手が壊れたとき、公開データを読む 4 つの口がどうなるか
+
+
+def _break_the_reader() -> None:
+    """錠なしの同時の読みで、rdflib の読み手を実際に壊す（壊れるまで繰り返す）。製品のコードの名前は使わない
+    （直す前のコードにも同じ検査を当てるため）。"""
+    from rdflib.plugins.sparql.parser import parseQuery
+
+    probes = [
+        "SELECT ?s (COUNT(?o) AS ?n) WHERE { ?s <http://e/p> ?o . FILTER(?o > 3) "
+        "OPTIONAL { ?s ?q ?z } } GROUP BY ?s ORDER BY ?n LIMIT 1",
+        "SELECT ?s ?n WHERE { GRAPH ?g { ?s ?p ?n } }",
+        "SELECT * WHERE { ?s ?p ?o }",
+        "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }",
+        "DESCRIBE <http://e/x>",
+    ]
+
+    def raw(i: int) -> None:
+        for k in range(300):
+            with contextlib.suppress(BaseException):
+                parseQuery(probes[(i + k) % len(probes)])
+
+    def broken() -> bool:
+        try:
+            for q in probes:
+                parseQuery(q)
+        except Exception:
+            return True
+        return False
+
+    for _ in range(40):
+        ts = [threading.Thread(target=raw, args=(i,)) for i in range(4)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        if broken():
+            return
+    raise AssertionError("読み手を壊せなかった。検査の前提が成り立たない")
+
+
+_DOORS = ("/outer/query", "/describe", "/api/sparql", "/mcp sparql_query")
+
+
+@pytest.mark.parametrize("door", _DOORS)
+def test_each_public_door_still_answers_after_the_reader_is_hammered(
+    door: str, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """読み手を壊しに行っても、公開データを読む 4 つの口（``/outer/query``・``/describe``・
+    ``/api/sparql``・アプリ内 ``/mcp`` の読む道具）が、読めるはずの問いを断らない。
+    口ごとに、壊した直後の最初の 1 本をその口で読む（直す前は 4 つとも断った）。"""
+    import importlib
+
+    pytest.importorskip("fastmcp")
+    import rdflib.plugins.sparql.parser as rdflib_parser
+    from fastapi.testclient import TestClient
+
+    from tests.test_local import _LOCAL_URL, _TEST_TOKEN
+    from tests.test_outer_mcp_wiring import _LOOPBACK_PEER, EX, _app, _call
+
+    monkeypatch.setenv("ASTERISM_EXPOSE_RAW_SPARQL", "1")
+    q = "SELECT ?s ?n WHERE { GRAPH ?g { ?s ?p ?n } }"
+    try:
+        with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as c:
+            _break_the_reader()
+            if door == "/outer/query":
+                r = c.post("/outer/query", content=q, headers={"Content-Type": "application/sparql-query"})
+                got = f"{r.status_code} {'public thing' in r.text}"
+            elif door == "/describe":
+                r = c.get("/describe", params={"iri": f"{EX}pub"}, headers={"Accept": "text/turtle"})
+                got = f"{r.status_code} {'public thing' in r.text}"
+            elif door == "/api/sparql":
+                r = c.post("/api/sparql", json={"query": q}, headers={"X-Asterism-Token": _TEST_TOKEN})
+                got = f"{r.status_code} {'public thing' in r.text}"
+            else:
+                got = f"200 {'public thing' in _call(c, 'sparql_query', {'query': q})}"
+            health = c.get("/health").json().get("sparql_reader")
+    finally:
+        importlib.reload(rdflib_parser)  # 他の検査に壊れた読み手を残さない
+    print("DOOR", door, got, health)
+    assert got == "200 True"
+    assert health in ("ok", "rebuilt")
