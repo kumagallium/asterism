@@ -214,7 +214,10 @@ class _ReadGuard:
     """
 
     #: いつでも読める問い（壊れの見張り用）
-    CANARY: Final[str] = "SELECT ?s WHERE { ?s ?p ?o } LIMIT 1"
+    CANARY: Final[str] = (
+        "SELECT ?s (COUNT(?o) AS ?n) WHERE { ?s <http://e/p> ?o . FILTER(?o > 3) "
+        "OPTIONAL { ?s ?q ?z } } GROUP BY ?s ORDER BY ?n LIMIT 1"
+    )
 
     def __init__(self) -> None:
         import threading

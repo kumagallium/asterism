@@ -78,10 +78,10 @@ def test_unlocked_concurrent_parse_is_unsafe_and_guard_recovers() -> None:
                     od._parse_raw(Q[(i + k) % len(Q)])
                 except BaseException:
                     pass
-        for _round in range(10):  # 壊れるまで繰り返す（同時の読みは確率で壊す）
+        for _round in range(30):  # repeat until broken
             ts = [threading.Thread(target=raw, args=(i,)) for i in range(4)]
             [t.start() for t in ts]; [t.join() for t in ts]
-            if not od._GUARD.healthy():
+            if not od._GUARD.healthy():  # the canary no longer parses
                 break
         broken_before = not od._GUARD.healthy()
         one(0, 0)  # 壊れたあとの最初の読みが、作り直して通る
