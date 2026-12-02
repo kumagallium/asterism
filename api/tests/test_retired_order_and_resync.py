@@ -216,3 +216,61 @@ def test_resync_rows_through_the_inbox_makes_a_replaced_run(
         assert _status(client, a) == 200 and _status(client, r1) == 200
         assert list(_runs(inner).values()) == ["settled"] and list(_runs(outer).values()) == ["settled"]
         assert json.loads(r.text)["version"] == substrate.versioned_graph_iri(did, 2)
+
+
+# ---------------------------------------------------------------------------
+# A-5 錠の待ちの上限（待ち続けない）
+
+
+def test_the_lock_wait_limit_comes_from_the_setting_and_is_never_unbounded() -> None:
+    from asterism_api.main import Settings
+
+    assert Settings({"ASTERISM_OUTER_LOCK_WAIT_S": "7"}).outer_lock_wait_s == 7.0
+    assert Settings({}).outer_lock_wait_s == 120.0
+    assert Settings({"ASTERISM_OUTER_LOCK_WAIT_S": "0.01"}).outer_lock_wait_s == 1.0  # 下限
+    assert Settings({"ASTERISM_OUTER_LOCK_WAIT_S": "abc"}).outer_lock_wait_s == 120.0  # 読めなければ既定
+
+
+def test_operations_that_take_the_lock_give_up_within_the_limit(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    """設定の上限（1 秒）が写す役へ届き、錠が塞がっている間の取り下げ・削除・線を外す操作が、
+    上限のすぐあとに 503（何も変わらない）で終わる。錠が空けば、同じ操作が通る。"""
+    import time
+
+    from tests.test_retired_replace_detach import _remove_line, _with_line
+
+    inner, outer = real_pair
+    did, _key, _vg = _seed(tmp_path, inner, store="promoted")
+    s = _settings(tmp_path, inner, outer)
+    s.api_token = "test-token"
+    s.outer_lock_wait_s = 1.0
+    from asterism_api.main import build_app
+
+    with TestClient(build_app(s, start_watcher=False)) as client:
+        _wait_outer_built(outer)
+        mirror = client.app.state.outer_mirror  # type: ignore[attr-defined]
+        assert mirror.lock_wait_s == 1.0
+        node = _with_line(client, inner, outer)
+        client.portal.call(mirror._lock.acquire)  # type: ignore[union-attr]
+        try:
+            for op in ("retract", "delete"):
+                t0 = time.monotonic()
+                r = (
+                    client.post(f"/api/datasets/{did}/retract", headers=_AUTH)
+                    if op == "retract"
+                    else client.delete(f"/api/datasets/{did}?force=true", headers=_AUTH)
+                )
+                took = time.monotonic() - t0
+                assert r.status_code == 503 and "時間が掛かっています" in r.text, (op, r.status_code)
+                assert 0.9 <= took < 6.0, (op, took)  # 待ち続けない
+            t0 = time.monotonic()
+            with pytest.raises(Exception):  # noqa: B017
+                _remove_line(client)
+            assert time.monotonic() - t0 < 6.0
+        finally:
+            client.portal.call(mirror._lock.release)  # type: ignore[union-attr]
+        # 何も変わっていない（データも線も在る）。錠が空けば通る
+        assert _status(client, P1) == 200 and _status(client, node) == 200 and _runs(inner) == {}
+        assert client.post(f"/api/datasets/{did}/retract", headers=_AUTH).status_code == 200
+        assert _status(client, P1) == 410
