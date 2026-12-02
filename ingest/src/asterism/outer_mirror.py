@@ -1538,23 +1538,24 @@ class OuterMirror:
         return out
 
     async def _lost_ids(self, old: list[str], keep: list[str]) -> tuple[set[str], set[str]]:
-        """``old`` で引けて、``keep`` では引けない ID（主語＝データが在った／目的語だけ＝指していただけ）。"""
+        """``old`` で引けて、``keep`` では引けない ID（主語＝データが在った／目的語だけ＝指していただけ）。
+        外側の 1 回の差（``MINUS``）で求める（1 つずつの ``NOT EXISTS`` より速い）。"""
         if not old:
             return set(), set()
         ogs = " ".join(f"<{g}>" for g in old)
-        keep_clause = ""
+        minus = ""
         if keep:
             kgs = " ".join(f"<{g}>" for g in keep)
-            keep_clause = (
-                f"FILTER NOT EXISTS {{ VALUES ?kg {{ {kgs} }} GRAPH ?kg {{ ?i ?kp ?ko }} }} "
-                f"FILTER NOT EXISTS {{ VALUES ?kh {{ {kgs} }} GRAPH ?kh {{ ?ks ?kq ?i }} }} "
+            minus = (
+                f"MINUS {{ VALUES ?kg {{ {kgs} }} "
+                f"{{ GRAPH ?kg {{ ?i ?kp ?ko }} }} UNION {{ GRAPH ?kg {{ ?ks ?kq ?i }} }} }} "
             )
         held: set[str] = set()
         pointed: set[str] = set()
         for pat, bucket in (("?i ?p ?o", held), ("?s ?p ?i", pointed)):
             data = await self.outer.sparql_select(
-                f"SELECT DISTINCT ?i WHERE {{ VALUES ?og {{ {ogs} }} GRAPH ?og {{ {pat} }} "
-                f"FILTER(isIRI(?i)) {keep_clause}}}"
+                f"SELECT DISTINCT ?i WHERE {{ {{ SELECT DISTINCT ?i WHERE {{ VALUES ?og {{ {ogs} }} "
+                f"GRAPH ?og {{ {pat} }} FILTER(isIRI(?i)) }} }} {minus}}}"
             )
             bucket.update(b["i"]["value"] for b in _bindings(data))
         return held, pointed - held
@@ -1696,17 +1697,20 @@ class OuterMirror:
         return held, pointed - held
 
     async def _retrievable(self, ids: Iterable[str], graphs: list[str]) -> set[str]:
-        """``ids`` のうち、外側の ``graphs`` でいま引ける物（主語か目的語として在る物）。"""
+        """``ids`` のうち、外側の ``graphs`` でいま引ける物（主語か目的語として在る物）。
+        1 つずつ ``EXISTS`` で引く（索引が効く。``VALUES`` と ``UNION`` の結合は、版が大きいと遅い）。"""
         todo = sorted(ids)
         found: set[str] = set()
-        if not graphs:
+        if not graphs or not todo:
             return found
-        gvals = " ".join(f"<{g}>" for g in graphs)
-        for i in range(0, len(todo), 300):
-            vals = " ".join(f"<{x}>" for x in todo[i : i + 300])
+        probe = " || ".join(
+            f"EXISTS {{ GRAPH <{g}> {{ ?i ?p1 ?o1 }} }} || EXISTS {{ GRAPH <{g}> {{ ?s2 ?p2 ?i }} }}"
+            for g in graphs
+        )
+        for k in range(0, len(todo), 300):
+            vals = " ".join(f"<{x}>" for x in todo[k : k + 300])
             data = await self.outer.sparql_select(
-                f"SELECT DISTINCT ?i WHERE {{ VALUES ?g {{ {gvals} }} VALUES ?i {{ {vals} }} "
-                f"{{ GRAPH ?g {{ ?i ?p ?o }} }} UNION {{ GRAPH ?g {{ ?s ?p ?i }} }} }}"
+                f"SELECT ?i WHERE {{ VALUES ?i {{ {vals} }} FILTER({probe}) }}"
             )
             found.update(b["i"]["value"] for b in _bindings(data))
         return found
@@ -1982,10 +1986,13 @@ class OuterMirror:
         run: str | None = open_.run if open_ is not None else None
         try:
             async with self._locked_for_op():
-                if open_ is None:
-                    await self._ensure_current_locked()
                 scope = await self._scope_graphs()
                 old = [g for g in gs if g in scope]
+                if old and open_ is None:
+                    # 引ける物を外す操作だけ、差を取る前に外側を最新にする（共通の語彙・目録は 0 件なので要らない）
+                    await self._ensure_current_locked()
+                    scope = await self._scope_graphs()
+                    old = [g for g in gs if g in scope]
                 held: set[str] = set()
                 pointed: set[str] = set()
                 if old:

@@ -47,12 +47,24 @@ def test_bench(tmp_path: Path, real_pair: tuple[Proc, Proc]) -> None:
         # 公開し直し（1 割の個体が消える）
         vg2 = substrate_v2(did, 2)
         _fill(inner, vg2, range(ids - ids // 10))
+        mirror = client.app.state.outer_mirror  # type: ignore[attr-defined]
+        factory = mirror.retire_job_factory
+        if os.environ.get("BENCH_BASE"):
+            mirror.retire_job_factory = None  # 基準: 控えなし
+        prof: dict[str, float] = {}
+        if os.environ.get("BENCH_PROF"):
+            for name in ("_lost_ids", "_gate", "_replace_finish", "_copy_run", "_retrievable", "_gate_flip", "_scope_graphs", "_op_time"):
+                _wrap(mirror, name, prof)
         t = time.perf_counter()
         inner.update(substrate_flag(key, vg2))
         _sync(client)
+        mirror.retire_job_factory = factory
+        if prof:
+            print("PROF " + json.dumps({k: round(v, 2) for k, v in prof.items()}))
         out["republish_10pct_gone"] = time.perf_counter() - t
         out["runs_after_republish"] = float(len(_runs(inner)))
-        assert _status(client, f"{EX}i/{ids - 1}") == 410
+        if not os.environ.get("BENCH_BASE"):
+            assert _status(client, f"{EX}i/{ids - 1}") == 410
         # 取り下げ → 戻す → 削除
         t = time.perf_counter()
         assert client.post(f"/api/datasets/{did}/retract", headers=_AUTH).status_code == 200
@@ -79,3 +91,16 @@ def substrate_flag(key: str, vg: str) -> str:
     return substrate._promoted_flag_update(key, live_graph=vg, clear_staged=True)
 
 
+
+
+def _wrap(obj, name: str, acc: dict[str, float]) -> None:  # type: ignore[no-untyped-def]
+    orig = getattr(obj, name)
+
+    async def timed(*a, **k):  # type: ignore[no-untyped-def]
+        t = time.perf_counter()
+        try:
+            return await orig(*a, **k)
+        finally:
+            acc[name] = acc.get(name, 0.0) + time.perf_counter() - t
+
+    setattr(obj, name, timed)
