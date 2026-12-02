@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import itertools
 import shutil
+import threading
 import time
 from pathlib import Path
 
@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient
 
 from asterism_api import registry
 from asterism_api.main import build_app
+from asterism_api.outer_door import OuterDoor
 from tests.outer_real import Proc
 from tests.test_outer_startup import EX, _seed, _settings, _wait_outer_built
 
@@ -387,16 +388,23 @@ def test_retry_backs_off_and_each_attempt_stays_light(
         return await orig(self, graph, exists)
 
     monkeypatch.setattr(OuterMirror, "_copy_version", cursed)
+    # 間隔は、決めた待ち（``startup_attempt_failed`` に渡る秒数）で見る。実時間の差は、1 回の試行の
+    # 長さ（外側が外へつなげないかの確かめを含む）が混ざって揺れるので使わない
+    delays: list[float] = []
+    orig_failed = OuterDoor.startup_attempt_failed
+
+    def record(self, next_in_s, max_s=300.0):  # type: ignore[no-untyped-def]
+        delays.append(next_in_s)
+        return orig_failed(self, next_in_s, max_s)
+
+    monkeypatch.setattr(OuterDoor, "startup_attempt_failed", record)
     caplog.set_level("WARNING")
     with TestClient(_app_retry(tmp_path, inner, outer, 0.15, 0.6)) as client:
         assert _until(lambda: len(stamps) >= 6)
         assert client.get("/health").json()["outer_store"] == "startup_sync"
         assert client.get("/describe", params={"iri": f"{EX}p/1"}).status_code == 503
-    times = [t for t, _ in stamps]
-    gaps = [b - a for a, b in itertools.pairwise(times)]
-    assert gaps[1] > gaps[0] * 1.2, gaps  # 伸びる
-    assert gaps[3] >= gaps[0] * 2.2, gaps  # 上限（最初の 4 倍）まで伸びる
-    assert max(gaps) < gaps[0] * 12, gaps  # 上限で止まる（際限なく伸びない）
+    assert delays[:4] == [0.15, 0.3, 0.6, 0.6], delays  # 倍々にのびて、上限で止まる
+    assert max(delays) == 0.6
     # 1 回の試行の重さ: 写せている版（vg1）は写し直さない。毎回触るのは写せない版だけ
     assert {g for _, g in stamps} == {vg2}
     assert vg_b not in {g for _, g in stamps}
@@ -441,3 +449,72 @@ def test_retry_task_does_not_outlive_the_app(
         assert _until(lambda: client.get("/health").json().get("outer_sync_next_retry_s") is not None)
         task = client.app.state.outer_task
     assert task.done()
+
+
+def _exit_with_limit(client: TestClient, limit_s: float = 20.0) -> float:
+    """``TestClient`` を終える（lifespan の終了）。固まったら検査を落とす（検査ごと固まらない）。
+    終えるまでの秒数を返す。"""
+    done = threading.Event()
+    t0 = time.monotonic()
+
+    def go() -> None:
+        with contextlib.suppress(BaseException):
+            client.__exit__(None, None, None)
+        done.set()
+
+    threading.Thread(target=go, daemon=True).start()
+    assert done.wait(limit_s), "アプリの終了が終わらない（起動の合わせ・再試行のタスクが止まらない）"
+    return time.monotonic() - t0
+
+
+def test_app_stops_even_if_the_sync_swallows_the_cancel_midway(
+    tmp_path: Path, real_pair: tuple[Proc, Proc], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """合わせの最中（外側への要求の途中）で終えても、終了が終わる。取り消しを飲み込む待ち
+    （Python 3.11 の ``wait_for`` で起きた。CPU が混む CI で、終了が 300 秒止まった）が合わせの中に
+    在っても、終了の合図で再試行が自分から止まり、終了は上限（5 秒）を超えて待たない。"""
+    inner, outer = real_pair
+    _seed(tmp_path, inner, store="promoted")
+    with TestClient(_app(tmp_path, inner, outer)):
+        _wait_outer_built(outer)
+    entered = threading.Event()
+
+    async def stubborn(self):  # type: ignore[no-untyped-def]
+        entered.set()
+        with contextlib.suppress(asyncio.CancelledError):  # 取り消しを飲む
+            await asyncio.sleep(60)
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr(OuterMirror, "ensure_built", stubborn)
+    client = TestClient(_app_retry(tmp_path, inner, outer, 0.2, 0.5))
+    client.__enter__()
+    assert entered.wait(10)  # 合わせの最中
+    task = client.app.state.outer_task
+    took = _exit_with_limit(client)
+    assert took < 4.0, took  # 終了の待ちの上限（5 秒）より短い: 自分から止まった
+    assert _until(task.done, 5.0)
+
+
+def test_app_with_unreachable_stores_stops_right_after_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """届かない URL（内側・外側とも）のまま起動してすぐ終える形（CI で止まった形）。繰り返しても終わる。"""
+    from tests.test_store_roles_app import _settings as roles_settings
+
+    async def spy(*_a: object, **_k: object) -> None:
+        return None
+
+    monkeypatch.setattr("asterism_api.main.verify_stores", spy)
+    for _ in range(5):
+        cfg = roles_settings(
+            tmp_path,
+            ASTERISM_INNER_STORE_URL="http://127.0.0.1:1",
+            ASTERISM_OUTER_STORE_URL="http://127.0.0.1:2",
+        )
+        cfg.outer_sync_retry_first_s = 0.1
+        cfg.outer_sync_retry_max_s = 0.2
+        client = TestClient(build_app(cfg, start_watcher=False))
+        client.__enter__()
+        task = client.app.state.outer_task
+        assert _exit_with_limit(client) < 4.0
+        assert task.done()

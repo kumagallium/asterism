@@ -980,8 +980,7 @@ class OuterDoor:
         # 起動の合わせの再試行の様子（``/health``・鍵つきの check に出す。例外の文字列は持たない）
         self._startup_attempts = 0
         self._startup_next_at: float | None = None
-        self._startup_event = asyncio.Event()
-        self._startup_event.set()
+        self._startup_stopped = False
         # 読みの枠は呼び手で分ける（外の呼び手が枠を埋めても、アプリの中の呼び手は待たされない）
         self._pool = _ParsePool(settings.parse_workers, settings.parse_queue)
         self._pool_internal = _ParsePool(settings.parse_workers_internal, settings.parse_queue_internal)
@@ -1029,16 +1028,24 @@ class OuterDoor:
         """この起動の最初の外側の合わせが終わるまで、口を「準備中」にする（落ちる前の途中の姿で答えない）。
         口を開く前（起動の中）に呼ぶ。裏の合わせが走らない形では呼ばない。"""
         self._startup_pending = True
+        self._startup_stopped = False
         self._startup_attempts = 0
         self._startup_next_at = None
-        self._startup_event.clear()
 
     def startup_synced(self) -> None:
         """最初の外側の合わせが成功した（起動の合わせ・再試行・手の合わせのどれでも）。口を開けてよい。"""
         self._startup_pending = False
         self._startup_next_at = None
-        self._startup_event.set()  # 眠っている再試行を起こして止める
         set_retry_after(None)
+
+    def stop_startup_sync(self) -> None:
+        """終了の合図。再試行は、取り消しが届かなくても（Python 3.11 の ``wait_for`` が取り消しを飲む場合が
+        在る）、次の区切りで自分から止まる。"""
+        self._startup_stopped = True
+
+    @property
+    def startup_stopped(self) -> bool:
+        return self._startup_stopped
 
     @property
     def startup_pending(self) -> bool:
@@ -1050,13 +1057,20 @@ class OuterDoor:
         self._startup_next_at = time.monotonic() + next_in_s
         set_retry_after(next_in_s, max_s=max_s)
 
-    async def wait_startup_done(self, timeout: float) -> bool:
-        """開くまで最大 ``timeout`` 秒待つ。開いた（待ちが外れた）なら True。"""
-        try:
-            await asyncio.wait_for(self._startup_event.wait(), timeout)
-        except TimeoutError:
-            return False
-        return True
+    async def wait_startup_done(self, timeout: float, slice_s: float = 0.25) -> bool:
+        """開くまで最大 ``timeout`` 秒待つ。開いた（待ちが外れた）なら True。
+
+        ``asyncio.wait_for`` と ``Event`` の組は使わない（取り消しが終わらない場合が在った。Python 3.11・
+        CPU が混む CI で、終了の取り消しを待ち続けた）。短い ``asyncio.sleep`` を重ねるだけにする
+        （取り消しにすぐ応じる）。手の合わせが成功すれば、次の区切りで気づく。"""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        while self._startup_pending and not self._startup_stopped:
+            left = end - loop.time()
+            if left <= 0:
+                return False
+            await asyncio.sleep(min(slice_s, left))
+        return not self._startup_stopped
 
     def startup_status(self) -> dict[str, Any]:
         """起動の合わせの待ちの様子（語と数だけ）。"""

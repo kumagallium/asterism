@@ -1876,6 +1876,9 @@ def make_outer_hub_builder(registry_root: Path) -> HubBuilder:
     return build
 
 
+#: 終了のとき、起動の合わせのタスクの取り消しを待つ最長の秒数
+_OUTER_TASK_STOP_S = 5.0
+
 #: 同じ失敗のログ（警告）を、この秒数より短い間隔では出さない
 _RETRY_LOG_EVERY_S = 600.0
 
@@ -1935,6 +1938,8 @@ async def _outer_startup_sync(
     while True:
         attempt += 1
         ok, kind = await _outer_sync_once(mirror, guard)
+        if door is not None and door.startup_stopped:
+            return  # 終了の合図（取り消しが届かなくても自分から止まる）
         if ok:
             if door is not None:
                 door.startup_synced()
@@ -1952,8 +1957,8 @@ async def _outer_startup_sync(
         if door is None or retry_first_s <= 0:
             return
         door.startup_attempt_failed(delay, retry_max_s)
-        if await door.wait_startup_done(delay):
-            return  # 手の合わせが先に済んで口が開いた
+        if await door.wait_startup_done(delay) or door.startup_stopped:
+            return  # 手の合わせが先に済んで口が開いた・終了の合図
         delay = min(delay * 2, retry_max_s)
 
 
@@ -6557,9 +6562,18 @@ def build_app(
                     except (TimeoutError, asyncio.CancelledError):
                         bg.cancel()
             if outer_task is not None:
+                app.state.outer_door.stop_startup_sync()
                 outer_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await outer_task
+                # 取り消しを待つのは上限つき（終了を止めない）。応じなければ 1 行ログに出して先へ
+                done, _pending = await asyncio.wait({outer_task}, timeout=_OUTER_TASK_STOP_S)
+                if not done:
+                    logger.warning(
+                        "outer store: startup sync task did not stop within %.0fs (continuing)",
+                        _OUTER_TASK_STOP_S,
+                    )
+                else:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        outer_task.result()
             if outer_mirror is not None:
                 outer_marks.attach_mirror(client, None)
                 # 写す役の裏の仕事を止めて待ってから、クライアントを閉じる

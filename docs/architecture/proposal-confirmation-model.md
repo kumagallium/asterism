@@ -770,7 +770,7 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 | 約束 | 内容 |
 |---|---|
 | 印を立てる所 | 起動の合わせ（`_outer_startup_sync`）が例外なく、写せなかった物（`failed`）も無く終わったとき。口を開く前の起動の中で待ちにする |
-| 失敗した起動 | 外側に届かない・写せない物が在る起動は、準備中のまま。**裏で自動に再試行する**（最初 5 秒 → 倍々 → 上限 5 分。`ASTERISM_OUTER_SYNC_RETRY_FIRST_S`・`ASTERISM_OUTER_SYNC_RETRY_MAX_S`、最初が 0 以下なら再試行なし）。**成功した時点で口を開ける**。鍵つきの `POST /api/outer/sync`・`/rebuild` が先に成功すれば、眠っている再試行も止まる。アプリの終了で止まる（裏のタスクは `outer_task` の 1 本で、終了時に取り消す） |
+| 失敗した起動 | 外側に届かない・写せない物が在る起動は、準備中のまま。**裏で自動に再試行する**（最初 5 秒 → 倍々 → 上限 5 分。`ASTERISM_OUTER_SYNC_RETRY_FIRST_S`・`ASTERISM_OUTER_SYNC_RETRY_MAX_S`、最初が 0 以下なら再試行なし）。**成功した時点で口を開ける**。鍵つきの `POST /api/outer/sync`・`/rebuild` が先に成功すれば、眠っている再試行も止まる。アプリの終了で止まる（裏のタスクは `outer_task` の 1 本。終了では、先に終了の合図を出してから取り消し、取り消しの待ちは 5 秒まで＝応じなければログに 1 行出して先へ進む。眠りは `asyncio.wait_for`／`Event` でなく短い `asyncio.sleep` の重ね＝Python 3.11 の `wait_for` が取り消しを飲み、CI で終了が 300 秒止まった） |
 | 待つ間の見え方 | `/health` に `outer_store: startup_sync`・`outer_sync_error`（区分の語）・`outer_sync_next_retry_s`（次の試行までの秒数）。503 は `outer_store.not_ready` のまま、`Retry-After` は次の試行までの秒数（最小 1・上限＝再試行の上限）に合わせる。鍵つきの `/api/outer/check` の `startup_sync` に試行の回数（`attempts`）。例外の文字列・パスは出さない |
 | 1 回の試行の重さ・ログ | 1 回の試行は `ensure_built`＝出来た印が在れば、毎回の確かめ（件数）と、食い違い・遅れの在るグラフだけを写す（写せている版は写し直さない）。写せない版が残り続けても、試行は上限の間隔（5 分）でその版だけを試す。同じ失敗の警告は 10 分より短い間隔では出さない（検査: 写せている別のデータセットの版に触れない・警告 1 回）。出来た印が無い外側は、試行のたびに全部を作り直す（初回と同じ重さ。上限の間隔で頭打ち） |
 | 合わせが走らない形 | 外側が未設定（`unset`）は、待ちにしない（今までどおり）。待ちにするのは、外側の写す役を作って裏の合わせを起こす形だけ |
