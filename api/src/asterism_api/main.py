@@ -1876,32 +1876,90 @@ def make_outer_hub_builder(registry_root: Path) -> HubBuilder:
     return build
 
 
-async def _outer_startup_sync(
-    mirror: OuterMirror, guard: outer_netcheck.OuterNetGuard | None = None
-) -> None:
-    """起動時に外側を合わせる（出来た印が無ければ全部を作る）。失敗は警告して続ける。
+#: 終了のとき、起動の合わせのタスクの取り消しを待つ最長の秒数
+_OUTER_TASK_STOP_S = 5.0
 
-    先に、外側の Oxigraph が外へつなげない物かを確かめる（写す役の側・契約 §11.2）。"""
+#: 同じ失敗のログ（警告）を、この秒数より短い間隔では出さない
+_RETRY_LOG_EVERY_S = 600.0
+
+
+async def _outer_sync_once(
+    mirror: OuterMirror, guard: outer_netcheck.OuterNetGuard | None
+) -> tuple[bool, str | None]:
+    """外側を 1 回合わせる。``(済んだか, 失敗の区分)``。済んだ＝例外なし・写せなかった物なし。
+
+    ``ensure_built`` は、在る印があれば、食い違い・遅れの在るグラフだけを写す（写せている物は
+    飛ばす）。1 回の重さは、毎回の確かめ（件数）＋残っている差だけ。"""
     t0 = time.monotonic()
     if guard is not None:
         try:
             await guard.check(force=True)
         except Exception:
-            logger.warning("outer store: net check failed to run (continuing)", exc_info=True)
+            logger.debug("outer store: net check failed to run (continuing)", exc_info=True)
     try:
         res = await mirror.ensure_built()
-        logger.info(
-            "outer store: synced at startup in %.1fs (copied %d, dropped %d)",
-            time.monotonic() - t0,
-            len(res.copied),
-            len(res.dropped),
-        )
-        mirror.last_error = None
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         mirror.last_error = f"{type(exc).__name__}: {exc}"
-        logger.warning("outer store: could not be synced at startup (continuing)", exc_info=True)
+        return False, type(exc).__name__
+    logger.info(
+        "outer store: synced in %.1fs (copied %d, dropped %d, failed %d)",
+        time.monotonic() - t0,
+        len(res.copied),
+        len(res.dropped),
+        len(res.failed),
+    )
+    if res.failed:
+        return False, "copy_failed"
+    mirror.last_error = None
+    return True, None
+
+
+async def _outer_startup_sync(
+    mirror: OuterMirror,
+    guard: outer_netcheck.OuterNetGuard | None = None,
+    door: OuterDoor | None = None,
+    *,
+    retry_first_s: float = 5.0,
+    retry_max_s: float = 300.0,
+) -> None:
+    """起動時に外側を合わせる（出来た印が無ければ全部を作る）。
+
+    先に、外側の Oxigraph が外へつなげない物かを確かめる（写す役の側・契約 §11.2）。
+    済んだら口を開ける。失敗したら、間隔を倍々にのばして
+    （最初 ``retry_first_s``・上限 ``retry_max_s``）裏で繰り返す。手の合わせが先に済んで口が
+    開いたら止める。``retry_first_s <= 0`` なら繰り返さない。
+    同じ失敗の警告は ``_RETRY_LOG_EVERY_S`` 秒より短い間隔では出さない。"""
+    delay = retry_first_s
+    last_kind: str | None = None
+    last_logged = -_RETRY_LOG_EVERY_S
+    attempt = 0
+    while True:
+        attempt += 1
+        ok, kind = await _outer_sync_once(mirror, guard)
+        if door is not None and door.startup_stopped:
+            return  # 終了の合図（取り消しが届かなくても自分から止まる）
+        if ok:
+            if door is not None:
+                door.startup_synced()
+            return
+        now = time.monotonic()
+        if kind != last_kind or now - last_logged >= _RETRY_LOG_EVERY_S:
+            logger.warning(
+                "outer store: sync failed (%s, attempt %d); retrying in %.1fs",
+                kind,
+                attempt,
+                delay,
+                exc_info=attempt == 1,
+            )
+            last_kind, last_logged = kind, now
+        if door is None or retry_first_s <= 0:
+            return
+        door.startup_attempt_failed(delay, retry_max_s)
+        if await door.wait_startup_done(delay) or door.startup_stopped:
+            return  # 手の合わせが先に済んで口が開いた・終了の合図
+        delay = min(delay * 2, retry_max_s)
 
 
 async def _withdraw_from_outer(client: Any, dataset_id: str) -> None:
@@ -3162,6 +3220,17 @@ class Settings:
         # 外側へつなぐときの自分の側の住所を自動で取る（外側から届く住所を名前で渡したいとき用）。
         _sink = (e.get("ASTERISM_OUTER_NET_SINK_HOST") or "").strip()
         self.outer_net_sink_host: str | None = _sink or None
+        # 起動の外側の合わせが失敗したときの自動の再試行（最初の間隔・上限。倍々。0 以下で無し）
+        def _secs(name: str, default: float) -> float:
+            try:
+                return float((e.get(name) or "").strip() or default)
+            except ValueError:
+                return default
+
+        self.outer_sync_retry_first_s: float = _secs("ASTERISM_OUTER_SYNC_RETRY_FIRST_S", 5.0)
+        self.outer_sync_retry_max_s: float = max(
+            self.outer_sync_retry_first_s, _secs("ASTERISM_OUTER_SYNC_RETRY_MAX_S", 300.0)
+        )
         self.outer_net_policy_warn_requested = _np == outer_netcheck.POLICY_WARN
         self.outer_net_policy: str = (
             _np
@@ -6424,8 +6493,18 @@ def build_app(
             logger.warning("startup: settling write marks failed (continuing)", exc_info=True)
         if outer_mirror is not None:
             outer_marks.attach_mirror(client, outer_mirror)
+            # 外側の口は、この起動の最初の合わせが済むまで「準備中」（口を開く前に待ちにする。
+            # 出来た印は落ちる前から立っているので、これが無いと落ちる前の途中の姿で答える）
+            app.state.outer_door.expect_startup_sync()
             outer_task = asyncio.create_task(
-                _outer_startup_sync(outer_mirror, outer_guard), name="asterism-outer-startup"
+                _outer_startup_sync(
+                    outer_mirror,
+                    outer_guard,
+                    app.state.outer_door,
+                    retry_first_s=cfg.outer_sync_retry_first_s,
+                    retry_max_s=cfg.outer_sync_retry_max_s,
+                ),
+                name="asterism-outer-startup",
             )
         stop = asyncio.Event()
         task: asyncio.Task[None] | None = None
@@ -6483,9 +6562,18 @@ def build_app(
                     except (TimeoutError, asyncio.CancelledError):
                         bg.cancel()
             if outer_task is not None:
+                app.state.outer_door.stop_startup_sync()
                 outer_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await outer_task
+                # 取り消しを待つのは上限つき（終了を止めない）。応じなければ 1 行ログに出して先へ
+                done, _pending = await asyncio.wait({outer_task}, timeout=_OUTER_TASK_STOP_S)
+                if not done:
+                    logger.warning(
+                        "outer store: startup sync task did not stop within %.0fs (continuing)",
+                        _OUTER_TASK_STOP_S,
+                    )
+                else:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        outer_task.result()
             if outer_mirror is not None:
                 outer_marks.attach_mirror(client, None)
                 # 写す役の裏の仕事を止めて待ってから、クライアントを閉じる
@@ -6700,6 +6788,7 @@ def build_app(
         try:
             rep = await mirror.check(deep=deep)
             rep["sync_error_detail"] = mirror.last_error  # 鍵つきの口だけに出す詳しい文
+            rep["startup_sync"] = app.state.outer_door.startup_status()  # 試行の回数・次の試行
             guard: outer_netcheck.OuterNetGuard | None = getattr(app.state, "outer_guard", None)
             if guard is not None:
                 # 外側が外へつなげない物かの確かめ（鍵つきの口だけに詳しい文を出す）
@@ -6717,6 +6806,9 @@ def build_app(
             res = await mirror.sync(deep=True)
         except Exception as exc:
             raise _outer_unreachable(exc) from exc
+        if not res.failed:
+            # 起動の合わせが失敗していても、手で合わせて済めば開く
+            app.state.outer_door.startup_synced()
         return JSONResponse(res.as_dict())
 
     @app.post("/api/outer/rebuild", dependencies=_write_auth)
@@ -6727,6 +6819,9 @@ def build_app(
             res = await mirror.rebuild()
         except Exception as exc:
             raise _outer_unreachable(exc) from exc
+        else:
+            if not res.failed:
+                app.state.outer_door.startup_synced()
         finally:
             # 作り直しのあとも確かめを効かせる（覚えた結果を捨てて、次の口の確認で取り直す）
             guard: outer_netcheck.OuterNetGuard | None = getattr(app.state, "outer_guard", None)
@@ -6762,6 +6857,10 @@ def build_app(
         if mirror is not None:
             # 鍵なしの口: 区分の語だけ（URL・例外の文字列は出さない）。詳しくは鍵つきの check
             body["outer_sync_error"] = mirror.last_error_kind
+            # 準備中の間だけ、次の試行までの秒数（語と数だけ）
+            nxt = app.state.outer_door.startup_status()["next_retry_s"]
+            if nxt is not None:
+                body["outer_sync_next_retry_s"] = nxt
         return JSONResponse(body, status_code=200 if ok else 503)
 
     # 外側の口（/describe・/api/sparql）は outer_routes.py（外側のストアを戸口と同じ読み手で読む）

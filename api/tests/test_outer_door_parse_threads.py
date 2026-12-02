@@ -11,6 +11,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -191,6 +192,10 @@ def _put_the_broken_shape(*, only_graph_forms: bool) -> None:
 
 
 
+#: 運で壊す試み（同時の読みで本当に壊れるのを待つ）に使う最長の秒数。過ぎたら、壊れた形を直に置く手へ進む
+_LUCK_BUDGET_S = 3.0
+
+
 def _break_the_reader() -> None:
     """錠なしの同時の読みで、rdflib の読み手を実際に壊す（壊れるまで繰り返す）。製品のコードの名前は使わない
     （直す前のコードにも同じ検査を当てるため）。"""
@@ -224,7 +229,10 @@ def _break_the_reader() -> None:
             return True
         return False
 
-    for _ in range(40):
+    # 運で壊す試みは、決まった秒数までだけ（CI の少ない CPU では壊れにくく、40 回まわすと 1 件が約 150 秒
+    # かかった。壊れなくても下の手で必ず壊すので、検査の約束は変わらない）
+    deadline = time.monotonic() + _LUCK_BUDGET_S
+    while time.monotonic() < deadline:
         ts = [threading.Thread(target=raw, args=(i,)) for i in range(4)]
         [t.start() for t in ts]
         [t.join() for t in ts]
@@ -335,7 +343,8 @@ def _break_the_reader_partially() -> None:
             return False
         return True
 
-    for _ in range(60):
+    deadline = time.monotonic() + _LUCK_BUDGET_S
+    while time.monotonic() < deadline:
         importlib.reload(rdflib_parser)
         rdflib_parser.parseQuery(select)  # 温めるのは SELECT だけ
 

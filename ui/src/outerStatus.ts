@@ -9,6 +9,8 @@ const API_BASE = ((import.meta.env.VITE_API_URL as string | undefined) ?? '').re
 export type OuterStatus =
   | 'ok'
   | 'building'
+  // この起動の最初の合わせが済むまで（出来た印は在るが、落ちる前の途中の姿かもしれない）。待てば開く
+  | 'startup_sync'
   | 'down'
   | 'unset'
   // 外側のストアが「外へつなげない」と確かめられていない（確かめ中・つなげる・分からない）。
@@ -23,6 +25,7 @@ export type OuterStatus =
 const KNOWN: readonly string[] = [
   'ok',
   'building',
+  'startup_sync',
   'down',
   'unset',
   'net_pending',
@@ -38,7 +41,7 @@ export function parseOuterStatus(body: unknown): OuterStatus {
 
 /** 待てば開く状態か（出来ている最中・確かめ中・短い間の停止）。「準備中」と言ってよい。unknown は断定しない。 */
 export function isPreparing(s: OuterStatus): boolean {
-  return s === 'building' || s === 'net_pending' || s === 'down'
+  return s === 'building' || s === 'startup_sync' || s === 'net_pending' || s === 'down'
 }
 
 /** 閉じたまま（待っても開かない）か。「準備中」とは言わない別の一言を出す。 */
