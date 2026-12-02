@@ -8,7 +8,7 @@
 // 正しく読めること」の確認まで。down への遷移は backendState.test.ts の純粋関数テストが
 // 別途カバーしている。
 import { test, assert } from 'vitest'
-import { ALREADY_RUNNING_CODE, getBackendState, isAlreadyRunning, restartFailureKey } from './backend'
+import { ALREADY_RUNNING_CODE, bannerView, getBackendState, isAlreadyRunning, restartFailureKey } from './backend'
 import ja from '../i18n/locales/ja/settings.json'
 import en from '../i18n/locales/en/settings.json'
 
@@ -42,4 +42,20 @@ test('「すでに動いています」の文（ja／en）は決めた文のま�
   for (const text of [ja.backendDown.alreadyRunning, en.backendDown.alreadyRunning]) {
     assert.notMatch(text, /lock|flock|PID|asterism-api|ロック|印|バックエンド|backend/i)
   }
+})
+
+test('「すでに動いている」と分かったあとは、文を入れ替え、再起動のボタンを出さない', () => {
+  // 押しても直らないのに「再起動すれば直ります」と出し続けない（1 つの文だけを出す）
+  assert.deepEqual(bannerView({ key: 'backendDown.alreadyRunning' }), {
+    messageKey: 'backendDown.alreadyRunning',
+    showRestart: false,
+    errorKey: null,
+  })
+  // ふつうの失敗と、まだ押していないときは、今までどおり（文・ボタン・失敗の文）
+  assert.deepEqual(bannerView({ key: 'backendDown.restartFailed' }), {
+    messageKey: 'backendDown.message',
+    showRestart: true,
+    errorKey: 'backendDown.restartFailed',
+  })
+  assert.deepEqual(bannerView(null), { messageKey: 'backendDown.message', showRestart: true, errorKey: null })
 })

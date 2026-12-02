@@ -111,3 +111,21 @@ export function isAlreadyRunning(e: unknown): boolean {
 export function restartFailureKey(e: unknown): 'backendDown.alreadyRunning' | 'backendDown.restartFailed' {
   return isAlreadyRunning(e) ? 'backendDown.alreadyRunning' : 'backendDown.restartFailed'
 }
+
+/**
+ * 止まった知らせの帯に、何を出すか。
+ *
+ * 「すでに動いている」（ほかの Asterism が、同じデータの置き場を使っている）と分かったあとは、
+ * 「再起動すれば直ります」の文と再起動のボタンを出さない: 押しても直らないので、直す手（開いている
+ * Asterism を終了して、開き直す）だけを 1 つの文で出す。
+ */
+export function bannerView(error: { key: ReturnType<typeof restartFailureKey> } | null): {
+  messageKey: 'backendDown.message' | 'backendDown.alreadyRunning'
+  showRestart: boolean
+  errorKey: 'backendDown.restartFailed' | null
+} {
+  if (error?.key === 'backendDown.alreadyRunning') {
+    return { messageKey: 'backendDown.alreadyRunning', showRestart: false, errorKey: null }
+  }
+  return { messageKey: 'backendDown.message', showRestart: true, errorKey: error ? 'backendDown.restartFailed' : null }
+}

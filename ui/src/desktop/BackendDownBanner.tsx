@@ -12,6 +12,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   getBackendState,
+  bannerView,
   restartBackend,
   restartFailureKey,
   subscribeBackendState,
@@ -40,19 +41,23 @@ export function BackendDownBanner() {
 
   if (state !== 'down') return null
 
+  // 「すでに動いている」と分かったあとは、文を入れ替え、再起動のボタンを出さない（押しても直らない）。
+  const view = bannerView(error)
+
   return (
     <div className="backend-down-banner" role="alert" aria-live="assertive">
-      <span className="backend-down-banner-text">{t('backendDown.message')}</span>
-      <span className="backend-down-banner-actions">
-        <button type="button" className="btn btn--sm" onClick={onRestart} disabled={restarting}>
-          {restarting ? t('backendDown.restarting') : t('backendDown.restart')}
-        </button>
-      </span>
+      <span className="backend-down-banner-text">{t(view.messageKey)}</span>
+      {view.showRestart && (
+        <span className="backend-down-banner-actions">
+          <button type="button" className="btn btn--sm" onClick={onRestart} disabled={restarting}>
+            {restarting ? t('backendDown.restarting') : t('backendDown.restart')}
+          </button>
+        </span>
+      )}
       {/* 生の Tauri/Rust エラー（英語）は本文に出さず title に退避する — UpdateBanner と同じ流儀。 */}
-      {/* 「すでに動いている」は、利用者が別の Asterism を終了すれば直る（ボタンは残す。押し直せる）。 */}
-      {error && (
+      {view.errorKey && error && (
         <span className="backend-down-banner-error" title={error.raw}>
-          {t(error.key)}
+          {t(view.errorKey)}
         </span>
       )}
     </div>
