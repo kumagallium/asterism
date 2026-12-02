@@ -1101,6 +1101,7 @@ def test_startup_checks_before_the_first_sync() -> None:
     class _Res:
         copied: tuple[str, ...] = ()
         dropped: tuple[str, ...] = ()
+        failed: tuple[str, ...] = ()
 
     class _Mirror:
         last_error = None

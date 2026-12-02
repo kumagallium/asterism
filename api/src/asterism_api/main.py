@@ -1942,7 +1942,7 @@ async def _outer_startup_sync(
         now = time.monotonic()
         if kind != last_kind or now - last_logged >= _RETRY_LOG_EVERY_S:
             logger.warning(
-                "outer store: sync failed (%s, attempt %d); retrying in %.0fs",
+                "outer store: sync failed (%s, attempt %d); retrying in %.1fs",
                 kind,
                 attempt,
                 delay,

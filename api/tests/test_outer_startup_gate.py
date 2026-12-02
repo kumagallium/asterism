@@ -354,7 +354,8 @@ def test_retry_backs_off_and_each_attempt_stays_light(
     """写せない版が残り続ける形（外側には届く）: 間隔は伸びて上限で止まり、口は準備中のまま。
     1 回の試行の重さは回を重ねても増えない（写せている版は写し直さない）。同じ失敗の警告は 1 回だけ。"""
     inner, outer = real_pair
-    did, key, vg1 = _seed(tmp_path, inner, store="promoted")
+    did, key, _vg1 = _seed(tmp_path, inner, store="promoted")
+    _did_b, _key_b, vg_b = _seed(tmp_path, inner, store="promoted")  # 写せている、別のデータセットの版
     vg2 = substrate.versioned_graph_iri(did, 2)
     with TestClient(_app(tmp_path, inner, outer)):
         _wait_outer_built(outer)
@@ -398,6 +399,7 @@ def test_retry_backs_off_and_each_attempt_stays_light(
     assert max(gaps) < gaps[0] * 12, gaps  # 上限で止まる（際限なく伸びない）
     # 1 回の試行の重さ: 写せている版（vg1）は写し直さない。毎回触るのは写せない版だけ
     assert {g for _, g in stamps} == {vg2}
+    assert vg_b not in {g for _, g in stamps}
     # 同じ失敗の警告（スタックつき）は 1 回だけ
     assert len([r for r in caplog.records if "sync failed" in r.getMessage()]) == 1
 
