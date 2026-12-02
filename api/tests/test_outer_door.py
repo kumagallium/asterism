@@ -8,8 +8,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 
 import httpx
@@ -99,8 +100,17 @@ def outer(tmp_path: Path) -> Iterator[Proc]:
         p.stop()
 
 
+@contextlib.asynccontextmanager
+async def closing_lifespan(app: FastAPI) -> AsyncIterator[None]:
+    """アプリの終わりで戸口を閉じる（読みのスレッドと読み専用の子を、検査のあとに残さない）。"""
+    try:
+        yield
+    finally:
+        await app.state.outer_door.aclose()
+
+
 def make_app(outer_url: str | None, **kw: object) -> FastAPI:
-    app = FastAPI()
+    app = FastAPI(lifespan=closing_lifespan)
     settings = DoorSettings(outer_url=outer_url, **kw)  # type: ignore[arg-type]
     app.state.outer_door = OuterDoor(settings)
     register_outer_door(app)
@@ -563,7 +573,10 @@ def test_concurrency_limit(outer: Proc) -> None:
             except DoorError as e:
                 return e.status
 
-        return list(await asyncio.gather(*[one() for _ in range(6)]))
+        try:
+            return list(await asyncio.gather(*[one() for _ in range(6)]))
+        finally:
+            await door.aclose()
 
     got = asyncio.run(go())
     assert 429 in got and 200 in got
@@ -596,7 +609,7 @@ def test_a_cut_body_with_200_is_not_returned_as_success() -> None:
         return httpx.Response(200, content="<https://x/a> <https://x/b> <https://x/c> .\n<https://x/a> <https://x/b> <https://x/")
 
     client = httpx.AsyncClient(base_url="http://stub", transport=httpx.MockTransport(handler))
-    app = FastAPI()
+    app = FastAPI(lifespan=closing_lifespan)
     app.state.outer_door = OuterDoor(DoorSettings(outer_url="http://stub"), client=client)
     register_outer_door(app)
     with TestClient(app) as c:
@@ -672,7 +685,7 @@ def _counting_door() -> tuple[FastAPI, list[str]]:
         return httpx.Response(200, json={"head": {"vars": []}, "results": {"bindings": []}})
 
     client = httpx.AsyncClient(base_url="http://stub", transport=httpx.MockTransport(handler))
-    app = FastAPI()
+    app = FastAPI(lifespan=closing_lifespan)
     app.state.outer_door = OuterDoor(DoorSettings(outer_url="http://stub"), client=client)
     register_outer_door(app)
     return app, sent

@@ -132,6 +132,31 @@ class FakeSpawn:
         return [c["stage"] for c in self.calls]
 
 
+#: この検査が組んだ ``PdfRuntime``（検査の終わりで ``shutdown`` する。製品もアプリの終了で呼ぶ）
+_MADE: list[PdfRuntime] = []
+
+
+def _watch_threads() -> set[int]:
+    names = threading.enumerate()
+    return {t.ident for t in names if t.name == "pdf-runtime-watch" and t.ident is not None}
+
+
+@pytest.fixture(autouse=True)
+def _stop_runtimes_made_by_the_test():  # type: ignore[no-untyped-def]
+    """替え玉のサイドカー（止められるまで ``wait`` する物）を、検査の終わりで止める。
+    止めないと、見張りのスレッド（``pdf-runtime-watch``）が検査のあとに残る。"""
+    before = _watch_threads()
+    _MADE.clear()
+    yield
+    for rt in _MADE:
+        rt.shutdown()
+    _MADE.clear()
+    deadline = time.monotonic() + 5.0
+    while _watch_threads() - before and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not (_watch_threads() - before), "見張りのスレッドが残った"
+
+
 @pytest.fixture
 def sidecar_dir(tmp_path: Path) -> Path:
     d = tmp_path / "sidecar"
@@ -170,6 +195,7 @@ def make_runtime(
         measure_interval_s=0.0,
     )
     box.append(rt)
+    _MADE.append(rt)
     return rt, spawn
 
 
