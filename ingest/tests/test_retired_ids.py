@@ -168,9 +168,7 @@ async def test_counts_for_health(world: Stores) -> None:
 
 def test_the_wait_and_not_current_messages_use_no_metaphor_or_internal_names() -> None:
     """契約 §0-2・§7.3: 画面・返事の文に、比喩と内部の名前（口・札・控え・回・door・ticket）を使わない。"""
-    from asterism import outer_mirror
-
-    from asterism import outer_errors
+    from asterism import outer_errors, outer_mirror
 
     for text in (
         outer_mirror.LOCK_WAIT_MESSAGE,

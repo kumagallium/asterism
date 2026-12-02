@@ -230,7 +230,7 @@ def test_user_visible_sentences_have_no_internal_names() -> None:
     from asterism import outer_errors
 
     banned = ("外側", "戸口", "写す役", "outer store", "door", "ticket", "控え", "札")
-    texts = list(describe_mod.CHECKING_SENTENCES.values()) + [outer_errors.NOT_READY_MESSAGE]
+    texts = [*describe_mod.CHECKING_SENTENCES.values(), outer_errors.NOT_READY_MESSAGE]
     for table in describe_mod.RETIRED_SENTENCES.values():
         texts += list(table.values())
     for t in texts:
