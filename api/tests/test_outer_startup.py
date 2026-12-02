@@ -111,11 +111,22 @@ def _wait_outer_built(outer: Proc, timeout: float = 60.0) -> None:
                 "SELECT ?s WHERE { GRAPH <https://kumagallium.github.io/asterism/graph/outer-built> { ?s ?p ?o } } LIMIT 1"
             )
             if rows:
+                _wait_startup_gate_open(deadline)
                 return
         except httpx.HTTPError:
             pass
         time.sleep(0.2)
     raise AssertionError("outer store was not built")
+
+
+def _wait_startup_gate_open(deadline: float) -> None:
+    """出来た印が立っても、この起動の最初の合わせが済むまで外側の口は準備中（``startup_sync``）。
+    口をすぐ読む検査のために、動いている戸口の待ちが外れるまで待つ（失敗した起動で永久に待たない上限つき）。"""
+    from asterism_api import outer_door
+
+    limit = min(deadline, time.monotonic() + 30.0)
+    while time.monotonic() < limit and any(d._startup_pending for d in list(outer_door._DOORS)):
+        time.sleep(0.05)
 
 
 def _boot(tmp: Path, inner: Proc, outer: Proc | None, *, wait: bool = True) -> dict:

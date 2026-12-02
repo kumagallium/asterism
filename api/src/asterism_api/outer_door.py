@@ -33,6 +33,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import sys
@@ -45,7 +46,7 @@ from urllib.parse import parse_qs
 
 import httpx
 from asterism import substrate
-from asterism.outer_errors import RETRY_AFTER_S, refusal_for
+from asterism.outer_errors import refusal_for, retry_after, set_retry_after
 from asterism.sparql_canon import (
     DEFAULT_MAX_DEPTH,
     DEFAULT_MAX_TOKENS,
@@ -166,7 +167,7 @@ class OuterNotReady(DoorError):
     def response(self) -> JSONResponse:
         r = super().response()
         if self.waits:
-            r.headers["Retry-After"] = RETRY_AFTER_S
+            r.headers["Retry-After"] = retry_after()
         return r
 
 
@@ -648,11 +649,15 @@ class OuterGate(Protocol):
         ...
 
 
+#: この起動の最初の外側の合わせが済むまでの状態の語（待てば開く側＝``/health`` の ``outer_store``）
+STATE_STARTUP_SYNC: Final[str] = "startup_sync"
+
+
 @dataclass(frozen=True)
 class OuterView:
     """外側の今の姿。``state`` が ``ok`` のときだけ範囲が意味を持つ。"""
 
-    state: str  # ok | building | down
+    state: str  # ok | building | down | startup_sync（ほか、閉じた物の語）
     default: tuple[str, ...] = ()
     named: tuple[str, ...] = ()
     detail: str = ""
@@ -968,6 +973,14 @@ class OuterDoor:
         # 外側が「外へつなげない」物と確かめられているか（P0 Step 4d）。確かめる役（写す役の側）が
         # 起動で ``set_gate`` する。戸口は答え（印の語）を受け取るだけで、確かめには関わらない。
         self._gate: OuterGate | None = None
+        # この起動の最初の外側の合わせが済んだか（プロセスの中の印＝起動ごとに必ず消える）。
+        # 既定は「待たない」（合わせが走らない形・試験の組み立てでは口を閉じたままにしない）。
+        # 起動が裏で外側を合わせるときだけ ``expect_startup_sync`` で待ちにする
+        self._startup_pending = False
+        # 起動の合わせの再試行の様子（``/health``・鍵つきの check に出す。例外の文字列は持たない）
+        self._startup_attempts = 0
+        self._startup_next_at: float | None = None
+        self._startup_stopped = False
         # 読みの枠は呼び手で分ける（外の呼び手が枠を埋めても、アプリの中の呼び手は待たされない）
         self._pool = _ParsePool(settings.parse_workers, settings.parse_queue)
         self._pool_internal = _ParsePool(settings.parse_workers_internal, settings.parse_queue_internal)
@@ -998,6 +1011,7 @@ class OuterDoor:
 
     async def aclose(self) -> None:
         _DOORS.discard(self)
+        set_retry_after(None)
         self._pool.close()
         self._pool_internal.close()
         if self._owns_readers and self._readers is not None:
@@ -1009,6 +1023,65 @@ class OuterDoor:
 
     def set_gate(self, gate: OuterGate | None) -> None:
         self._gate = gate
+
+    def expect_startup_sync(self) -> None:
+        """この起動の最初の外側の合わせが終わるまで、口を「準備中」にする（落ちる前の途中の姿で答えない）。
+        口を開く前（起動の中）に呼ぶ。裏の合わせが走らない形では呼ばない。"""
+        self._startup_pending = True
+        self._startup_stopped = False
+        self._startup_attempts = 0
+        self._startup_next_at = None
+
+    def startup_synced(self) -> None:
+        """最初の外側の合わせが成功した（起動の合わせ・再試行・手の合わせのどれでも）。口を開けてよい。"""
+        self._startup_pending = False
+        self._startup_next_at = None
+        set_retry_after(None)
+
+    def stop_startup_sync(self) -> None:
+        """終了の合図。再試行は、取り消しが届かなくても（Python 3.11 の ``wait_for`` が取り消しを飲む場合が
+        在る）、次の区切りで自分から止まる。"""
+        self._startup_stopped = True
+
+    @property
+    def startup_stopped(self) -> bool:
+        return self._startup_stopped
+
+    @property
+    def startup_pending(self) -> bool:
+        return self._startup_pending
+
+    def startup_attempt_failed(self, next_in_s: float, max_s: float = 300.0) -> None:
+        """合わせの試行が 1 回失敗した。次の試行まで ``next_in_s`` 秒（``Retry-After`` もこれに合わせる）。"""
+        self._startup_attempts += 1
+        self._startup_next_at = time.monotonic() + next_in_s
+        set_retry_after(next_in_s, max_s=max_s)
+
+    async def wait_startup_done(self, timeout: float, slice_s: float = 0.25) -> bool:
+        """開くまで最大 ``timeout`` 秒待つ。開いた（待ちが外れた）なら True。
+
+        ``asyncio.wait_for`` と ``Event`` の組は使わない（取り消しが終わらない場合が在った。Python 3.11・
+        CPU が混む CI で、終了の取り消しを待ち続けた）。短い ``asyncio.sleep`` を重ねるだけにする
+        （取り消しにすぐ応じる）。手の合わせが成功すれば、次の区切りで気づく。"""
+        loop = asyncio.get_running_loop()
+        end = loop.time() + timeout
+        while self._startup_pending and not self._startup_stopped:
+            left = end - loop.time()
+            if left <= 0:
+                return False
+            await asyncio.sleep(min(slice_s, left))
+        return not self._startup_stopped
+
+    def startup_status(self) -> dict[str, Any]:
+        """起動の合わせの待ちの様子（語と数だけ）。"""
+        nxt = self._startup_next_at
+        return {
+            "pending": self._startup_pending,
+            "attempts": self._startup_attempts,
+            "next_retry_s": (
+                max(0, round(nxt - time.monotonic())) if self._startup_pending and nxt else None
+            ),
+        }
 
     async def view(self) -> OuterView:
         if self._client is None:
@@ -1030,6 +1103,10 @@ class OuterDoor:
             blocked = "net_unknown"
         if blocked is not None:
             return OuterView(blocked, detail="外側のストアが外へつなげないと確かめられていない")
+        if self._startup_pending:
+            # 出来た印は落ちる前から立っている。だが外側は落ちる前の途中の姿のままかもしれない
+            # （外した途中のハブ・旗を向ける前の版）。この起動の最初の合わせが済むまで答えない
+            return OuterView(STATE_STARTUP_SYNC, detail="この起動の最初の合わせがまだ済んでいない")
         return view
 
     async def _view_of_store(self) -> OuterView:
