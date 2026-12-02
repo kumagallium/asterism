@@ -13,12 +13,14 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from asterism.sparql_canon import CanonError, canonicalize
 from fastapi import FastAPI
+from rdflib.plugins.sparql.parser import parseQuery
 
 from asterism_api import outer_door
 from asterism_api.outer_door import (
@@ -82,14 +84,52 @@ def test_the_default_limits_are_split_by_caller() -> None:
     assert st.max_query_chars < st.max_query_chars_internal and st.max_tokens < st.max_tokens_internal
 
 
-def test_a_heavy_read_stays_near_two_seconds_at_about_six_kilobytes() -> None:
-    n = 9
+def _best_of_three(fn: Callable[[], object]) -> float:
+    """実時間の 3 回の最小値（ぶれを抑える）。"""
+    best = float("inf")
+    for _ in range(3):
+        t0 = time.perf_counter()
+        fn()
+        best = min(best, time.perf_counter() - t0)
+    return best
+
+
+def _door_read_seconds(n: int) -> float:
     q = _heavy(n)
-    assert len(q) <= DEFAULT_MAX_QUERY_CHARS
     shape = inspect_query(q)
-    t0 = time.perf_counter()
-    apply_scope(q, shape, [VG], [VG])
-    assert time.perf_counter() - t0 < 4.0  # 約 2 秒（余裕を見て 4 秒）。上限を倍にすると外れる
+    return _best_of_three(lambda: apply_scope(q, shape, [VG], [VG]))
+
+
+def _largest_heavy_within_the_limits() -> int:
+    """既定の上限（長さ・字句の数・括弧の深さ）を通る、いちばん大きい ``_heavy`` の n（既定では 9＝約 6 KB）。"""
+    n = 0
+    while True:
+        try:
+            inspect_query(_heavy(n + 1))
+        except DoorError:
+            return n
+        n += 1
+
+
+BASE_N = 7  # 基準の問い（n=9 の 1/4 の長さ・同じ形）
+
+
+def test_a_heavy_read_stays_in_proportion_to_the_length_at_the_limit() -> None:
+    """上限いっぱいの最悪に近い問い（約 6 KB）の読みの重さを、機械の速さに依らない 2 つの比で固定する。
+
+    実時間の固定の枠（「4 秒未満」）は、遅い機械で揺れた。同じ検査の中で測った基準との比で見る。
+    (1) 長さに対して跳ねない: 上限いっぱいの読み ÷ 基準（長さ 1/4 の同じ形）の読み。理想は 4。
+        実測 3.5〜4.7（負荷なし 3.8〜4.1・CPU を食うプロセス 8 本の下 3.5〜4.7）→ 6 未満。
+        字句の数の上限を倍にすると、上限いっぱいが 1 段大きくなり約 8 で外れる。
+    (2) 読みは 1 回: 戸口の読み ÷ rdflib の素の読み（同じ問い）。理想は 1。実測 0.96〜1.10（負荷つきを含む）→ 1.5 未満。
+        読みを 2 回走らせると約 2 で外れる。"""
+    n = _largest_heavy_within_the_limits()
+    assert n >= BASE_N + 2, n  # 上限が今より狭まったら、基準の取り方を見直す
+    assert len(_heavy(n)) < len(_heavy(BASE_N)) * 5, "上限が広がった"  # 基準は上限いっぱいの約 1/4
+    big = _door_read_seconds(n)
+    assert big / _door_read_seconds(BASE_N) < 6.0, (big, "長さに対して読みが跳ねた")
+    q = _heavy(n)
+    assert big / _best_of_three(lambda: parseQuery(q)) < 1.5, (big, "読みが 1 回より多い")
 
 
 def test_a_heavy_read_does_not_block_other_requests() -> None:
@@ -97,6 +137,9 @@ def test_a_heavy_read_does_not_block_other_requests() -> None:
         app, _sent, ac = _door_app()
         try:
             heavy = _heavy(9)
+            t0 = time.perf_counter()
+            await ac.post("/outer/query", content=heavy, headers=Q_HDR)  # 重い読み 1 本だけの時間（この機械での基準）
+            one = time.perf_counter() - t0
             tasks = [asyncio.create_task(ac.post("/outer/query", content=heavy, headers=Q_HDR)) for _ in range(2)]
             await asyncio.sleep(0.2)  # 読みが走り始めた
             worst = 0.0
@@ -109,7 +152,8 @@ def test_a_heavy_read_does_not_block_other_requests() -> None:
                 if not all(t.done() for t in tasks):
                     during += 1
                 await asyncio.sleep(0.1)
-            assert worst < 0.3, worst  # 読みが同期で走ると、ここが秒単位で待たされる
+            # 読みが同期で走ると、軽い要求は読み 1 本ぶん（one）近く待たされる。機械の速さに依らないよう one との比で見る
+            assert worst < 0.25 * one, (worst, one)
             # 読みの間に軽い要求が通った。「8 本を投げ終えた時点で、読みがまだ終わっていない」とは
             # 見ない（読みを子へ出して 2 本が並んで走ると、約 1 秒で終わり、時機で落ちた）。
             assert during >= 1, during
