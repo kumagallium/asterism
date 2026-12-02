@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.78.1](https://github.com/kumagallium/asterism/compare/v0.78.0...v0.78.1) - 2026-12-02
+
+- fix(door): 公開データを読む口が、同時の問いで止まったまま戻らなくなる不具合を直す by @kumagallium in https://github.com/kumagallium/asterism/pull/891
+
 ## [v0.78.0](https://github.com/kumagallium/asterism/compare/v0.77.1...v0.78.0) - 2026-12-01
 
 - docs(lp): FAQ の「添えられる形式」を、装置のテキストが 📎 で添えられる今の動きに合わせる by @kumagallium in https://github.com/kumagallium/asterism/pull/882
