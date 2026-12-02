@@ -196,7 +196,7 @@ from asterism_api.knowledge_questions import register_knowledge_questions_routes
 from asterism_api.knowledge_relations import register_knowledge_relations_routes
 from asterism_api.knowledge_review import register_knowledge_review_routes
 from asterism_api.mcp_client_routes import register_mcp_client_routes
-from asterism_api.outer_door import DoorSettings, OuterDoor, register_outer_door
+from asterism_api.outer_door import DoorSettings, OuterDoor, reader_state, register_outer_door
 from asterism_api.outer_routes import register_outer_routes
 from asterism_api.questions_routes import (
     apply_questions,
@@ -6749,6 +6749,10 @@ def build_app(
             "status": "ok" if ok else "degraded",
             "oxigraph": ok,
             "outer_store": outer,
+            # 公開データを読む部品の状態（ok／rebuilt＝作り直して戻った／
+            # broken＝作り直しても読めない）。
+            # 語だけ（例外の文字列は出さない）。broken のあいだ、読む問いはすべて断られる
+            "sparql_reader": reader_state(),
             # 消し残り: 旗が無いのに外側に残る版の本体の数（読み範囲の外・次の合わせが消す）
             "outer_leftover": outer_view.leftover,
             # 起動時にストアの旗に合わせて直した物（取り下げが黙って戻らないように直した物）の件数
