@@ -13,6 +13,7 @@ import textwrap
 import threading
 
 import pytest
+from fastapi.testclient import TestClient
 
 _HEAD = textwrap.dedent(
     """
@@ -100,7 +101,7 @@ def test_broken_reader_is_reported_not_silent(monkeypatch: pytest.MonkeyPatch) -
 
     g = od._GUARD
     monkeypatch.setattr(od, "_parse_raw", lambda t: (_ for _ in ()).throw(TypeError("boom")))
-    monkeypatch.setattr(g, "rebuild", lambda: False)
+    monkeypatch.setattr(g, "rebuild", lambda: "bad")
     monkeypatch.setattr(g, "healthy", lambda: False)
     monkeypatch.setattr(g, "state", "ok")
     with pytest.raises(od.DoorError) as ei:
@@ -150,7 +151,13 @@ def _waiting(g: object, t: threading.Thread) -> bool:
 def _break_the_reader() -> None:
     """錠なしの同時の読みで、rdflib の読み手を実際に壊す（壊れるまで繰り返す）。製品のコードの名前は使わない
     （直す前のコードにも同じ検査を当てるため）。"""
-    from rdflib.plugins.sparql.parser import parseQuery
+    import importlib
+
+    import rdflib.plugins.sparql.parser as rdflib_parser
+
+    # まっさらな文法から始める（初めて読む文法ほど、同時の読みで確実に壊れる）
+    importlib.reload(rdflib_parser)
+    parseQuery = rdflib_parser.parseQuery
 
     probes = [
         "SELECT ?s (COUNT(?o) AS ?n) WHERE { ?s <http://e/p> ?o . FILTER(?o > 3) "
@@ -199,9 +206,11 @@ def test_each_public_door_still_answers_after_the_reader_is_hammered(
     import rdflib.plugins.sparql.parser as rdflib_parser
     from fastapi.testclient import TestClient
 
+    from asterism_api import outer_door as od
     from tests.test_local import _LOCAL_URL, _TEST_TOKEN
     from tests.test_outer_mcp_wiring import _LOOPBACK_PEER, EX, _app, _call
 
+    monkeypatch.setattr(od._ReadGuard, "MIN_REBUILD_INTERVAL_S", 0.0, raising=False)
     monkeypatch.setenv("ASTERISM_EXPOSE_RAW_SPARQL", "1")
     q = "SELECT ?s ?n WHERE { GRAPH ?g { ?s ?p ?n } }"
     try:
@@ -224,3 +233,70 @@ def test_each_public_door_still_answers_after_the_reader_is_hammered(
     print("DOOR", door, got, health)
     assert got == "200 True"
     assert health in ("ok", "rebuilt")
+
+
+def test_a_second_break_right_after_a_rebuild_is_recovered_too(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """作り直した直後にもう一度壊しても（見張りの SELECT は読めるのに DESCRIBE だけ読めない壊れ）、
+    ``/describe`` が断られない（直す前は 3 回中 3 回、502 で断った）。"""
+    import importlib
+
+    pytest.importorskip("fastmcp")
+    import rdflib.plugins.sparql.parser as rdflib_parser
+
+    from asterism_api import outer_door as od
+    from tests.test_local import _LOCAL_URL
+    from tests.test_outer_mcp_wiring import _LOOPBACK_PEER, EX, _app
+
+    monkeypatch.setattr(od._ReadGuard, "MIN_REBUILD_INTERVAL_S", 0.0, raising=False)
+    monkeypatch.setenv("ASTERISM_EXPOSE_RAW_SPARQL", "1")
+    q = "SELECT ?s ?n WHERE { GRAPH ?g { ?s ?p ?n } }"
+    try:
+        with TestClient(_app(tmp_path), base_url=_LOCAL_URL, client=_LOOPBACK_PEER) as c:
+            _break_the_reader()
+            r = c.post("/outer/query", content=q, headers={"Content-Type": "application/sparql-query"})
+            assert r.status_code == 200 and "public thing" in r.text
+            for _ in range(3):
+                _break_the_reader_partially()
+                r = c.get("/describe", params={"iri": f"{EX}pub"}, headers={"Accept": "text/turtle"})
+                assert r.status_code == 200 and "public thing" in r.text, r.status_code
+    finally:
+        importlib.reload(rdflib_parser)
+
+
+def _break_the_reader_partially() -> None:
+    """集計つきの SELECT は読めるまま、DESCRIBE／CONSTRUCT だけ読めない壊れ方にする（作り直した直後は、
+    文法のうち見張りの問いが通った所だけが温まっている。残りを同時に読むと、その部分だけ壊れる）。"""
+    import importlib
+
+    import rdflib.plugins.sparql.parser as rdflib_parser
+
+    select = (
+        "SELECT ?s (COUNT(?o) AS ?n) WHERE { ?s <http://e/p> ?o . FILTER(?o > 3) "
+        "OPTIONAL { ?s ?q ?z } } GROUP BY ?s ORDER BY ?n LIMIT 1"
+    )
+    graph_forms = ["DESCRIBE <http://e/x>", "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o }"]
+
+    def ok(q: str) -> bool:
+        try:
+            rdflib_parser.parseQuery(q)
+        except Exception:
+            return False
+        return True
+
+    for _ in range(60):
+        importlib.reload(rdflib_parser)
+        rdflib_parser.parseQuery(select)  # 温めるのは SELECT だけ
+
+        def raw(i: int) -> None:
+            for k in range(60):
+                with contextlib.suppress(BaseException):
+                    rdflib_parser.parseQuery(graph_forms[(i + k) % 2])
+
+        ts = [threading.Thread(target=raw, args=(i,)) for i in range(4)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        if ok(select) and not all(ok(q) for q in graph_forms):
+            return
+    raise AssertionError("部分的な壊れを作れなかった。検査の前提が成り立たない")

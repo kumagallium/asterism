@@ -213,11 +213,17 @@ class _ReadGuard:
     壊れが起きたら（決まった読める問いが読めない）、読み手のモジュールを作り直して 1 回だけ読み直す。
     """
 
-    #: いつでも読める問い（壊れの見張り用）
-    CANARY: Final[str] = (
+    #: いつでも読める問い（壊れの見張り用）。4 つの形（SELECT・ASK・CONSTRUCT・DESCRIBE）をすべて読む
+    CANARIES: Final[tuple[str, ...]] = (
         "SELECT ?s (COUNT(?o) AS ?n) WHERE { ?s <http://e/p> ?o . FILTER(?o > 3) "
-        "OPTIONAL { ?s ?q ?z } } GROUP BY ?s ORDER BY ?n LIMIT 1"
+        "OPTIONAL { ?s ?q ?z } } GROUP BY ?s ORDER BY ?n LIMIT 1",
+        "ASK { ?s a <http://e/x> . FILTER(?s != <http://e/y>) }",
+        "CONSTRUCT { ?s <http://e/p> ?o } WHERE { GRAPH ?g { ?s ?p ?o } }",
+        "DESCRIBE <http://e/x>",
     )
+    #: 作り直しの最短の間隔（秒）。作り直しは約 20 ミリ秒で、錠の中で走る。呼び手の入力で何度でも引き起こせる
+    #: 形があっても、錠を占めるのは 1 割ほどに収める
+    MIN_REBUILD_INTERVAL_S: float = 0.25
 
     def __init__(self) -> None:
         import threading
@@ -225,6 +231,7 @@ class _ReadGuard:
         self._cond = threading.Condition()
         self._held = False
         self._waiting_internal = 0
+        self._last_rebuild = -1e9
         #: ok | rebuilt（作り直して戻った）| broken（作り直しても読めない）
         self.state = "ok"
         self.rebuilds = 0
@@ -253,28 +260,36 @@ class _ReadGuard:
 
         try:
             # 呼び手の問いの読みとは別の入口で読む（読みの回数を増やさない）
-            _p.parseQuery(self.CANARY)
+            for q in self.CANARIES:
+                _p.parseQuery(q)
         except Exception:
             return False
         return True
 
-    def rebuild(self) -> bool:
-        """読み手（rdflib の SPARQL の文法）を作り直す。錠を持っている間に呼ぶ。"""
+    def rebuild(self) -> str:
+        """読み手（rdflib の SPARQL の文法）を作り直す。錠を持っている間に呼ぶ。
+
+        ``"ok"``＝作り直して見張りの問いが読めた／``"bad"``＝作り直しても読めない（state は ``broken``）／
+        ``"skipped"``＝直前に作り直したばかりなので、やらなかった（間隔の上限）。"""
         import importlib
+        import time
 
         import rdflib.plugins.sparql.parser as _p
 
+        now = time.monotonic()
+        if now - self._last_rebuild < self.MIN_REBUILD_INTERVAL_S:
+            return "skipped"
+        self._last_rebuild = now
         try:
             importlib.reload(_p)
         except Exception:
             self.state = "broken"
-            return False
+            return "bad"
         self.rebuilds += 1
         if self.healthy():
-            self.state = "rebuilt"
-            return True
+            return "ok"
         self.state = "broken"
-        return False
+        return "bad"
 
 
 _GUARD = _ReadGuard()
@@ -299,12 +314,14 @@ def _parse(text: str, *, internal: bool = False) -> tuple[Any, str | None, set[s
     err: BaseException | None = None
     _GUARD.acquire(internal)
     try:
-        if _GUARD.state == "broken":
-            _GUARD.rebuild()  # 次の読みで、作り直しを試す（戻れば state は rebuilt）
+        if _GUARD.state == "broken" and _GUARD.rebuild() == "ok":
+            _GUARD.state = "rebuilt"  # 前の壊れから、作り直して戻った
         for attempt in (0, 1):
             try:
                 parsed = _parse_raw(text)
                 err = None
+                if attempt == 1:
+                    _GUARD.state = "rebuilt"  # 1 回目は壊れ、作り直したら読めた
                 break
             except RecursionError as exc:
                 err = exc
@@ -315,10 +332,11 @@ def _parse(text: str, *, internal: bool = False) -> tuple[Any, str | None, set[s
                 break
             except Exception as exc:
                 err = exc
-                # 文法の不具合ではない種類の失敗。読み手が壊れていないか、決まった問いで確かめる
-                if attempt == 0 and not _GUARD.healthy() and _GUARD.rebuild():
+                # 構文の誤りでない失敗は、読み手の壊れの疑い。見張りの結果に関わらず 1 回作り直して読み直す
+                # （見張りの問いが読めても、別の形だけ壊れている事が在る）
+                if attempt == 0 and _GUARD.rebuild() == "ok":
                     continue
-                if _GUARD.state == "ok" and not _GUARD.healthy():
+                if not _GUARD.healthy():
                     _GUARD.state = "broken"
                 break
     finally:
