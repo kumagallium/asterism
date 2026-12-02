@@ -520,7 +520,7 @@ _PARENT = textwrap.dedent(
     mode = sys.argv[1]
     if mode == "busy":  # 子が重い読みの最中に、親が殺される
         e = "?o"
-        for i in range(10):
+        for i in range(11):
             e = f"IF(?o={i},{e},{e})"
         q = f"SELECT * WHERE {{ ?s ?p ?o BIND({e} AS ?x) }}"
         threading.Thread(target=lambda: sets.internal.parse(q), daemon=True).start()
