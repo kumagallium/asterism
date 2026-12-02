@@ -276,7 +276,7 @@ def register_export(app: FastAPI, cfg: Settings) -> None:
                     503,
                     {"code": exc.code, "message": exc.message},
                     headers=(
-                        {"Retry-After": outer_errors.RETRY_AFTER_S}
+                        {"Retry-After": outer_errors.retry_after()}
                         if exc.code == outer_errors.CODE_NOT_READY
                         else None
                     ),

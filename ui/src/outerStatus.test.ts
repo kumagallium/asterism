@@ -6,6 +6,7 @@ describe('outerStatus', () => {
     for (const s of [
       'ok',
       'building',
+      'startup_sync',
       'down',
       'unset',
       'net_pending',
@@ -18,8 +19,8 @@ describe('outerStatus', () => {
     expect(parseOuterStatus(null)).toBe('unknown')
     expect(parseOuterStatus({})).toBe('unknown')
   })
-  it('says "preparing" only for states that open by waiting (building / net_pending / short down)', () => {
-    for (const s of ['building', 'net_pending', 'down'] as const) {
+  it('says "preparing" only for states that open by waiting (building / startup_sync / net_pending / short down)', () => {
+    for (const s of ['building', 'startup_sync', 'net_pending', 'down'] as const) {
       expect(isPreparing(s)).toBe(true)
       expect(isClosed(s)).toBe(false)
     }

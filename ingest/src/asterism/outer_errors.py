@@ -28,6 +28,24 @@ CLOSED_BODY_JA = "公開データを読み出せません。待っても変わ�
 CLOSED_BODY_EN = "The published data cannot be read. Waiting will not change this. Tell the administrator this word:"
 RETRY_AFTER_S = "5"
 
+#: 起動の合わせの再試行が決めた「次の試行までの秒数」（プロセスの中・無ければ ``RETRY_AFTER_S``）
+_retry_after_override: str | None = None
+
+
+def set_retry_after(seconds: float | None, *, max_s: float = 300.0) -> None:
+    """待てば開く 503 の ``Retry-After`` を、次の試行までの秒数に合わせる（最小 1・上限 ``max_s``）。
+    ``None`` で既定（``RETRY_AFTER_S``）に戻す。"""
+    global _retry_after_override
+    if seconds is None:
+        _retry_after_override = None
+    else:
+        _retry_after_override = str(int(max(1, min(max_s, -(-seconds // 1)))))
+
+
+def retry_after() -> str:
+    """待てば開く 503 に付ける ``Retry-After`` の値。"""
+    return _retry_after_override or RETRY_AFTER_S
+
 
 def is_closed_state(state: str | None) -> bool:
     return state in CLOSED_STATES

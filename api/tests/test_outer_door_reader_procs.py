@@ -315,14 +315,24 @@ def test_a_broken_child_does_not_touch_the_next_queries_in_other_slots(own_set) 
         for _ in range(warm.size):  # 空き待ちは先入れ先出しなので、続けて読めば全部の子が起きる（起動を測りに入れない）
             warm.parse(Q[0])
     assert len(ext.pids()) == 2 and len(inn.pids()) == 2
-    th = threading.Thread(target=lambda: ext.parse(_heavy(10)))  # 外の子 1 つを 2.5 秒ふさぐ
+    heavy_s: list[float] = []
+
+    def _heavy_read() -> None:
+        t = time.monotonic()
+        ext.parse(_heavy(10))
+        heavy_s.append(time.monotonic() - t)
+
+    th = threading.Thread(target=_heavy_read)  # 外の子 1 つを（約 2.5 秒）ふさぐ
     th.start()
     _wait_until(lambda: ext._idle.qsize() == 1)  # 外の子の 1 つが読みに使われている
+    waits: dict[str, float] = {}
     for name, s in (("同じ集まりの別の子", ext), ("別の集まり", inn)):
         t0 = time.monotonic()
         assert s.parse(Q[2]).kind == "select"
-        assert time.monotonic() - t0 < 0.5, name
+        waits[name] = time.monotonic() - t0
     th.join(30)
+    # 固定の秒数でなく、ふさいだ重い読み自身の長さとの比で見る（ふさがれた子を待てば、その長さ近く待たされる）
+    assert all(w < 0.2 * heavy_s[0] for w in waits.values()), (waits, heavy_s)
 
 
 # ---------------------------------------------------------------------------
