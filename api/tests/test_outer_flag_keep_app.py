@@ -80,7 +80,7 @@ def test_ids_of_the_previous_version_stay_readable_while_the_new_version_is_not_
         res = c.post("/api/outer/sync", headers=_AUTH)
         assert res.status_code == 200 and not res.json()["failed"], res.text
         assert c.get("/describe", params={"iri": f"{EX}p/3"}, headers={"Accept": "text/turtle"}).status_code == 200
-        assert c.get("/describe", params={"iri": f"{EX}p/2"}, headers={"Accept": "text/turtle"}).status_code == 404
+        assert c.get("/describe", params={"iri": f"{EX}p/2"}, headers={"Accept": "text/turtle"}).status_code == 410  # 版 2 に無い ID: 404 ではなく「更新で無くなりました」（Step 5）
         assert _names(c) == {"a2", "c", "d"}
         rep = c.get("/api/outer/check", headers=_AUTH).json()
         assert rep["mismatch"] == 0 and rep["lag"] == 0
