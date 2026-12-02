@@ -369,8 +369,8 @@ class ReaderSet:
                     continue
                 raise ReadRefused("fault") from None
             if rep.get("ok") is True:
-                if attempt == 1:
-                    self._rebuilt = True
+                if attempt == 1 or self._broken:
+                    self._rebuilt = True  # 作り直して戻った（壊れの語から戻るときも）
                     self._broken = False
                 return Parsed(
                     kind=rep.get("kind"),
