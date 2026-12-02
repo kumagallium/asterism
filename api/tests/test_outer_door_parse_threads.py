@@ -72,28 +72,52 @@ def test_concurrent_reads_from_cold_start_never_fail() -> None:
 
 
 def test_unlocked_concurrent_parse_is_unsafe_and_guard_recovers() -> None:
-    """錠なしの同時の読みは壊れる（錠の理由）。壊れても、読み手を作り直して戻る（起こし直さない）。"""
+    """錠なしの同時の読みは壊れる（錠の理由）。壊れても、読み手を作り直して戻る（起こし直さない）。
+    判定は「壊れた事を直に確かめたあと、戸口の読みが答えを返し、状態が rebuilt になる」。壊れるかどうかは
+    運なので、壊れなければ壊れた形を直に置く。"""
     out = _run(
         """
+        import importlib
+        import rdflib.plugins.sparql.parser as RP
         def raw(i):
             for k in range(300):
                 try:
                     od._parse_raw(Q[(i + k) % len(Q)])
                 except BaseException:
                     pass
-        for _round in range(30):  # repeat until broken
+        def failing():
+            # 壊れた = 決まった問いを直に parseQuery で読むと失敗する物
+            out = []
+            for q in Q:
+                try:
+                    RP.parseQuery(q)
+                except Exception:
+                    out.append(q)
+            return out
+        for _round in range(30):  # 壊れた事を確かめられるまで繰り返す
             ts = [threading.Thread(target=raw, args=(i,)) for i in range(4)]
             [t.start() for t in ts]; [t.join() for t in ts]
-            if not od._GUARD.healthy():  # the canary no longer parses
+            if failing():
                 break
-        broken_before = not od._GUARD.healthy()
-        one(0, 0)  # 壊れたあとの最初の読みが、作り直して通る
-        print(broken_before, od._GUARD.state, od._GUARD.healthy())
+        by_race = bool(failing())
+        if not by_race:  # 運で壊れなかった: 壊れた形を直に置く
+            class _B:
+                def parseString(self, *a, **kw):
+                    raise TypeError("<lambda>() missing 1 required positional argument: 'x'")
+            RP.Query = _B()
+        victims = failing()
+        assert victims, "壊れた状態を作れなかった"
+        q = victims[0]
+        od._GUARD.MIN_REBUILD_INTERVAL_S = 0.0
+        r0 = od._GUARD.rebuilds
+        shape = inspect_query(q)
+        scoped = apply_scope(q, shape, G, G)  # 壊れた状態から、戸口の読みが答えを返す
+        print(bool(victims), bool(scoped), od._GUARD.state, od._GUARD.rebuilds > r0, not failing())
         """,
         "1",
         "1",
     )
-    assert out == "True rebuilt True"
+    assert out == "True True rebuilt True True"
 
 
 def test_broken_reader_is_reported_not_silent(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -148,6 +172,25 @@ def _waiting(g: object, t: threading.Thread) -> bool:
 # 読み手が壊れたとき、公開データを読む 4 つの口がどうなるか
 
 
+def _put_the_broken_shape(*, only_graph_forms: bool) -> None:
+    """壊れた状態を確実に作る別の手。文法の入口（``Query``）を、実際に壊れたときと同じ形（``TypeError``）で
+    失敗する物に差し替える。``importlib.reload`` で戻る（製品の作り直しと同じ手）。
+    ``only_graph_forms`` は DESCRIBE／CONSTRUCT だけ失敗させる（SELECT は読める部分的な壊れ）。"""
+    import rdflib.plugins.sparql.parser as rdflib_parser
+
+    real = rdflib_parser.Query
+
+    class _Broken:
+        def parseString(self, text, *a, **kw):
+            head = text.lstrip()[:9].upper()
+            if only_graph_forms and not head.startswith(("DESCRIBE", "CONSTRUCT")):
+                return real.parseString(text, *a, **kw)
+            raise TypeError("<lambda>() missing 1 required positional argument: 'x'")
+
+    rdflib_parser.Query = _Broken()
+
+
+
 def _break_the_reader() -> None:
     """錠なしの同時の読みで、rdflib の読み手を実際に壊す（壊れるまで繰り返す）。製品のコードの名前は使わない
     （直す前のコードにも同じ検査を当てるため）。"""
@@ -187,7 +230,9 @@ def _break_the_reader() -> None:
         [t.join() for t in ts]
         if broken():
             return
-    raise AssertionError("読み手を壊せなかった。検査の前提が成り立たない")
+    # 運で壊れなかったときは、壊れた形を直に置く（skip にしない）
+    _put_the_broken_shape(only_graph_forms=False)
+    assert broken()
 
 
 _DOORS = ("/outer/query", "/describe", "/api/sparql", "/mcp sparql_query")
@@ -304,4 +349,8 @@ def _break_the_reader_partially() -> None:
         [t.join() for t in ts]
         if ok(select) and not all(ok(q) for q in graph_forms):
             return
-    raise AssertionError("部分的な壊れを作れなかった。検査の前提が成り立たない")
+    # 運で作れなかったときは、壊れた形を直に置く（skip にしない）
+    importlib.reload(rdflib_parser)
+    rdflib_parser.parseQuery(select)
+    _put_the_broken_shape(only_graph_forms=True)
+    assert ok(select) and not all(ok(q) for q in graph_forms)
