@@ -100,14 +100,19 @@ def test_a_heavy_read_does_not_block_other_requests() -> None:
             tasks = [asyncio.create_task(ac.post("/outer/query", content=heavy, headers=Q_HDR)) for _ in range(2)]
             await asyncio.sleep(0.2)  # 読みが走り始めた
             worst = 0.0
+            during = 0  # 重い読みがまだ終わっていない間に返った、軽い要求の数
             for _ in range(8):
                 t0 = time.perf_counter()
                 r = await ac.get("/light")
                 worst = max(worst, time.perf_counter() - t0)
                 assert r.status_code == 200
+                if not all(t.done() for t in tasks):
+                    during += 1
                 await asyncio.sleep(0.1)
             assert worst < 0.3, worst  # 読みが同期で走ると、ここが秒単位で待たされる
-            assert not all(t.done() for t in tasks)  # 読みの間に軽い要求が通った（読みはまだ終わっていない）
+            # 読みの間に軽い要求が通った。「8 本を投げ終えた時点で、読みがまだ終わっていない」とは
+            # 見ない（読みを子へ出して 2 本が並んで走ると、約 1 秒で終わり、時機で落ちた）。
+            assert during >= 1, during
             await asyncio.gather(*tasks)
         finally:
             await ac.aclose()
@@ -297,9 +302,19 @@ def test_named_forms_that_look_like_keywords_or_operators() -> None:
 # --- 呼び手で枠を分ける -------------------------------------------------------------------------
 
 
-def test_an_external_flood_does_not_make_internal_callers_wait() -> None:
-    """外から最悪の入力を枠いっぱいに投げている間も、アプリの中の呼び手の問いが普通の速さで返る。"""
+#: 外から通る最悪の問い（``_heavy(9)``）1 本の読みの、空いた機械での長さ（秒。実測 1.0〜1.3）。遅い機械では、
+#: 検査の中で測った同じ問いの読みの長さがこれより長くなる。待ちの判定は、その比で伸ばす（機械の速さに依らない形）
+HEAVY_READ_REFERENCE_S = 1.3
+
+
+def test_an_external_flood_does_not_make_internal_callers_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """外から最悪の入力を枠いっぱいに投げている間も、アプリの中の呼び手の問いが普通の速さで返る。
+    検査の速さのための差し替えをせず、製品の読みの子の組み（外と中で別の集まり・外の子は優先度を下げる）を使う。"""
     from asterism.store_outer import OuterStore
+
+    from tests.conftest import PRODUCT_MAKE_READERS
+
+    monkeypatch.setattr(outer_door, "_make_readers", PRODUCT_MAKE_READERS)
 
     from asterism_api.outer_door import DoorTransport
 
@@ -308,7 +323,11 @@ def test_an_external_flood_does_not_make_internal_callers_wait() -> None:
         door: OuterDoor = app.state.outer_door
         inner = OuterStore.over(DoorTransport(door))
         try:
+            await inner.sparql_select("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1")  # 中の子を起こしておく（起動は最初の読みのとき）
             heavy = _heavy(9)
+            t0 = time.perf_counter()
+            await ac.post("/outer/query", content=heavy, headers=Q_HDR)
+            one = time.perf_counter() - t0  # 同じ機械・同じ負荷での、外の読み 1 本の長さ
             flood = [asyncio.create_task(ac.post("/outer/query", content=heavy, headers=Q_HDR)) for _ in range(10)]
             await asyncio.sleep(0.3)  # 外向きの枠（同時 2・待ち 8）がいっぱい
             r = await ac.post("/outer/query", content=heavy, headers=Q_HDR)
@@ -319,9 +338,12 @@ def test_an_external_flood_does_not_make_internal_callers_wait() -> None:
                 data = await inner.sparql_select("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1")  # アプリの中の呼び手
                 worst = max(worst, time.perf_counter() - t0)
                 assert "results" in data
-            # 読みは全枠で同時に 1 本（rdflib は同時の読みが安全でない）。中の呼び手は錠を先に通るので、待つのは
-            # 走っている外の 1 本が終わるまで（通る最悪の問い 1 本の読み＝約 1.1 秒）。枠が共有なら数秒待たされる
-            assert worst < 2.5, worst
+            # 外の読みは外用の子、中の読みは中用の子で走る（別のプロセス）。外が枠いっぱいでも、中は待たない
+            # （4b の約束 0.5 秒未満。読みを同時に 1 本にしていた間は 2.5 秒に緩めていた）
+            # 機械が遅いほど、外の読み 1 本も長くなる。待ちの上限は、空いた機械の 0.5 秒を、読み 1 本の長さの比で伸ばす
+            # （枠をただ大きくするのではない。待ちが外の読みの長さに比例するなら＝錠・集まりの共有、この比でも落ちる）
+            limit = 0.5 * max(1.0, one / HEAVY_READ_REFERENCE_S)
+            assert worst < limit, (worst, limit, one)
             assert not all(t.done() for t in flood)  # 外の読みはまだ走っている間に返った
             rs = await asyncio.gather(*flood)
             assert any(x.status_code == 429 for x in rs)

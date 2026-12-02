@@ -50,6 +50,7 @@ Asterism は 1 つのソフトのまま **手元（ラップトップ）／常�
 3. **`--host` は意図的に無い**。ループバック注入と広いバインドは両立しない（LAN の誰でも書けることになる）。LAN 共有をしたければそれは常時稼働層（compose）の仕事。
 4. **SPA 配信**は caddy の分割を再現: `/assets/*` のミスは**素の 404**（`vite:preloadError` の stale-chunk 自己修復が index.html フォールバックで壊れる — 2026-07 の実障害）、それ以外は index.html フォールバック（SPA はハッシュルーティングなのでこれで十分）+ `Cache-Control: no-cache`。`/api/*`・`/jobs`・`/health`・`/describe`・`/upload/*` は先に登録済みなので影にならない。`ui/dist` が無ければ API のみで起動し、ビルド方法を案内。
 5. **Oxigraph 子プロセス**: `oxigraph serve --location <home>/oxigraph_store --bind 127.0.0.1:<空きポート>`（固定 argv・シェル無し・ログは `<home>/logs/oxigraph.log`・終了時 terminate→kill）。バイナリ探索は `ASTERISM_OXIGRAPH_BIN` → PATH。見つからなければ**インストール手順つきの明確な失敗**（brew / cargo / releases）。既に動いているストアがあれば `--oxigraph-url` / `CSV2RDF_OXIGRAPH_URL` で子プロセスを起こさない。
+5b. **読みの子プロセス**（公開データの問いの読み。ADR `proposal-confirmation-model.md` §14.1）: 最初の読みのときに、`sys.executable -I <asterism_api/sparql_reader_child.py>` を最大 4 つ（外 2・中 2）起こす（標準入出力で 1 行ずつ・環境は空・作業の場所 `/`）。束ねたデスクトップでは `sys.executable` が束ねた Python（`uv-python/…/bin/python3`）なので、起こし方は追加の設定なしで同じ。アプリと同じプロセスグループに居るので、殻のグループごとの停止（SIGTERM→SIGKILL）で止まる。さらに、アプリだけが SIGKILL されても、標準入力が閉じ・親の PID の見張り（0.5 秒おき）で数百ミリ秒内に終わる（孤児が残らない）。起こせないときはアプリのプロセスの中で読み、`/health` の `sparql_reader` が `inline`。
 6. **env 既定（`setdefault`＝ユーザー設定が勝つ）**: データパス一式のほか
    `ASTERISM_EXPOSE_RAW_SPARQL=1`（単一ユーザーのループバック箱は露出プロファイルの「同居・開」端。SPARQL ビューは製品の一部）と
    `ASTERISM_ALLOW_PRIVATE_LLM_BASE=1`（ローカル Ollama/LM Studio をモデル一覧に出す）。
