@@ -716,7 +716,7 @@ def test_a_scope_that_cannot_be_placed_or_reread_is_refused_not_passed_through(m
         monkeypatch.setattr(outer_door, "parseQuery", flaky)
         r = q(c, "SELECT * WHERE { ?s ?p ?o }")
         assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.unreadable_query"
-        assert calls["n"] == 1  # rdflib で読むのは最終の文の 1 回だけ
+        assert calls["n"] == 2  # 構文の誤りでない失敗は、読み手を作り直して 1 回だけ読み直す（それ以上は読まない）
     assert sent == []
 
 

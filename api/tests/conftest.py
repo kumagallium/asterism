@@ -57,3 +57,18 @@ def _warn_only_for_the_net_check_when_unspecified(
     if request.node.get_closest_marker("product_default") is not None:
         return
     monkeypatch.setattr(outer_netcheck, "UNSET_POLICY", lambda: outer_netcheck.POLICY_WARN)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_sparql_reader_state() -> None:
+    """公開データを読む部品の状態（``/health`` の ``sparql_reader``）は、プロセスに 1 つ。
+
+    読み手をわざと壊す検査（``test_outer_door_parse_threads.py``）のあとに ``rebuilt`` が残り、
+    ``/health`` の形を確かめる別の検査が、走る順で落ちた。検査ごとに ``ok`` から始める。"""
+    from asterism_api import outer_door
+
+    guard = outer_door._GUARD
+    guard.state = "ok"
+    guard.rebuilds = 0
+    guard._last_rebuild = -1e9
+

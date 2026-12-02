@@ -316,6 +316,36 @@ class Plan:
         return out
 
 
+@dataclass
+class _Keep:
+    #: 旗の行（写せなかった版を指す行は、外側の前の旗に差し替える・前が無ければ外す）
+    control: dict[str, str | None]
+    #: 残す外側の前の版 → それを指す鍵
+    versions: dict[str, str]
+
+
+def _keep_previous_flags(
+    plan: Plan, out_ctl: dict[str, str | None], names: set[str], uncopied: set[str]
+) -> _Keep:
+    """新しい版（``uncopied``）が外側に写せていない間の、旗の在るべき姿。
+
+    足す向きは遅れてよい。旗は、外側の今の旗（前の版）のまま残し、その版も残す。前の版が無い
+    （一度も写せていない新しいデータセット）なら旗を立てない。``plan.control`` に無い鍵
+    （取り下げ・削除）は元から旗が無いので、ここで旗が残る事は無い（外す向きは外側が先）。"""
+    control = dict(plan.control)
+    versions: dict[str, str] = {}
+    for key, lg in plan.control.items():
+        if not lg or lg not in uncopied:
+            continue
+        old = out_ctl.get(key)
+        if old and old != lg and old in names:
+            control[key] = old
+            versions[old] = key
+        elif old != lg:
+            control.pop(key)
+    return _Keep(control, versions)
+
+
 def _excluded_term(var: str, tag: str, published_ontologies: list[str]) -> str:
     """``var`` が、読み範囲に無いデータセットだけの語か（取り下げ・未公開・削除）。
 
@@ -677,11 +707,13 @@ class OuterMirror:
             f"SELECT ?s ?p ?o WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ ?s ?p ?o }} }}",
         )
 
-    def _expected_control_rows(self, plan: Plan) -> list[Row]:
+    def _expected_control_rows(
+        self, plan: Plan, control: dict[str, str | None] | None = None
+    ) -> list[Row]:
         rows: list[Row] = []
         st = _nt_iri(substrate.STATUS_PREDICATE)
         lgp = _nt_iri(substrate.LIVE_GRAPH_PREDICATE)
-        for key, lg in sorted(plan.control.items()):
+        for key, lg in sorted((plan.control if control is None else control).items()):
             rows.append((_nt_iri(key), st, f'"{substrate.STATUS_PROMOTED}"'))
             if lg:
                 rows.append((_nt_iri(key), lgp, _nt_iri(lg)))
@@ -756,8 +788,12 @@ class OuterMirror:
             else:
                 add(g, spec.kind, "ok", present=True)
         # 旗
-        want_c = fingerprint(self._expected_control_rows(plan))
         out_ctl = await self._outer_control()
+        # 新しい版がまだ外側に写せていない間は、旗は外側の前の版を指して残る（遅れは、その新しい版の行で数える）
+        keep = _keep_previous_flags(
+            plan, out_ctl, names, {r["graph"] for r in rows if r["kind"] == "version" and r["state"] != "ok"}
+        )
+        want_c = fingerprint(self._expected_control_rows(plan, keep.control))
         hub_keys = {k for k in out_ctl if substrate.is_hub_graph(k)}
         have_c = fingerprint(
             [
@@ -791,7 +827,7 @@ class OuterMirror:
                 st = "lag"
             add(hk, "hub", st, present=hk in names)
         # 在るべきでない物
-        expected = plan.expected_graphs()
+        expected = plan.expected_graphs() | set(keep.versions)
         leaks = sorted(n for n in names if n not in expected)
         for g in leaks:
             add(g, "unexpected", "mismatch", present=True)
@@ -1073,6 +1109,7 @@ class OuterMirror:
         report = await self.check(deep=deep, plan=plan)
         todo = {r["graph"] for r in report["graphs"] if r["state"] in ("lag", "mismatch")}
         names = await self._outer_graph_names()
+        uncopied: set[str] = set()  # 写そうとして写せなかった版（旗を向けない）
         # 1. 版（直に入れる）
         for g, key in sorted(plan.versions.items()):
             if not (full or g in todo):
@@ -1085,6 +1122,7 @@ class OuterMirror:
                 res.copied.append(g)
             except OuterMirrorError as exc:  # 1 つの版が写せなくても、ほかの合わせは止めない
                 res.failed.append(f"{g}: {exc}")
+                uncopied.add(g)
                 logger.warning("outer mirror: %s", exc)
         # 2. 小さいグラフ（仮経由で差し替え）
         for g, spec in sorted(plan.smalls.items()):
@@ -1097,7 +1135,11 @@ class OuterMirror:
         # 3. 旗を 1 回の更新で切り替える
         await self._cp("before-flip")
         plan = await self._refresh_control(plan)
-        await self._keep_flag_of_uncopied_versions(plan, res)
+        if uncopied:
+            # 写せなかった版へは旗を切り替えない（外側に無い・半端な版へ向けると、前の版の ID が引けなくなる）
+            keep = _keep_previous_flags(plan, await self._outer_control(), await self._outer_graph_names(), uncopied)
+            plan.control = keep.control
+            plan.versions.update(keep.versions)
         self._plan_guard = plan
         await self._gate_flip(plan)
         if await self._flip_control(plan):
@@ -1208,23 +1250,6 @@ class OuterMirror:
                 wanted[key] = lg
         plan.control = wanted
         return plan
-
-    async def _keep_flag_of_uncopied_versions(self, plan: Plan, res: SyncResult) -> None:
-        """新しい版が写せなかった（``res.failed``）旗は切り替えない。外側の前の旗と版を、在るべき姿に残す
-        （外側に無い版へ旗を向けて、前の版の ID を「更新で無くなりました」と答えない）。"""
-        failed = {f.split(": ", 1)[0] for f in res.failed}
-        if not failed:
-            return
-        names = await self._outer_graph_names()
-        out_ctl = await self._outer_control()
-        for key, lg in list(plan.control.items()):
-            if lg and lg in failed and lg not in names:
-                old = out_ctl.get(key)
-                if old and old in names:
-                    plan.control[key] = old
-                    plan.versions[old] = key
-                else:
-                    plan.control.pop(key)
 
     async def _flip_control(self, plan: Plan) -> bool:
         """外側の旗を、在るべき姿に合わせる（ハブの行は触らない）。1 回の更新。"""
