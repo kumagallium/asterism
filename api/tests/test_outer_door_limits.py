@@ -100,14 +100,19 @@ def test_a_heavy_read_does_not_block_other_requests() -> None:
             tasks = [asyncio.create_task(ac.post("/outer/query", content=heavy, headers=Q_HDR)) for _ in range(2)]
             await asyncio.sleep(0.2)  # 読みが走り始めた
             worst = 0.0
+            during = 0  # 重い読みがまだ終わっていない間に返った、軽い要求の数
             for _ in range(8):
                 t0 = time.perf_counter()
                 r = await ac.get("/light")
                 worst = max(worst, time.perf_counter() - t0)
                 assert r.status_code == 200
+                if not all(t.done() for t in tasks):
+                    during += 1
                 await asyncio.sleep(0.1)
             assert worst < 0.3, worst  # 読みが同期で走ると、ここが秒単位で待たされる
-            assert not all(t.done() for t in tasks)  # 読みの間に軽い要求が通った（読みはまだ終わっていない）
+            # 読みの間に軽い要求が通った。「8 本を投げ終えた時点で、読みがまだ終わっていない」とは
+            # 見ない（読みを子へ出して 2 本が並んで走ると、約 1 秒で終わり、時機で落ちた）。
+            assert during >= 1, during
             await asyncio.gather(*tasks)
         finally:
             await ac.aclose()
