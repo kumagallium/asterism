@@ -12,6 +12,12 @@ os.environ.setdefault("ASTERISM_ASSERT_OUTER_MARKS", "1")
 
 __all__ = ["real_pair", "real_pair_nohttp"]
 
+# 製品の ``_make_readers``（外と中が別の子の集まり・数・上限の時間）。下の自動の差し替えより前に控える。
+# 差し替えない検査（``test_outer_door_reader_procs.py``）が、これをそのまま使う
+from asterism_api import outer_door as _outer_door
+
+PRODUCT_MAKE_READERS = _outer_door._make_readers
+
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(

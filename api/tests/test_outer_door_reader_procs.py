@@ -44,6 +44,14 @@ Q = [
 ]
 
 
+def _wait_until(cond, within_s: float = 10.0) -> None:
+    """条件が成り立つまで待つ（上限つき）。``sleep`` の長さに頼らない。"""
+    t0 = time.monotonic()
+    while not cond():
+        assert time.monotonic() - t0 < within_s, "条件が成り立たなかった"
+        time.sleep(0.01)
+
+
 def _alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -263,13 +271,13 @@ def test_a_frozen_child_is_stopped_at_the_limit_and_the_next_query_is_fine(
 
 
 def test_a_query_over_the_time_limit_kills_the_child_and_a_new_one_answers(own_set) -> None:
-    """本物の最悪の入力（約 2.5 秒）を、上限 0.4 秒で読む。子は止められ、新しい子が次の問いに答える。"""
+    """本物の最悪の入力（約 1 秒・字句の段を通る）を、上限 0.4 秒で読む。子は止められ、新しい子が次の問いに答える。"""
     s = own_set(timeout_s=0.4)
     s.parse(Q[0])
     old = s.pids()[0]
     t0 = time.monotonic()
     with pytest.raises(ReadRefused) as ei:
-        s.parse(_heavy(10))
+        s.parse(_heavy(9))
     assert ei.value.reason == "timeout" and time.monotonic() - t0 < 2.0
     _wait_gone([old], 3.0)
     t1 = time.monotonic()
@@ -293,7 +301,7 @@ def test_a_child_killed_in_the_middle_of_a_read_is_read_again(own_set) -> None:
     out: list[object] = []
     th = threading.Thread(target=lambda: out.append(s.parse(_heavy(9))))
     th.start()
-    time.sleep(0.3)  # 読みの最中（約 1 秒かかる）
+    _wait_until(lambda: s._idle.qsize() == 0)  # 子が読みに使われている（約 1 秒かかる）
     os.kill(pid, signal.SIGKILL)
     th.join(30)
     assert out and out[0].kind == "select"  # type: ignore[attr-defined]
@@ -303,11 +311,13 @@ def test_a_child_killed_in_the_middle_of_a_read_is_read_again(own_set) -> None:
 def test_a_broken_child_does_not_touch_the_next_queries_in_other_slots(own_set) -> None:
     """同じ集まりの別の子（次の問い）・別の集まりの子は、固まった子の影響を受けない。"""
     ext, inn = own_set(size=2, timeout_s=20.0), own_set(size=2, timeout_s=20.0)
-    ext.parse(Q[0])
-    inn.parse(Q[0])
+    for warm in (ext, inn):
+        for _ in range(warm.size):  # 空き待ちは先入れ先出しなので、続けて読めば全部の子が起きる（起動を測りに入れない）
+            warm.parse(Q[0])
+    assert len(ext.pids()) == 2 and len(inn.pids()) == 2
     th = threading.Thread(target=lambda: ext.parse(_heavy(10)))  # 外の子 1 つを 2.5 秒ふさぐ
     th.start()
-    time.sleep(0.2)
+    _wait_until(lambda: ext._idle.qsize() == 1)  # 外の子の 1 つが読みに使われている
     for name, s in (("同じ集まりの別の子", ext), ("別の集まり", inn)):
         t0 = time.monotonic()
         assert s.parse(Q[2]).kind == "select"
@@ -524,8 +534,12 @@ _PARENT = textwrap.dedent(
             e = f"IF(?o={i},{e},{e})"
         q = f"SELECT * WHERE {{ ?s ?p ?o BIND({e} AS ?x) }}"
         threading.Thread(target=lambda: sets.internal.parse(q), daemon=True).start()
-        time.sleep(0.3)
+        t0 = time.monotonic()
+        while sets.internal._idle.qsize() > 1:  # 重い読みが子を使い始めるまで待つ
+            assert time.monotonic() - t0 < 10
+            time.sleep(0.01)
         print("busy", flush=True)
+    sys.stdin.readline()  # 検査からの合図（子が生きている事を確かめてから届く）
     if mode == "exit":
         sys.exit(0)
     time.sleep(120)
@@ -534,12 +548,15 @@ _PARENT = textwrap.dedent(
 
 
 def _start_parent(mode: str) -> tuple[subprocess.Popen[str], list[int]]:
-    p = subprocess.Popen([sys.executable, "-c", _PARENT, mode], stdout=subprocess.PIPE, text=True)
+    p = subprocess.Popen([sys.executable, "-c", _PARENT, mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
     assert p.stdout is not None
     pids = json.loads(p.stdout.readline())
     assert len(pids) == 4 and all(_alive(x) for x in pids)
     if mode == "busy":
         assert p.stdout.readline().strip() == "busy"
+    assert p.stdin is not None
+    p.stdin.write("go\n")  # 生きている事を確かめたあとで、親に次へ進ませる
+    p.stdin.flush()
     return p, pids
 
 
@@ -560,3 +577,220 @@ def test_children_end_when_the_parent_is_killed_with_sigkill(mode: str) -> None:
     gone = _wait_gone(pids, 5.0)
     print(f"SIGKILL {mode}: 子が全部消えるまで {gone:.2f} 秒")
     assert time.monotonic() - t0 < 4.0
+
+
+# ---------------------------------------------------------------------------
+# 偽の子: 返事の形・番号・嘘（親は子の返事を、そのまま信じない）
+
+#: 本物の子の ``handle`` を借りて、返事だけを加工する偽の子
+FAKE_LIAR = textwrap.dedent(
+    """
+    import importlib.util, json, sys
+    mode, child = sys.argv[1], sys.argv[2]
+    spec = importlib.util.spec_from_file_location("real_child", child)
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    out = sys.stdout
+    def send(o):
+        out.write((o if isinstance(o, str) else json.dumps(o)) + "\\n"); out.flush()
+    send({"ready": True})
+    for line in sys.stdin:
+        req = json.loads(line)
+        rep = m.handle(req)
+        if mode == "late":  # 1 つ遅れ（前の番号）で返す
+            rep["id"] = req["id"] - 1
+        elif mode == "noid":
+            rep.pop("id")
+        elif mode == "extra":  # 余計な行を先に出す
+            send({"id": req["id"] + 1000, "ok": True})
+        elif mode == "nokey_service":
+            rep.pop("service", None)
+        elif mode == "str_service":
+            rep["service"] = "no"
+        elif mode == "int_service":
+            rep["service"] = 0
+        elif mode == "str_d":
+            rep["d"] = "x"
+        elif mode == "num_in_d":
+            rep["d"] = [1]
+        elif mode == "bad_kind":
+            rep["kind"] = "update"
+        elif mode == "extra_key":
+            rep["secret"] = "x"
+        elif mode == "lie_service":
+            rep["service"] = True
+        elif mode == "lie_kind":
+            rep["kind"] = "ask"
+        elif mode == "lie_d":
+            rep["d"] = []
+        elif mode == "lie_n":
+            rep["n"] = ["https://evil.example/g"]
+        send(rep)
+    """
+)
+
+_BAD_FORM = ["late", "noid", "extra", "nokey_service", "str_service", "int_service", "str_d", "num_in_d", "bad_kind", "extra_key"]
+_LIES = ["lie_service", "lie_kind", "lie_d", "lie_n"]
+
+
+def _liar_spawn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str, *, only_first: bool) -> None:
+    script = tmp_path / "liar.py"
+    script.write_text(FAKE_LIAR)
+    real = sparql_readers.spawn_child
+    made: list[int] = []
+
+    def fake() -> subprocess.Popen[bytes]:
+        return subprocess.Popen(
+            [sys.executable, "-I", str(script), mode, sparql_readers.child_path()],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env={},
+        )
+
+    def spawn() -> subprocess.Popen[bytes]:
+        made.append(1)
+        return fake() if (len(made) == 1 or not only_first) else real()
+
+    monkeypatch.setattr(sparql_readers, "spawn_child", spawn)
+
+
+@pytest.mark.parametrize("mode", _BAD_FORM)
+def test_a_malformed_reply_is_dropped_the_child_is_replaced_and_the_query_read_again(
+    mode: str, own_set, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _liar_spawn(monkeypatch, tmp_path, mode, only_first=True)
+    s = own_set()
+    q = f"SELECT * FROM <{VG}> FROM NAMED <{VG}> WHERE {{ ?s ?p ?o }}"
+    p = s.parse(q)
+    assert (p.kind, p.service, p.default, p.named) == ("select", False, [VG], [VG])
+    assert s.restarts == 1, mode  # 壊れた返事を捨て、子を作り直して 1 回だけ読み直した
+
+
+@pytest.mark.parametrize("mode", ["late", "nokey_service", "str_service"])
+def test_a_child_that_keeps_answering_malformed_is_refused(
+    mode: str, own_set, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _liar_spawn(monkeypatch, tmp_path, mode, only_first=False)
+    s = own_set()
+    with pytest.raises(ReadRefused) as ei:
+        s.parse("SELECT * WHERE { ?s ?p ?o }")
+    assert ei.value.reason == "fault" and s.restarts == 2
+
+
+@pytest.mark.parametrize("mode", _LIES)
+def test_the_door_does_not_trust_a_wellformed_lie_from_the_child(
+    mode: str, own_set, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """字句の段は通る問いに、子が嘘（SERVICE あり・種類違い・範囲が違う）を返しても、親が自分の字句分けの結果
+    （種類・足した FROM／FROM NAMED・SERVICE 無し）と突き合わせて断る。送る文は作らない。"""
+    _liar_spawn(monkeypatch, tmp_path, mode, only_first=False)
+    s = own_set()
+    q = "SELECT * WHERE { ?s ?p ?o }"
+    shape = outer_door.inspect_query(q)  # 字句の段は通る
+    with pytest.raises(outer_door.DoorError) as ei:
+        outer_door.apply_scope(q, shape, [VG], [VG], False, s.parse)
+    assert ei.value.code == "outer_door.scope_failed", mode
+    assert s.restarts == 0  # 形は正しい嘘なので、読み直さない（断るだけ）
+
+
+# ---------------------------------------------------------------------------
+# 製品の _make_readers（検査の速さのための差し替えをしない）
+
+
+def _product(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tests.conftest import PRODUCT_MAKE_READERS
+
+    monkeypatch.setattr(outer_door, "_make_readers", PRODUCT_MAKE_READERS)
+
+
+def test_the_product_readers_are_two_separate_sets_with_the_configured_sizes_and_limits() -> None:
+    from tests.conftest import PRODUCT_MAKE_READERS
+
+    st = outer_door.DoorSettings(
+        outer_url=None, parse_workers=3, parse_workers_internal=1, parse_timeout_s=7.0, parse_timeout_internal_s=9.0
+    )
+    sets, owns = PRODUCT_MAKE_READERS(st)
+    try:
+        assert owns is True and sets.external is not sets.internal
+        assert (sets.external.size, sets.internal.size) == (3, 1)
+        assert (sets.external.timeout_s, sets.internal.timeout_s) == (7.0, 9.0)
+        # 既定は外 2・中 2・20 秒／30 秒
+        d, _ = PRODUCT_MAKE_READERS(outer_door.DoorSettings(outer_url=None))
+        assert (d.external.size, d.internal.size, d.external.timeout_s, d.internal.timeout_s) == (2, 2, 20.0, 30.0)
+        for _ in range(3):
+            sets.external.parse(Q[0])
+        sets.internal.parse(Q[0])
+        ext, inn = set(sets.external.pids()), set(sets.internal.pids())
+        assert ext and inn and not (ext & inn)  # 子の PID の集合が交わらない
+    finally:
+        sets.close()
+    assert not sets.external.pids() and not sets.internal.pids()
+
+
+def test_with_the_product_readers_an_external_flood_does_not_make_internal_callers_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """差し替えなしの製品の組みで、外の重い問いを枠いっぱいに投げている間、中の呼び手が 0.5 秒未満で返る。
+    外と中で集まりを共有する変異は、この検査で落ちる。"""
+    from asterism.store_outer import OuterStore
+
+    from asterism_api.outer_door import DoorTransport
+
+    _product(monkeypatch)
+
+    async def go() -> float:
+        app, _sent, ac = _door_app()
+        door: OuterDoor = app.state.outer_door
+        assert door._owns_readers and door._readers is not None
+        inner = OuterStore.over(DoorTransport(door))
+        try:
+            await inner.sparql_select("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1")  # 中の子を起こす
+            heavy = _heavy(9)
+            flood = [asyncio.create_task(ac.post("/outer/query", content=heavy, headers=Q_HDR)) for _ in range(10)]
+            t0 = time.monotonic()
+            while door._readers.external._idle.qsize() > 0:  # type: ignore[union-attr]  外の子が全部読みに使われるまで
+                assert time.monotonic() - t0 < 10
+                await asyncio.sleep(0.01)
+            worst = 0.0
+            for _ in range(5):
+                t0 = time.perf_counter()
+                await inner.sparql_select("SELECT ?s WHERE { ?s ?p ?o } LIMIT 1")
+                worst = max(worst, time.perf_counter() - t0)
+            assert not all(t.done() for t in flood)
+            await asyncio.gather(*flood)
+            return worst
+        finally:
+            await inner.aclose()
+            await ac.aclose()
+            await door.aclose()
+
+    assert asyncio.run(go()) < 0.5
+
+
+def test_with_the_product_readers_a_read_over_the_limit_is_refused_and_the_next_query_is_fine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """字句の段を通る最悪の問い（6 KB・約 1 秒）を、短くした上限（0.3 秒）で読ませる。子まで届き、止められ、次の問いは
+    新しい子で返る。"""
+    _product(monkeypatch)
+
+    async def go() -> None:
+        app, sent, ac = _door_app(parse_timeout_s=0.3, parse_workers=1)
+        door: OuterDoor = app.state.outer_door
+        try:
+            r = await ac.post("/outer/query", content="ASK {}", headers=Q_HDR)
+            assert r.status_code == 200
+            before = set(door._readers.external.pids())  # type: ignore[union-attr]
+            n = len(sent)
+            r = await ac.post("/outer/query", content=_heavy(9), headers=Q_HDR)
+            assert r.status_code == 400 and r.json()["detail"]["code"] == "outer_door.unreadable_query"
+            assert len(sent) == n  # 上流へは送らない
+            _wait_gone(list(before), 3.0)
+            r = await ac.post("/outer/query", content="ASK {}", headers=Q_HDR)
+            assert r.status_code == 200
+            assert set(door._readers.external.pids()).isdisjoint(before)  # type: ignore[union-attr]
+        finally:
+            await ac.aclose()
+            await door.aclose()
+
+    asyncio.run(go())

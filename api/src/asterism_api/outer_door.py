@@ -103,9 +103,10 @@ DEFAULT_MAX_TOKENS_INTERNAL: Final[int] = 30_000
 #: 読みを走らせる専用のスレッドの数（同時に走る読みの数）と、待ってよい数。超えたら 429 の決まった形
 DEFAULT_PARSE_WORKERS: Final[int] = 2
 DEFAULT_PARSE_QUEUE: Final[int] = 8
-#: 読みの上限の時間（秒）。超えたら読みの子ごと止める。外から通す最悪の問い（長さの上限いっぱいの入れ子。実測で約 2.5〜5 秒）の
-#: 2 倍ほど。中の呼び手は、コードが作る大きい問い（実測で最大でも 0.1 秒未満）に、機械が遅い場合の余裕を足した値
-DEFAULT_PARSE_TIMEOUT_S: Final[float] = 10.0
+#: 読みの上限の時間（秒）。超えたら読みの子ごと止める。外から通る最悪の問い（6 KB の入れ子の式）は、空いた機械で
+#: 1.1〜1.3 秒。CPU を 10 本・busy を 30 本載せて 2 本同時に読ませると 7.2〜7.7 秒になったので、外は 20 秒。
+#: 中の呼び手の大きい問い（実測で最大でも 0.1 秒未満）は、遅い機械の余裕を見て 30 秒
+DEFAULT_PARSE_TIMEOUT_S: Final[float] = 20.0
 DEFAULT_PARSE_TIMEOUT_INTERNAL_S: Final[float] = 30.0
 #: 専用のスレッドのスタック（再帰の深い読みが落ちないように）と、そのための再帰の上限
 PARSE_STACK_BYTES: Final[int] = 256 * 1024 * 1024

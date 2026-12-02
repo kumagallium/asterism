@@ -103,6 +103,33 @@ def spawn_child() -> subprocess.Popen[bytes]:
     )
 
 
+_KINDS: Final[frozenset[str]] = frozenset({"select", "ask", "construct", "describe"})
+_ERRS: Final[frozenset[str]] = frozenset({"syntax", "recursion", "too_complex", "shape", "fault"})
+
+
+def _is_str_list(x: object) -> bool:
+    return isinstance(x, list) and all(isinstance(i, str) for i in x)
+
+
+def _well_formed(rep: dict[str, Any], canary: bool) -> bool:
+    """子の返事の形を厳しく確かめる。要る鍵が全部在り、型が合う物だけを受け取る（無い鍵を「無し」と読まない）。
+    合わなければ「応答の崩れ」（子を捨てて読み直す）。"""
+    ok = rep.get("ok")
+    if ok is False:
+        return set(rep) == {"id", "ok", "err"} and rep["err"] in _ERRS
+    if ok is not True:
+        return False
+    if canary:
+        return set(rep) == {"id", "ok"}
+    return (
+        set(rep) == {"id", "ok", "kind", "service", "d", "n"}
+        and rep["kind"] in _KINDS
+        and isinstance(rep["service"], bool)
+        and _is_str_list(rep["d"])
+        and _is_str_list(rep["n"])
+    )
+
+
 class _Slot:
     """子 1 つ（と、その標準出力を読む小さなスレッド）。同時に使うのは 1 本だけ（集まりが保証する）。"""
 
@@ -221,6 +248,8 @@ class _Slot:
         except ValueError as exc:
             raise _Died from exc
         if not isinstance(rep, dict) or rep.get("id") != rid:
+            raise _Died  # 番号が合わない返事（1 つ遅れ・番号なし・余計な行）は捨てる
+        if not _well_formed(rep, body.get("op") == "canary"):
             raise _Died
         return rep
 
@@ -368,12 +397,9 @@ class ReaderSet:
                     self._rebuilt = True  # 作り直して戻った（壊れの語から戻るときも）
                     self._broken = False
                 return Parsed(
-                    kind=rep.get("kind"),
-                    service=bool(rep.get("service")),
-                    default=[str(x) for x in rep.get("d", [])],
-                    named=[str(x) for x in rep.get("n", [])],
+                    kind=rep["kind"], service=rep["service"], default=list(rep["d"]), named=list(rep["n"])
                 )
-            err = str(rep.get("err", "fault"))
+            err = str(rep["err"])
             if err != "fault":
                 raise ReadRefused(err)
             # 構文の誤りでない失敗: 子を捨てて、新しい子で 1 回だけ読み直す
