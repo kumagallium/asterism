@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import i18n from '../i18n'
 import {
+  appendDocument,
   appendToDataset,
   deleteDataset,
   promoteDataset,
   reinstateDataset,
+  renameDataset,
   retractDataset,
 } from '../galleryApi'
 import { publishDatasetNames } from '../api'
@@ -29,6 +31,44 @@ function busy409() {
 afterEach(() => vi.unstubAllGlobals())
 
 describe('409 dataset.busy', () => {
+  it('名前の変更・追記・文書の追記も、画面の言語（英語の画面なら英語）の文で失敗する', async () => {
+    busy409()
+    const before = i18n.language
+    try {
+      for (const lng of ['ja', 'en']) {
+        await i18n.changeLanguage(lng)
+        const sentence = i18n.t('gallery:api.datasetBusy')
+        expect(sentence).not.toMatch(/HTTP|\{/)
+        await expect(renameDataset('d', 'x')).rejects.toThrow(sentence)
+        await expect(appendToDataset('d', [new File(['x'], 'a.csv')])).rejects.toThrow(sentence)
+        await expect(appendDocument('d', new File(['x'], 'a.xml'))).rejects.toThrow(sentence)
+      }
+      expect(i18n.t('gallery:api.datasetBusy')).toMatch(/^Another action is in progress/)
+    } finally {
+      await i18n.changeLanguage(before)
+    }
+  })
+
+  it('かんたんの公開（先に名前を変えてから公開）は、名前の変更が 409 なら公開へ進まない', async () => {
+    const calls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        calls.push(String(url))
+        return new Response(BUSY_BODY, { status: 409 })
+      }),
+    )
+    // KantanWizard.runPublish と同じ順（rename → promote。rename が投げれば promote は呼ばれない）
+    await expect(
+      (async () => {
+        await renameDataset('d', 'x')
+        await promoteDataset('d')
+      })(),
+    ).rejects.toThrow(i18n.t('gallery:api.datasetBusy'))
+    expect(calls.length).toBe(1)
+    expect(calls[0]).toMatch(/\/rename$/)
+  })
+
   it('かんたんの止まったカードは「待って押し直す」（hint: wait）になる', () => {
     const raw = `promote failed (HTTP 409): ${BUSY_BODY}`
     const plain = plainError(raw)

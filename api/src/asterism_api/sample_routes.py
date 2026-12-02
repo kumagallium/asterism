@@ -29,6 +29,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 
 from asterism_api import demo_sample
 from asterism_api.cards_routes import _require_write_auth
+from asterism_api.dataset_locks import locks_of
 
 if TYPE_CHECKING:  # pragma: no cover - type-checking only, avoids a runtime cycle
     from asterism.oxigraph_client import OxigraphClient
@@ -92,7 +93,11 @@ def register_sample_routes(app: FastAPI, cfg: Settings) -> None:
             raise _fail(409, "busy")
         async with lock:
             try:
-                return await work()
+                # 入れ替えは公開中の版を替える。同じデータセットの別の操作（取り下げ・削除…）が
+                # 進んでいる間は断る（409 ``dataset.busy``・何も変えない。ADR §17.13）。
+                # 起動の種まきは受け付ける前なので取らない
+                async with locks_of(app.state.client).hold(dataset_id):
+                    return await work()
             except demo_sample.SampleOpError as exc:
                 raise _fail(exc.status, exc.code) from exc
 

@@ -4968,10 +4968,12 @@ class AppendError(Exception):
     entry points enforce the same gate (promoted-only, rml:source match, …).
     """
 
-    def __init__(self, status: int, detail: str) -> None:
+    def __init__(self, status: int, detail: str, code: str | None = None) -> None:
         super().__init__(detail)
         self.status = status
         self.detail = detail
+        #: 機械の呼び手が見分ける印（``dataset.busy``＝別の操作が進んでいる・押し直せば通る）
+        self.code = code
 
 
 #: 追記が、同じデータセットの別の操作（追記どうし・取り下げ・公開）の終わりを待つ長さ（秒）。
@@ -4994,7 +4996,7 @@ async def _append_batch_to_dataset(
                 registry_root, client, dataset_id, batch, rebuilder=rebuilder
             )
     except DatasetBusy as exc:
-        raise AppendError(409, BUSY_MESSAGE) from exc
+        raise AppendError(409, BUSY_MESSAGE, BUSY_CODE) from exc
 
 
 async def _append_batch_to_dataset_locked(
@@ -5340,7 +5342,7 @@ async def _append_document_to_dataset(
                 registry_root, client, dataset_id, upload, docling_url=docling_url
             )
     except DatasetBusy as exc:
-        raise AppendError(409, BUSY_MESSAGE) from exc
+        raise AppendError(409, BUSY_MESSAGE, BUSY_CODE) from exc
 
 
 async def _append_document_to_dataset_locked(
@@ -11207,6 +11209,8 @@ def build_app(
                     "ended_at": datetime.now(UTC).isoformat(),
                 },
             )
+            if exc.code == BUSY_CODE:  # ほかの操作と同じ形（409・code・Retry-After）で返す
+                raise DatasetBusy from exc
             raise HTTPException(exc.status, exc.detail) from exc
         _log_job(
             cfg,
@@ -11712,6 +11716,8 @@ def build_app(
                     "ended_at": datetime.now(UTC).isoformat(),
                 },
             )
+            if exc.code == BUSY_CODE:  # ほかの操作と同じ形（409・code・Retry-After）で返す
+                raise DatasetBusy from exc
             raise HTTPException(exc.status, exc.detail) from exc
         # 記録: 人の追記のまとまり（確かめは作らない。行が足された事実だけ）
         await record_store_mod.try_record_batch(
@@ -12290,7 +12296,10 @@ def build_app(
             raise HTTPException(400, "name must not be empty")
         if len(name) > 200:
             raise HTTPException(400, "name is too long (max 200 chars)")
-        meta = registry.rename_dataset(cfg.registry_root, dataset_id, name)
+        # 同じデータセットの別の操作（公開・取り下げ・削除…）が進んでいる間は断る（409）。
+        # 画面は「名前の変更 → 公開」の順に送るので、公開が断られる形でも名前だけは変わらない。
+        async with locks_of(app.state.client).hold(dataset_id):
+            meta = registry.rename_dataset(cfg.registry_root, dataset_id, name)
         return JSONResponse({"dataset_id": dataset_id, "dataset": meta})
 
     @app.delete("/api/datasets/{dataset_id}", dependencies=_write_auth)

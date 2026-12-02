@@ -167,7 +167,8 @@ def _hold_and_send(client: TestClient, dataset_id: str, send: Any) -> httpx.Resp
             locks.hold(dataset_id),
             httpx.AsyncClient(transport=asgi, base_url="http://t", timeout=30) as hc,
         ):
-            return await send(hc)
+            # 上限を付ける: 「409 で断らず待ち続ける」壊れ方でも、検査は固まらず落ちる
+            return await asyncio.wait_for(send(hc), timeout=20)
 
     return client.portal.call(go)  # type: ignore[union-attr,no-any-return]
 
@@ -181,6 +182,12 @@ ROUTES: dict[str, Any] = {
     "append": lambda d: lambda hc: hc.post(
         f"/api/datasets/{d}/append", headers=AUTH, files=[("files", ("a.csv", b"x\n1\n", "text/csv"))]
     ),
+    # 文書の追記（錠を外す変異が、前は検査に見つからなかった）
+    "append-document": lambda d: lambda hc: hc.post(
+        f"/api/datasets/{d}/documents", headers=AUTH, files=[("file", ("a.xml", b"<article/>", "application/xml"))]
+    ),
+    # 名前の変更も、同じデータセットの錠を取る（かんたんの公開は、先に名前を変えてから公開する）
+    "rename": lambda d: lambda hc: hc.post(f"/api/datasets/{d}/rename", headers=AUTH, json={"name": "別の名前"}),
 }
 
 
@@ -194,13 +201,41 @@ def test_every_route_takes_the_lock_first(name: str, tmp_path: Path, monkeypatch
     with TestClient(app, headers=_CW_AUTH) as client:
         r = _hold_and_send(client, "ds-a", ROUTES[name]("ds-a"))
         assert r.status_code == 409, (name, r.text)
-        if name == "append":  # 追記は、古い呼び手と同じ「文字列の理由」
-            assert r.json()["detail"] == dl.BUSY_MESSAGE
-        else:
-            assert r.json()["detail"] == {"code": "dataset.busy", "message": dl.BUSY_MESSAGE}
-            assert r.headers.get("retry-after") == "5"
+        # 追記・文書の追記も、ほかの操作と同じ形（code・message・Retry-After）
+        assert r.json()["detail"] == {"code": "dataset.busy", "message": dl.BUSY_MESSAGE}
+        assert r.headers.get("retry-after") == "5"
     assert (tmp_path / "registry" / "ds-a" / "meta.json").read_text() == before  # 何も変わらない
     assert len(ds.graph(rdflib.URIRef(substrate.canonical_graph_iri("ds-a")))) == 1
+
+
+def test_the_machine_callers_get_the_same_busy_shape(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """MCP の ``append_rows``・受け口 ``/api/inbox/rows`` は ``{error, status: 409, code: "dataset.busy"}``。
+    ファイルの監視が使う ``AppendError`` も、``code`` を持つ（``detail`` は今までどおり文）。"""
+    monkeypatch.setattr(main_mod, "_APPEND_BUSY_WAIT_S", 0.05)
+    ds = rdflib.Dataset()
+    _seed_promoted(ds, tmp_path / "registry", "ds-a", [("urn:a1", "Bi2Te3")])
+    app = build_app(_cw_settings(tmp_path), oxigraph_client=_DatasetClient(ds), start_watcher=False)
+    with TestClient(app, headers=_CW_AUTH) as client:
+        send = lambda hc: hc.post(  # noqa: E731
+            "/api/inbox/rows",
+            headers=AUTH,
+            json={"op": "append", "dataset_id": "ds-a", "file_name": "a.json", "rows": [{"id": "1"}]},
+        )
+        r = _hold_and_send(client, "ds-a", send)
+        assert r.status_code == 200, r.text  # 受け口は、失敗も決まった形で返す
+        body = r.json()
+        assert (body["status"], body["code"], body["error"]) == (409, "dataset.busy", dl.BUSY_MESSAGE)
+
+        async def direct() -> None:
+            locks = client.app.state.dataset_locks  # type: ignore[attr-defined]
+            async with locks.hold("ds-a"):
+                with pytest.raises(main_mod.AppendError) as e:
+                    await main_mod._append_batch_to_dataset(
+                        tmp_path / "registry", client.app.state.client, "ds-a", [("a.json", b"[]")]
+                    )
+                assert (e.value.status, e.value.code, e.value.detail) == (409, "dataset.busy", dl.BUSY_MESSAGE)
+
+        client.portal.call(direct)  # type: ignore[union-attr]
 
 
 def test_the_hub_removal_takes_every_participant_lock_in_order(tmp_path: Path) -> None:
@@ -269,7 +304,7 @@ def test_a_second_operation_on_the_same_dataset_is_refused_while_the_first_is_st
         async def cp(n: str) -> None:
             if n == gap and not done:
                 done.append(1)
-                async with httpx.AsyncClient(transport=asgi, base_url="http://t", timeout=120) as hc:
+                async with httpx.AsyncClient(transport=asgi, base_url="http://t", timeout=15) as hc:
                     r = await _second_request(second, did)(hc)
                     got["status"], got["body"] = r.status_code, r.text
 
@@ -329,7 +364,7 @@ def test_the_hole_the_reviewer_found_is_closed_and_the_lock_is_what_closes_it(
         async def cp(n: str) -> None:
             if n == "retire-gap-after-begin" and not done:
                 done.append(1)
-                async with httpx.AsyncClient(transport=asgi, base_url="http://t", timeout=120) as hc:
+                async with httpx.AsyncClient(transport=asgi, base_url="http://t", timeout=15) as hc:
                     r = await hc.delete(f"/api/datasets/{did}?force=true", headers=AUTH)
                     got["delete"] = r.status_code
 
@@ -362,7 +397,7 @@ def test_two_different_datasets_do_not_wait_for_each_other(
         async def cp(n: str) -> None:
             if n == "retire-gap-after-begin" and not done:
                 done.append(1)
-                async with httpx.AsyncClient(transport=asgi, base_url="http://t", timeout=120) as hc:
+                async with httpx.AsyncClient(transport=asgi, base_url="http://t", timeout=15) as hc:
                     got["other"] = (await hc.post(f"/api/datasets/{did2}/retract", headers=AUTH)).status_code
                     got["same"] = (await hc.post(f"/api/datasets/{did}/retract", headers=AUTH)).status_code
 

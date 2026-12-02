@@ -946,6 +946,49 @@ def test_route_refresh_then_restore(
         assert (dest / "mapping.yaml").read_bytes() == mine
 
 
+def test_refresh_and_restore_are_refused_while_another_operation_holds_the_dataset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _snapshot: None
+) -> None:
+    """入れ替え・戻しは公開中の版を替える。同じデータセットの錠を持たれていれば、
+    409 ``dataset.busy`` で何も変えない。"""
+    import asyncio
+
+    import httpx
+
+    dest, body = _route_env(tmp_path, monkeypatch)
+    mine = (dest / "mapping.yaml").read_bytes()
+    with _app(tmp_path) as client:
+        locks = client.app.state.dataset_locks  # type: ignore[attr-defined]
+        locks.wait_s = 0
+        asgi = httpx.ASGITransport(app=client.app, raise_app_exceptions=False)
+
+        async def go() -> list[httpx.Response]:
+            out = []
+            async with (
+                locks.hold(DATASET_ID),
+                httpx.AsyncClient(transport=asgi, base_url="http://t") as hc,
+            ):
+                for url, payload, intent in (
+                    (REFRESH, body, INTENT_REFRESH),
+                    (RESTORE, {"at": "x"}, INTENT_RESTORE),
+                ):
+                    headers = {**_AUTH, "Content-Type": "application/json", INTENT_HEADER: intent}
+                    post = hc.post(url, content=json.dumps(payload), headers=headers)
+                    out.append(await asyncio.wait_for(post, timeout=20))
+            return out
+
+        for res in client.portal.call(go):  # type: ignore[union-attr]
+            assert res.status_code == 409, res.text
+            assert res.json()["detail"]["code"] == "dataset.busy"
+            assert res.headers.get("retry-after") == "5"
+        assert res_ok(client, body)  # 放せば通る
+    assert (dest / "mapping.yaml").read_bytes() != mine  # 通った（入れ替えが走った）
+
+
+def res_ok(client: TestClient, body: dict[str, Any]) -> bool:
+    return _post(client, REFRESH, body).status_code == 200
+
+
 def test_route_needs_json_the_intent_header_and_a_valid_body(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _snapshot: None
 ) -> None:
