@@ -20,7 +20,7 @@ class OuterWithdrawError(OuterMirrorError):
 
 #: 待てば開く（出来ている最中・確かめ中・短い間の停止）。今までどおりのコードと文
 CODE_NOT_READY = "outer_store.not_ready"
-NOT_READY_MESSAGE = "外側のストアは準備中です。出来てから、もう一度お試しください"
+NOT_READY_MESSAGE = "公開データの準備中です。出来てから、もう一度お試しください"
 #: 閉じたまま（待っても開かない）。別のコード・別の文・``Retry-After`` は付けない
 CODE_CLOSED = "outer_store.closed"
 CLOSED_STATES = frozenset({"net_open", "net_unknown", "unset"})

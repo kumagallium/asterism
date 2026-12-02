@@ -50,6 +50,9 @@ ROLE_POINTED: Final[str] = "pointed"
 ROLES: Final[tuple[str, ...]] = (ROLE_HELD, ROLE_POINTED)
 STATE_PENDING: Final[str] = "pending"
 STATE_SETTLED: Final[str] = "settled"
+#: 内側の旗の語（``promoted``）
+STATUS_PROMOTED_WORD: Final[str] = substrate.STATUS_PROMOTED
+STATUS_RETRACTED_WORD: Final[str] = substrate.STATUS_RETRACTED
 STATES: Final[tuple[str, ...]] = (STATE_PENDING, STATE_SETTLED)
 
 #: Turtle の 410 の機械向けの値（``ast:retiredKind``／``ast:retiredRole``）。決まった語の IRI。
@@ -341,6 +344,8 @@ async def counts(reader: Any, fingerprint: str | None) -> dict[str, int]:
 #: 外側へは写さない（内側だけ）。回のグラフの名前は乱数のままで、ID を入れない。
 INDEX_GRAPH: Final[str] = substrate.LIFECYCLE_GRAPH_BASE + "retired-index"
 P_RUN: Final[str] = _V + "retiredRunGraph"
+#: 索引の行が指す回が、どの版を対象にしたか（版のグラフの名前の鍵つきハッシュ。生の名前は持たない）
+P_TARGET: Final[str] = _V + "retiredTarget"
 
 
 @dataclass
@@ -388,19 +393,25 @@ class RetireJob:
     async def rewrite_kind(self, graph: str, kind: str, at: str) -> None:
         await rewrite_kind(self.client, graph, kind, at)
 
-    async def index_set(self, dataset_key: str, graph: str) -> None:
+    def target_hash(self, version_graph: str) -> str:
+        return self.key_of(version_graph)
+
+    async def index_set(self, dataset_key: str, graph: str, target: str | None = None) -> None:
+        """索引へ（データセットの鍵 → 回）。``target`` は対象の版のグラフの名前（鍵つきのハッシュにして持つ）。"""
+        extra = f' ; <{P_TARGET}> "{self.target_hash(target)}"' if target else ""
         await self.client.sparql_update(
-            f"DELETE WHERE {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> <{P_RUN}> ?o }} }} ; "
-            f"INSERT DATA {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> <{P_RUN}> <{graph}> }} }}"
+            f"DELETE WHERE {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> ?p ?o }} }} ; "
+            f"INSERT DATA {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> <{P_RUN}> <{graph}>{extra} }} }}"
         )
 
     async def index_get(self, dataset_key: str) -> str | None:
         return await index_get(self.client, dataset_key)
 
     async def index_drop(self, dataset_key: str) -> None:
-        await self.client.sparql_update(
-            f"DELETE WHERE {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> <{P_RUN}> ?o }} }}"
-        )
+        await index_forget(self.client, dataset_key)
+
+    async def index_target(self, dataset_key: str) -> str | None:
+        return await index_target(self.client, dataset_key)
 
 
 async def index_get(reader: Any, dataset_key: str) -> str | None:
@@ -473,8 +484,47 @@ async def run_key_count(reader: Any, graph: str) -> int:
 async def index_forget(client: Any, dataset_key: str) -> None:
     """索引の行を消す（片付けた回の分）。"""
     await client.sparql_update(
-        f"DELETE WHERE {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> <{P_RUN}> ?o }} }}"
+        f"DELETE WHERE {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> ?p ?o }} }}"
     )
+
+
+async def index_target(reader: Any, dataset_key: str) -> str | None:
+    data = await reader.sparql_select(
+        f"SELECT ?t WHERE {{ GRAPH <{INDEX_GRAPH}> {{ <{dataset_key}> <{P_TARGET}> ?t }} }} LIMIT 1"
+    )
+    rows = _rows(data)
+    return rows[0]["t"]["value"] if rows else None
+
+
+async def dataset_status(reader: Any, key: str) -> set[str]:
+    """内側の旗（``promoted``／``retracted`` …）。無ければ空。"""
+    data = await reader.sparql_select(
+        f"SELECT ?s WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ "
+        f"<{key}> <{substrate.STATUS_PREDICATE}> ?s }} }}"
+    )
+    return {b["s"]["value"] for b in _rows(data)}
+
+
+async def refine_pending(client: Any, scope_hashes: set[str]) -> dict[str, list[str]]:
+    """起動時の片付けの後半（外側の合わせのあと）。置き換え・取り外しの書きかけの回から、外側で今も
+    引ける ID（鍵のハッシュが一致する物）を外す。残りが無ければ回を消す（操作は成り立たなかった）。
+    残れば成り立たせる。ID の値は要らない（回の鍵と、外側の ID のハッシュを突き合わせる）。"""
+    out: dict[str, list[str]] = {"dropped": [], "settled": []}
+    for r in await pending_runs(client):
+        data = await client.sparql_select(
+            f"SELECT ?k WHERE {{ GRAPH <{r.graph}> {{ ?n <{P_KEY}> ?k }} }}"
+        )
+        keys = {b["k"]["value"] for b in _rows(data)}
+        still = keys & scope_hashes
+        if still:
+            await drop_keys(client, r.graph, still)
+        if len(keys) - len(still) <= 0:
+            await drop_run(client, r.graph)
+            out["dropped"].append(r.graph)
+        else:
+            await set_state(client, r.graph, STATE_SETTLED)
+            out["settled"].append(r.graph)
+    return out
 
 
 async def index_entries(reader: Any) -> dict[str, str]:
@@ -486,40 +536,37 @@ async def index_entries(reader: Any) -> dict[str, str]:
 
 
 async def resolve_pending(client: Any) -> dict[str, list[str]]:
-    """起動時の片付け（契約 §7.1）: 書きかけのまま残った回を、内側の正と突き合わせる。
+    """起動時の片付け（契約 §7.1）の前半（外側の合わせの前）。
 
-    * 取り下げ・削除の回（索引にデータセットの鍵が在る）: 内側が公開のまま → 回を消す／
-      取り下げ済み → 回を消して、あとの移行（``migrate_withdrawn``）が内側の本体から作り直す／
-      それ以外（墓標＝削除済み）→ 成り立たせる。
-    * 置き換え・取り外しの回: 内側の正はすでに書いてある（公開・線の外しのあとに回を成り立たせる順）。
-      候補（ID の値）は内側に残さないので絞れない。上位集合のまま成り立たせる。データが在る ID は、
-      返事の順で 200 が先なので、偽の 410 は出ない。外側の合わせが済むまで、消えた ID は 503 のまま。
-    索引は、片付けた回の分を消す。何をしたかを返す（``dropped``・``rebuilt``・``settled``）。"""
-    out: dict[str, list[str]] = {"dropped": [], "rebuilt": [], "settled": []}
-    runs = await pending_runs(client)
-    if not runs:
-        return out
+    * 取り下げ・削除の回（索引にデータセットの鍵が在る）: 内側が公開のまま → 回と索引を消す（成り立った回の
+      取り残しも。秘密が止まっている間に戻した場合を含む）／取り下げ済み → 書きかけなら回を消して、あとの
+      移行（``migrate_withdrawn``）が内側の本体から作り直す／それ以外（墓標＝削除済み）→ 書きかけなら成り立たせる。
+    * 置き換え・取り外しの書きかけの回は、ここでは触らない（``deferred``）。外側の合わせのあと
+      :func:`refine_pending` が、外側で今も引ける ID を外してから成り立たせる（操作が成り立たなかったなら消える）。
+    索引は、片付けた回の分を消す。何をしたかを返す（``dropped``・``rebuilt``・``settled``・``deferred``）。"""
+    out: dict[str, list[str]] = {"dropped": [], "rebuilt": [], "settled": [], "deferred": []}
     entries = await index_entries(client)
-    by_run = {g: k for k, g in entries.items()}
-    for r in runs:
-        key = by_run.get(r.graph)
-        verdict = "settle"
-        if key is not None and substrate.dataset_id_of_key(key) is not None:
-            data = await client.sparql_select(
-                f"SELECT ?s WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ "
-                f"<{key}> <{substrate.STATUS_PREDICATE}> ?s }} }}"
-            )
-            status = {b["s"]["value"] for b in _rows(data)}
-            if substrate.STATUS_PROMOTED in status:
-                verdict = "drop"
-            elif substrate.STATUS_RETRACTED in status:
-                verdict = "rebuild"
-        if verdict == "settle":
-            await set_state(client, r.graph, STATE_SETTLED)
-            out["settled"].append(r.graph)
-        else:
-            await drop_run(client, r.graph)
-            out["dropped" if verdict == "drop" else "rebuilt"].append(r.graph)
-        if key is not None:
+    pend = {r.graph: r for r in await pending_runs(client)}
+    for key, run in sorted(entries.items()):
+        if substrate.dataset_id_of_key(key) is None:
+            continue
+        status = await dataset_status(client, key)
+        if substrate.STATUS_PROMOTED in status:
+            await drop_run(client, run)
             await index_forget(client, key)
+            out["dropped"].append(run)
+            pend.pop(run, None)
+        elif run in pend:
+            if substrate.STATUS_RETRACTED in status:
+                await drop_run(client, run)
+                await index_forget(client, key)
+                out["rebuilt"].append(run)
+            else:
+                await set_state(client, run, STATE_SETTLED)
+                await index_forget(client, key)
+                out["settled"].append(run)
+            pend.pop(run, None)
+    for run in pend:
+        out["deferred"].append(run)
+    # 置き換え・取り外しの回に付いた索引（取り外しの一時の索引）は、外側の合わせのあとで消える
     return out

@@ -6285,6 +6285,7 @@ def build_app(
             # 消えた ID の控えの書き手（置き換え・取り外し）。秘密と内側の書き手を api が渡す
             outer_mirror.retire_job_factory = lambda kind, at: _retire_job(kind, at)
             outer_mirror.lock_wait_s = cfg.outer_lock_wait_s
+            outer_mirror.on_unrecorded = lambda: _note_unrecorded()
         # 記録（置いた記録）: 最初の写し。**どの札よりも先**に、前から在る線・用語・版・目録の
         # 項目の全部に「置かれた・pre-model」を足す（印が無いときだけ・途中で止めても続きから）。
         # 失敗しても起動は止めない（あとの写しが差を拾う）。
@@ -6492,9 +6493,20 @@ def build_app(
                 logger.warning("retired ids: startup migration failed (continuing)", exc_info=True)
         if outer_mirror is not None:
             outer_marks.attach_mirror(client, outer_mirror)
-            outer_task = asyncio.create_task(
-                _outer_startup_sync(outer_mirror, outer_guard), name="asterism-outer-startup"
-            )
+            async def _startup_outer() -> None:
+                await _outer_startup_sync(outer_mirror, outer_guard)
+                # 書きかけの置き換え・取り外しの回を、外側で今も引ける ID を外してから成り立たせる
+                _s = app.state.retired_secret
+                if outer_mirror.last_error is None and _s.usable and _s.secret is not None:
+                    try:
+                        _ids = await outer_mirror.scope_ids()
+                        _hs = {retired_ids_mod.key_of(_s.secret, i) for i in _ids}
+                        await retired_ids_mod.refine_pending(client, _hs)
+                        await outer_mirror.sync(deep=False)  # 成り立った回を外側へ写す
+                    except Exception:
+                        logger.warning("retired ids: refining pending runs failed", exc_info=True)
+
+            outer_task = asyncio.create_task(_startup_outer(), name="asterism-outer-startup")
         stop = asyncio.Event()
         task: asyncio.Task[None] | None = None
         if start_watcher:
@@ -6747,7 +6759,7 @@ def build_app(
     def _outer_mirror_or_404() -> OuterMirror:
         mirror: OuterMirror | None = getattr(app.state, "outer_mirror", None)
         if mirror is None:
-            raise HTTPException(404, "外側のストアが設定されていません")
+            raise HTTPException(404, "公開データが設定されていません")
         return mirror
 
     def _outer_unreachable(exc: Exception) -> HTTPException:
@@ -6757,7 +6769,7 @@ def build_app(
             503,
             {
                 "code": "outer_store.unreachable",
-                "message": "外側のストアに届きません。外側が戻ってから、もう一度お試しください",
+                "message": "公開データに届きません。届くようになってから、もう一度お試しください",
             },
         )
 
@@ -12231,6 +12243,21 @@ def build_app(
         # graph-name index (cheap), so delete stays complete without waiting for a
         # restart's reconciliation pass.
         deleted_at = datetime.now(UTC).isoformat()
+        # 秘密が使えない間は、公開したことのあるデータセットの削除を止める（控えを二度と作れず、
+        # 引用された ID が理由の分からない 404 になるため）。何も変えずに失敗。下書きは通す。
+        if outer_marks.mirror_of(client) is not None:
+            _published = promoted or (
+                retired_ids_mod.STATUS_RETRACTED_WORD
+                in await retired_ids_mod.dataset_status(client, dataset_key)
+            )
+            _sec = getattr(app.state, "retired_secret", None)
+            if _published and (_sec is None or not _sec.usable or _sec.secret is None):
+                _word = _sec.public()["status"] if _sec is not None else "unset"
+                raise _coded_error(
+                    503,
+                    "retired_ids.delete_unavailable",
+                    f"いまは削除できません。管理する人に、この語を伝えてください: {_word}",
+                )
 
         async def _delete_inner_truth() -> None:
             """外側が外れたあとの、内側の正（版の事実・根拠の外し・旗＝墓標）。"""
@@ -12275,6 +12302,16 @@ def build_app(
         else:
             mirror = outer_marks.mirror_of(client)
             earlier = await job.index_get(dataset_key)
+            if earlier is not None:
+                # 書き換えは、取り下げ済みで回が今の版の物のときだけ。違えば古い回を捨てる
+                _live = await substrate.live_graph_of(client, dataset_key) or dataset_key
+                _retracted = retired_ids_mod.STATUS_RETRACTED_WORD in (
+                    await retired_ids_mod.dataset_status(client, dataset_key)
+                )
+                if not _retracted or await job.index_target(dataset_key) != job.target_hash(_live):
+                    await job.drop_run(earlier)
+                    await job.index_drop(dataset_key)
+                    earlier = None
             try:
                 if earlier is None:
                     # 外側を外し、消える ID の控え（書きかけ）→ 内側の正（墓標）

@@ -896,7 +896,7 @@ class OuterDoor:
                 headers={"Content-Type": "application/sparql-query", "Accept": ctype},
             )
         except httpx.TimeoutException as exc:
-            raise _bad("timeout", "外側のストアが時間内に答えませんでした", status=504) from exc
+            raise _bad("timeout", "公開データが時間内に答えませんでした", status=504) from exc
         except httpx.HTTPError as exc:
             raise OuterNotReady("down") from exc
         # 答えが返ってきた後にも、もう 1 度確かめの答えを見る（問うてから答えが返るまでの間に外側が
@@ -912,9 +912,9 @@ class OuterDoor:
         if r.status_code in (400, 413):
             raise _bad("bad_query", "問いを実行できませんでした")
         if r.status_code >= 500:
-            raise _bad("upstream_error", "外側のストアが問いに失敗しました", status=502)
+            raise _bad("upstream_error", "公開データが問いに失敗しました", status=502)
         if r.status_code != 200:
-            raise _bad("upstream_error", "外側のストアが問いに失敗しました", status=502)
+            raise _bad("upstream_error", "公開データが問いに失敗しました", status=502)
         body = r.text
         if graph_kind:
             truncated = elapsed >= self.settings.upstream_timeout_s - 1.0 or (
@@ -930,7 +930,7 @@ class OuterDoor:
         if truncated:
             raise _bad(
                 "timeout",
-                "外側のストアの時間切れで、答えが途中で切れました。問いを絞ってください",
+                "公開データの時間切れで、答えが途中で切れました。問いを絞ってください",
                 status=504,
             )
         return shape, body, ctype
@@ -987,7 +987,7 @@ def _check_params(names: Iterable[str]) -> None:
     for name in _PROTO_DATASET_PARAMS:
         if name in present:
             raise _bad(
-                "dataset_param_not_allowed", f"{name} は使えません（読める範囲は戸口が決めます）"
+                "dataset_param_not_allowed", f"{name} は使えません（読める範囲は公開データの側で決まります）"
             )
     if "update" in present:
         raise _bad("update_not_allowed", "更新は通りません")
@@ -1050,7 +1050,7 @@ def register_outer_door(app: FastAPI) -> None:
             return exc.response()
         except Exception:
             logger.exception("outer door error")
-            return _bad("internal", "戸口の内部で失敗しました", status=500).response()
+            return _bad("internal", "公開データの読み出しで失敗しました", status=500).response()
         return to_response(shape, body, ctype)
 
     app.add_api_route("/outer/query", _handle, methods=["GET", "POST"], include_in_schema=True)

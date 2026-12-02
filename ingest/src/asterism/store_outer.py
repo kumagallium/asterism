@@ -102,24 +102,24 @@ class HttpDoorTransport:
             r = await self._client.post("/query", data=data, headers={"Accept": accept})
         except httpx.HTTPError as exc:
             raise OuterReadError(
-                503, "outer_store.not_ready", "外側のストアに届きません（準備中かもしれません）"
+                503, "outer_store.not_ready", "公開データに届きません（準備中かもしれません）"
             ) from exc
         if not self._verified:
             if DOOR_HEADER.lower() not in {k.lower() for k in r.headers}:
                 if r.status_code in (502, 503, 504):  # 中継が戸口へ届かない（準備中）
                     raise OuterReadError(
-                        503, "outer_store.not_ready", "外側のストアは準備中です（戸口に届きません）"
+                        503, "outer_store.not_ready", "公開データは準備中です（届きません）"
                     )
                 # 答えは使わない。つないだ先の在りかは書かない
                 raise OuterReadError(
                     502,
                     "outer_door.not_a_door",
-                    "つないだ先は外側の読むだけの戸口ではありません。"
-                    "ASTERISM_OUTER_DOOR_URL に戸口の URL（アプリの …/outer など）を設定してください",
+                    "つないだ先は公開データの読み取り専用の窓口ではありません。"
+                    "ASTERISM_OUTER_DOOR_URL に、読み取り専用の窓口の URL（アプリの …/outer など）を設定してください",
                 )
             self._verified = True
         if r.status_code != 200:
-            code, message = "outer_door.error", "外側の戸口が断りました"
+            code, message = "outer_door.error", "公開データが断りました"
             try:
                 detail = r.json()["detail"]
                 code, message = str(detail["code"]), str(detail["message"])
@@ -223,7 +223,7 @@ class OuterStore:
         try:
             data = json.loads(body)
         except ValueError as exc:
-            raise OuterReadError(502, "outer_door.bad_body", "戸口の答えを読めません") from exc
+            raise OuterReadError(502, "outer_door.bad_body", "公開データの答えを読めません") from exc
         return data  # type: ignore[no-any-return]
 
     async def sparql_construct(self, query: str) -> str:

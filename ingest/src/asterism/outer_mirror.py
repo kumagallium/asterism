@@ -411,11 +411,11 @@ class SyncResult:
 
 #: 外側の更新の錠を待つ上限（秒）を超えたときの文（比喩・内部の名前を使わない。契約 §7.3）
 LOCK_WAIT_MESSAGE: Final[str] = (
-    "外側のストアの更新に時間が掛かっています。しばらく待ってから、もう一度押してください（操作は行っていません）"
+    "公開データの更新に時間が掛かっています。しばらく待ってから、もう一度押してください（操作は行っていません）"
 )
 #: 外側が最新にならなかったときの文
 NOT_CURRENT_MESSAGE: Final[str] = (
-    "外側のストアを最新にできませんでした。少し待ってから、もう一度押してください（操作は行っていません）"
+    "公開データを最新にできませんでした。少し待ってから、もう一度押してください（操作は行っていません）"
 )
 
 
@@ -490,6 +490,12 @@ class OuterMirror:
         self.lock_wait_s = 120.0
         self._rep: _Replace | None = None
         self._plan_guard: Plan | None = None
+        self._targets: dict[str, str] = {}
+        #: いま公開へ戻している最中のデータセットの鍵（その回は、``restoring`` が外す）
+        self._restoring: set[str] = set()
+        #: 回が作れず（秘密が使えない）、控えなしで進めた操作を数える口（api が渡す）
+        self.on_unrecorded: Callable[[], None] | None = None
+        self._unrec_counted = False
         self._sync_at: str | None = None
 
     @property
@@ -1050,6 +1056,7 @@ class OuterMirror:
         plan = await self.plan()
         self._plan_guard = plan
         self._sync_at = None
+        self._unrec_counted = False
         report = await self.check(deep=deep, plan=plan)
         todo = {r["graph"] for r in report["graphs"] if r["state"] in ("lag", "mismatch")}
         names = await self._outer_graph_names()
@@ -1131,6 +1138,10 @@ class OuterMirror:
             res.dropped.append(DEFAULT_GRAPH_NAME)
         await self._prune_synced(plan)
         await self._replace_finish(plan)
+        try:
+            await self._settle_restored()
+        except Exception:
+            logger.warning("outer: could not clear the runs of restored datasets", exc_info=True)
         if res.failed:
             self.last_error = "; ".join(res.failed)[:300]
         elif res.hub_error:
@@ -1441,7 +1452,7 @@ class OuterMirror:
                 await self._rebuild_hubs(hub_plan, SyncResult(), only=hub_plan.hubs, gate=False)
         except Exception as exc:
             raise OuterWithdrawError(
-                f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}"
+                f"公開データから外せませんでした（操作は行っていません）: {type(exc).__name__}"
             ) from exc
         # 旗を外した直後に、版の本体の削除まで試みる（旗が無いので読み範囲には入らない）。失敗・時間切れは
         # 「消し残り」として数え（check・/health）、次の合わせが消す。操作は失敗にしない。
@@ -1537,6 +1548,10 @@ class OuterMirror:
             out.update(b["i"]["value"] for b in _bindings(data))
         return out
 
+    async def scope_ids(self) -> set[str]:
+        """外側で今引ける ID の全部（起動時の片付けが、書きかけの回の鍵と突き合わせる）。"""
+        return await self._ids_in(await self._scope_graphs())
+
     async def _lost_ids(self, old: list[str], keep: list[str]) -> tuple[set[str], set[str]]:
         """``old`` で引けて、``keep`` では引けない ID（主語＝データが在った／目的語だけ＝指していただけ）。
         外側の 1 回の差（``MINUS``）で求める（1 つずつの ``NOT EXISTS`` より速い）。"""
@@ -1603,6 +1618,9 @@ class OuterMirror:
         if rep is None:
             job = factory(retired_ids.KIND_REPLACED, await self._op_time())
             if job is None:
+                if self.on_unrecorded is not None and not self._unrec_counted:
+                    self._unrec_counted = True
+                    self.on_unrecorded()
                 return
             rep = self._rep = _Replace(job=job)
         held -= rep.held
@@ -1745,7 +1763,7 @@ class OuterMirror:
                 raise
             if isinstance(exc, Exception):
                 raise OuterWithdrawError(
-                    f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}"
+                    f"公開データから外せませんでした（操作は行っていません）: {type(exc).__name__}"
                 ) from exc
             raise
         token = _OPEN_RUN.set(_OpenRun(self, job, run))
@@ -1771,6 +1789,14 @@ class OuterMirror:
         # 差を取る前に、差に効くグラフが遅れていれば合わせる（合わせられなければ、操作を失敗にする）
         await self._ensure_current_locked({ctl.get(key) or key, *names})
         started.append(True)
+        # 索引の回が、今の操作の対象の版の物か。違えば（古い回・別の版の回）捨てて、今の版から作り直す
+        live = await substrate.live_graph_of(self.inner, key) or key
+        old_run = await job.index_get(key)
+        if old_run is not None and await job.index_target(key) != job.target_hash(live):
+            await job.drop_run(old_run)
+            await self._drop_outer_run(old_run)
+            await job.index_drop(key)
+        self._targets[key] = live
         ctl = await self._outer_control()
         outer_names = await self._outer_graph_names()
         gone = [g for g in names if g in outer_names]
@@ -1787,7 +1813,7 @@ class OuterMirror:
         keep0 = [g for g in scope0 if g not in gone_set]
         held, pointed = await self._lost_ids(gone, keep0)
         run = await job.write_run(held, pointed)
-        await job.index_set(key, run)
+        await job.index_set(key, run, self._targets.get(key))
         await self._cp("retire-1-after-inner-run")
         # ② 外側へも、同じ候補の回（書きかけ）。データが在る ID は 200 のまま（返事の順は「データ → 控え」）なので、
         #    旗を外す更新より先に置いても、偽の 410 にはならない（消えた ID が、控えなしで引けなくなる間も作らない）
@@ -1878,16 +1904,21 @@ class OuterMirror:
         self, dataset_id: str, job: retired_ids.RetireJob
     ) -> AsyncIterator[None]:
         """公開へ戻す。最初に回を書きかけへ戻し（503）、外側の旗が切り替わったあとで回を外す
-        （戻す途中に、内側が公開のまま 410 を返さない）。中で失敗したら、回を成り立ったへ戻す。"""
+        （戻す途中に、内側が公開のまま 410 を返さない）。
+
+        失敗の片付けは、**内側の今の正**を読んで決める: 公開に戻っていれば、回は書きかけのまま残す（503。
+        成り立ったへ戻すと、公開なのに 410 になる）。外側の旗が切り替わったあとの合わせ・起動の片付けが外す。
+        取り下げのままなら、成り立ったへ戻す。回を書きかけにした直後からの全部が、片付けの範囲。"""
         key = substrate.canonical_graph_iri(dataset_id)
         run = await job.index_get(key)
-        if run is not None:
-            await job.set_state(run, retired_ids.STATE_PENDING)
-            await self._cp("restore-1-after-pending")
-            async with self._lock:
-                await self._copy_run(run)
-            await self._cp("restore-1-after-outer-pending")
+        self._restoring.add(key)
         try:
+            if run is not None:
+                await job.set_state(run, retired_ids.STATE_PENDING)
+                await self._cp("restore-1-after-pending")
+                async with self._lock:
+                    await self._copy_run(run)
+                await self._cp("restore-1-after-outer-pending")
             yield
             if run is not None:
                 await self.sync(deep=False)
@@ -1897,14 +1928,41 @@ class OuterMirror:
         except BaseException:
             if run is not None:
                 with contextlib.suppress(Exception):
-                    await job.set_state(run, retired_ids.STATE_SETTLED)
-                    async with self._lock:
-                        await self._copy_run(run)
+                    if substrate.STATUS_PROMOTED not in (
+                        await retired_ids.dataset_status(self.inner, key)
+                    ):
+                        await job.set_state(run, retired_ids.STATE_SETTLED)
+                        async with self._lock:
+                            await self._copy_run(run)
             raise
+        finally:
+            self._restoring.discard(key)
         if run is not None:
             await job.drop_run(run)
             await job.index_drop(key)
             await self.sync(deep=False)
+
+    async def _settle_restored(self) -> None:
+        """公開へ戻ったデータセットの残った回（戻す途中の失敗で書きかけのまま残った物）を、外側の旗が
+        切り替わっていれば外す。合わせの最後に呼ぶ。"""
+        factory = self.retire_job_factory
+        if factory is None:
+            return
+        entries = await retired_ids.index_entries(self.inner)
+        if not entries:
+            return
+        out_ctl = await self._outer_control()
+        for key, run in entries.items():
+            if substrate.dataset_id_of_key(key) is None or key not in out_ctl or key in self._restoring:
+                continue
+            if retired_ids.STATUS_PROMOTED_WORD not in await retired_ids.dataset_status(self.inner, key):
+                continue
+            job = factory(retired_ids.KIND_WITHDRAWN, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            if job is None:
+                return
+            await job.drop_run(run)
+            await job.index_drop(key)
+            await self._drop_outer_run(run)
 
     async def _drop_bodies(self, dataset_id: str, *, timeout_s: float = 60.0) -> list[str]:
         """そのデータセットの版の本体（旗が無い物）を外側から消す。消し残った名前を返す。"""
@@ -1938,7 +1996,7 @@ class OuterMirror:
             ok = False
         if not ok:
             raise OuterWithdrawError(
-                "外側のストアに届きません（外す向きの操作は行いません）。外側が戻ってから、もう一度押してください"
+                "公開データに届きません（操作は行っていません）。届くようになってから、もう一度押してください"
             )
 
     async def apply_removal(self, update: str, graphs: Iterable[str] = ()) -> None:
@@ -1956,7 +2014,7 @@ class OuterMirror:
             raise
         except Exception as exc:
             raise OuterWithdrawError(
-                f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}"
+                f"公開データから外せませんでした（操作は行っていません）: {type(exc).__name__}"
             ) from exc
         await self._release_pending()
 
@@ -1980,6 +2038,13 @@ class OuterMirror:
                 retired_ids.KIND_DETACHED, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             )
         if job is None:
+            if factory is not None and self.on_unrecorded is not None:
+                try:
+                    scope_now = set(await self._scope_graphs())
+                    if any(g in scope_now for g in gs):
+                        self.on_unrecorded()  # 秘密が使えず、控えなしで外す（回数を数える）
+                except Exception:
+                    logger.warning("outer: could not count an unrecorded removal", exc_info=True)
             await self.apply_removal(update, gs)
             yield
             return
@@ -2018,7 +2083,7 @@ class OuterMirror:
             if isinstance(exc, OuterWithdrawError) or not isinstance(exc, Exception):
                 raise
             raise OuterWithdrawError(
-                f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}"
+                f"公開データから外せませんでした（操作は行っていません）: {type(exc).__name__}"
             ) from exc
         if open_ is not None:
             yield  # 削除の回の本体: 成り立たせるのは ``retiring`` の最後

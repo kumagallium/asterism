@@ -78,7 +78,9 @@ class _NosniffMiddleware:
 NO_STORE = {**NOSNIFF, "Cache-Control": "no-store"}
 
 
-def html_page(markup: str, status_code: int = 200, *, no_store: bool = False) -> HTMLResponse:
+def html_page(
+    markup: str, status_code: int = 200, *, no_store: bool = False, retry_after: bool = False
+) -> HTMLResponse:
     """HTML の返事の**出口の 1 か所**。``markup`` は ``describe`` のテンプレートの関数が作った物
     （値は、テンプレートの側で必ず ``html.escape`` を通してから入っている）。種類と文字コードを宣言し、
     ``nosniff`` を付ける。"""
@@ -86,7 +88,11 @@ def html_page(markup: str, status_code: int = 200, *, no_store: bool = False) ->
         markup,
         status_code=status_code,
         media_type="text/html",
-        headers=NO_STORE if no_store else NOSNIFF,
+        headers=(
+            {**NO_STORE, "Retry-After": outer_errors.RETRY_AFTER_S}
+            if retry_after
+            else (NO_STORE if no_store else NOSNIFF)
+        ),
     )
 
 
@@ -300,7 +306,10 @@ def register_outer_routes(app: FastAPI, cfg: Settings, *, write_auth: list[Any])
                         )
                     if ret is not None:
                         return html_page(
-                            describe_mod.render_checking(iri, lang=page_lang), 503, no_store=True
+                            describe_mod.render_checking(iri, lang=page_lang),
+                            503,
+                            no_store=True,
+                            retry_after=True,
                         )
                     if moved.forwarded:
                         # 台帳に在るが、行き先が外側に無い（本文の文は今のまま・状態は 404 にそろえる）

@@ -170,7 +170,22 @@ def test_the_wait_and_not_current_messages_use_no_metaphor_or_internal_names() -
     """契約 §0-2・§7.3: 画面・返事の文に、比喩と内部の名前（口・札・控え・回・door・ticket）を使わない。"""
     from asterism import outer_mirror
 
-    for text in (outer_mirror.LOCK_WAIT_MESSAGE, outer_mirror.NOT_CURRENT_MESSAGE):
-        for bad in ("口", "札", "控え", "回", "戸", "門", "door", "ticket", "run", "gate"):
+    from asterism import outer_errors
+
+    for text in (
+        outer_mirror.LOCK_WAIT_MESSAGE,
+        outer_mirror.NOT_CURRENT_MESSAGE,
+        outer_errors.NOT_READY_MESSAGE,
+    ):
+        for bad in USER_VISIBLE_BANNED:
             assert bad not in text, (text, bad)
-        assert "操作は行っていません" in text
+        if text is not outer_errors.NOT_READY_MESSAGE:
+            assert "操作は行っていません" in text
+
+
+#: 利用者に見える文に使わない語（比喩・内部の名前）。数えた「利用者に見える文の定数」:
+#: ``outer_mirror.LOCK_WAIT_MESSAGE``・``NOT_CURRENT_MESSAGE``・``outer_errors.NOT_READY_MESSAGE``・
+#: api の ``describe.RETIRED_SENTENCES``／``CHECKING_SENTENCES``（api の検査）・削除を止める文（api の検査）
+USER_VISIBLE_BANNED = (
+    "口", "札", "控え", "回", "戸", "門", "外側", "写す役", "door", "ticket", "run", "gate", "outer store",
+)

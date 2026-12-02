@@ -529,6 +529,12 @@ def test_startup_settles_a_pending_replaced_run(tmp_path: Path, real_pair: tuple
     _craft_pending(inner, secret, retired_ids.KIND_REPLACED, [gone], None)
     with TestClient(_app(tmp_path, inner, outer)) as client:
         _wait_outer_built(outer)
+        import time
+
+        for _ in range(100):  # 起動の絞りは、外側の合わせのあとで走る
+            if "pending" not in _runs(inner).values() and "pending" not in _runs(outer).values():
+                break
+            time.sleep(0.1)
         assert list(_runs(inner).values()) == ["settled"] and list(_runs(outer).values()) == ["settled"]
         assert _status(client, gone) == 410 and _status(client, P1) == 200
 
@@ -548,3 +554,197 @@ def test_the_not_current_message_has_no_metaphor(booted) -> None:  # type: ignor
     assert r.status_code == 503
     for bad in ("口", "札", "控え", "door", "ticket"):
         assert bad not in r.text
+
+
+# ---------------------------------------------------------------------------
+# 反証の直し（戻す・索引・数え・起動の絞り・削除の停止）
+
+
+def _index_rows(inner: Proc) -> list[dict]:
+    return inner.select(f"SELECT ?k ?p ?o WHERE {{ GRAPH <{retired_ids.INDEX_GRAPH}> {{ ?k ?p ?o }} }}")
+
+
+def test_a_restore_that_fails_after_the_inner_flag_returned_never_answers_410(booted) -> None:  # type: ignore[no-untyped-def]
+    """内側が公開へ戻ったあとで外側の合わせが失敗しても、回は書きかけのまま（503）。410 にならない。
+    次の合わせで、回と索引が消える。"""
+    client, inner, outer, did, _key, _vg1 = booted
+    assert client.post(f"/api/datasets/{did}/retract", headers=_AUTH).status_code == 200
+    mirror = client.app.state.outer_mirror  # type: ignore[attr-defined]
+
+    def boom(name: str) -> None:
+        if name == "before-flip":
+            raise RuntimeError("injected")
+
+    mirror.checkpoint = boom
+    with pytest.raises(Exception):  # noqa: B017
+        client.post(f"/api/datasets/{did}/reinstate", headers=_AUTH)
+    mirror.checkpoint = None
+    assert _status(client, P1) in (200, 503)  # 410 ではない
+    assert "pending" in _runs(inner).values()
+    _sync(client)
+    assert _status(client, P1) == 200 and _runs(inner) == {} and _runs(outer) == {} and _index_rows(inner) == []
+
+
+def test_a_restore_that_fails_before_the_inner_flag_returns_the_run_to_settled(booted) -> None:  # type: ignore[no-untyped-def]
+    """回を書きかけにした直後〜外側へ写す前後の失敗でも、取り下げのままなら成り立ったへ戻る（503 が続かない）。"""
+    client, inner, _outer, did, _key, _vg1 = booted
+    assert client.post(f"/api/datasets/{did}/retract", headers=_AUTH).status_code == 200
+    mirror = client.app.state.outer_mirror  # type: ignore[attr-defined]
+
+    def boom(name: str) -> None:
+        if name == "restore-1-after-pending":
+            raise RuntimeError("injected")
+
+    mirror.checkpoint = boom
+    with pytest.raises(Exception):  # noqa: B017
+        client.post(f"/api/datasets/{did}/reinstate", headers=_AUTH)
+    mirror.checkpoint = None
+    assert _status(client, P1) == 410
+    assert list(_runs(inner).values()) == ["settled"]
+
+
+def test_a_stale_index_run_of_another_version_is_rebuilt_from_the_current_version(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    inner, outer = real_pair
+    _did, key, _vg = _seed(tmp_path, inner, store="promoted")
+    secret = _prepare_secret(tmp_path)
+    stale = f"{EX}p/stale"
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        _wait_outer_built(outer)
+        # 起動の片付けのあとに、公開中のデータセットへ古い回と索引が残る形を作る（対象の版を持たない）
+        async def _noop() -> None:
+            return None
+
+        client.app.state.outer_mirror._settle_restored = _noop  # type: ignore[attr-defined]  # 取り下げの最初の確かめだけを見る
+        _craft_pending(inner, secret, retired_ids.KIND_WITHDRAWN, [stale], key)
+        did = key.rsplit("/", 1)[1]
+        assert client.post(f"/api/datasets/{did}/retract", headers=_AUTH).status_code == 200
+        assert _status(client, P1) == 410 and _status(client, P2) == 410
+        assert _status(client, stale) == 404  # 古い回の ID は残らない
+        assert len(_runs(inner)) == 1
+
+
+def test_delete_is_refused_while_the_secret_is_unusable_and_nothing_changes(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    inner, outer = real_pair
+    did, key, _vg = _seed(tmp_path, inner, store="promoted")
+    s = _settings(tmp_path, inner, outer)
+    s.api_token = "test-token"
+    s.retired_secret_env = "short"  # 短い秘密＝使えない
+    with TestClient(build_app(s, start_watcher=False)) as client:
+        _wait_outer_built(outer)
+        r = client.delete(f"/api/datasets/{did}?force=true", headers=_AUTH)
+        assert r.status_code == 503 and "いまは削除できません" in r.text and "invalid" in r.text
+        for bad in ("口", "札", "控え", "外側"):
+            assert bad not in r.text
+        assert _status(client, P1) == 200  # 何も変わらない
+        assert inner.select(
+            f'SELECT ?s WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{key}> <{substrate.STATUS_PREDICATE}> "promoted" }} }}'
+        )
+        # 取り下げは、控えなしで外してよい（回数を数える）
+        assert client.post(f"/api/datasets/{did}/retract", headers=_AUTH).status_code == 200
+        assert client.get("/health").json()["retired_ids"]["unrecorded_operations"] == 1
+
+
+def test_unusable_secret_counts_removed_lines_and_republish_rows(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    inner, outer = real_pair
+    did, key, _vg = _seed(tmp_path, inner, store="promoted")
+    s = _settings(tmp_path, inner, outer)
+    s.api_token = "test-token"
+    s.retired_secret_env = "short"
+    with TestClient(build_app(s, start_watcher=False)) as client:
+        _wait_outer_built(outer)
+        _publish(inner, did, key, 2, [P2])
+        _sync(client)  # 行が消える公開（控えなし）
+        assert client.get("/health").json()["retired_ids"]["unrecorded_operations"] == 1
+        _with_line(client, inner, outer)
+        _remove_line(client)
+        assert client.get("/health").json()["retired_ids"]["unrecorded_operations"] == 2
+        assert _status(client, P1) == 404
+
+
+def test_startup_refines_a_pending_replaced_run_against_what_is_still_retrievable(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    """起動の片付けの後半: 外側で今も引ける ID を外してから成り立たせる。残りが無ければ回を消す。"""
+    inner, outer = real_pair
+    _seed(tmp_path, inner, store="promoted")
+    secret = _prepare_secret(tmp_path)
+    gone = f"{EX}p/gone"
+    _craft_pending(inner, secret, retired_ids.KIND_REPLACED, [gone, P1], None)  # P1 は今も在る
+    _craft_pending(inner, secret, retired_ids.KIND_DETACHED, [P2], None)  # 操作は成り立たなかった
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        _wait_outer_built(outer)
+        for _ in range(100):
+            if not any(v == "pending" for v in _runs(inner).values()):
+                break
+            import time
+
+            time.sleep(0.1)
+        assert list(_runs(inner).values()) == ["settled"]
+        assert _status(client, gone) == 410 and _status(client, P1) == 200 and _status(client, P2) == 200
+
+
+def test_the_html_503_for_a_pending_run_has_retry_after(
+    tmp_path: Path, real_pair: tuple[Proc, Proc]
+) -> None:
+    from tests.test_retired_lifecycle import _seed_second
+
+    inner, outer = real_pair
+    did1, _k1, _vg1 = _seed(tmp_path, inner, store="promoted")
+    _seed_second(tmp_path, inner)
+    with TestClient(_app(tmp_path, inner, outer)) as client:
+        _wait_outer_built(outer)
+        mirror = client.app.state.outer_mirror  # type: ignore[attr-defined]
+        asgi = httpx.ASGITransport(app=client.app)
+        seen: dict[str, str | None] = {}
+
+        async def probe(name: str) -> None:
+            if name == "retire-3-after-rebuild":
+                async with httpx.AsyncClient(transport=asgi, base_url="http://t") as c:
+                    r = await c.get("/describe", params={"iri": P2})
+                    seen["code"] = str(r.status_code)
+                    seen["retry"] = r.headers.get("retry-after")
+
+        mirror.checkpoint = probe
+        assert client.post(f"/api/datasets/{did1}/retract", headers=_AUTH).status_code == 200
+        mirror.checkpoint = None
+        assert seen["code"] == "503" and seen["retry"]
+
+
+REF = f"{EX}ref/only-pointed"
+
+
+def test_pointed_only_ids_get_the_pointing_sentence_on_retract_and_republish(booted) -> None:  # type: ignore[no-untyped-def]
+    client, inner, _outer, did, key, vg1 = booted
+    inner.update(f"INSERT DATA {{ GRAPH <{vg1}> {{ <{P1}> <{EX}p/ref> <{REF}> }} }}")
+    _sync(client)
+    assert _status(client, REF) == 200
+    vg2 = substrate.versioned_graph_iri(did, 2)
+    inner.update(f'INSERT DATA {{ GRAPH <{vg2}> {{ <{P2}> <{EX}p/name> "b" }} }}')
+    inner.update(substrate._promoted_flag_update(key, live_graph=vg2, clear_staged=True))
+    _sync(client)
+    r = client.get("/describe", params={"iri": REF, "lang": "en"})
+    assert r.status_code == 410 and "The data that referred to this ID was removed by an update" in r.text
+    assert "The data for this ID was removed by an update" in client.get("/describe", params={"iri": P1, "lang": "en"}).text
+
+
+def test_a_term_still_pointed_to_by_another_line_gets_no_entry_in_the_run(booted) -> None:  # type: ignore[no-untyped-def]
+    """取り下げの絞り: 線の端点として今も引ける語は、回の中身（鍵）に入らない。"""
+    client, inner, outer, did, _key, vg1 = booted
+    inner.update(f"INSERT DATA {{ GRAPH <{vg1}> {{ <{P1}> <{EX}p/ref> <{A_TERM}> }} }}")
+    _with_line(client, inner, outer)
+    assert client.post(f"/api/datasets/{did}/retract", headers=_AUTH).status_code == 200
+    assert _status(client, A_TERM) == 200 and _status(client, P1) == 410
+    keys = {r["k"]["value"] for r in inner.select(
+        f'SELECT ?k WHERE {{ GRAPH ?g {{ ?n <{retired_ids.P_KEY}> ?k }} FILTER(STRSTARTS(STR(?g), "{RUN_BASE}")) }}'
+    )}
+    secret = _SECRET.encode()
+    hashed = lambda i: retired_ids.key_of(secret, i)  # noqa: E731
+    # このテストの秘密は自動作成の物なので、鍵の値は比べず、件数で確かめる: p/1・p/2 の 2 件だけ
+    assert len(keys) == 2, keys
+    _ = hashed

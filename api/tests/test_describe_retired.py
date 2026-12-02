@@ -223,3 +223,16 @@ def test_health_counts_pending_and_other_fingerprint(booted) -> None:  # type: i
     detail = client.get("/api/outer/check", headers=_AUTH).json()["retired_ids"]
     assert detail["pending"] == 1 and detail["other_fingerprint"] == 1
     assert "dataset-" not in str(detail)
+
+
+def test_user_visible_sentences_have_no_internal_names() -> None:
+    """利用者に見える文（410・503 の文の表と、外側の準備中の文）に、内部の名前を使わない（契約 §0-2）。"""
+    from asterism import outer_errors
+
+    banned = ("外側", "戸口", "写す役", "outer store", "door", "ticket", "控え", "札")
+    texts = list(describe_mod.CHECKING_SENTENCES.values()) + [outer_errors.NOT_READY_MESSAGE]
+    for table in describe_mod.RETIRED_SENTENCES.values():
+        texts += list(table.values())
+    for t in texts:
+        for b in banned:
+            assert b not in t, (t, b)
