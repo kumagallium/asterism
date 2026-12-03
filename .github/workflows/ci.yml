@@ -198,9 +198,19 @@ jobs:
         working-directory: api
         run: uv run pytest ../demo-agent/test_app.py -v
 
-      - name: Pytest
+      # 検査を 2 段で走らせる。1 段目はほかの検査を 4 つのプロセスに並べる（pytest-xdist・
+      # ランナーは 4 コア）。配り方はファイル単位（--dist loadfile）: 同じファイルの検査は同じ
+      # プロセスで順に走る（モジュールの fixture・本物の Oxigraph を起こす検査の前提を崩さない）。
+      # 2 段目は、時間・負荷で判定する検査（印 timing・pyproject）だけを並べずに単独で走らせる
+      # （並べると CPU を取り合って揺れる）。1 本で 73 分（#901）だった物を縮める。
+      # 長い物の一覧（--durations=30）をログに残し、次に伸びたとき洗えるようにする。
+      - name: Pytest (parallel, not timing)
         working-directory: api
-        run: uv run pytest tests/ -v
+        run: uv run pytest tests/ -v -n 4 --dist loadfile -m "not timing" --durations=30
+
+      - name: Pytest (timing, one at a time)
+        working-directory: api
+        run: uv run pytest tests/ -v -m timing --durations=30
 
   # 外側の Oxigraph を HTTP クライアントなしで組み、本物の 2 種類（公式の物・組んだ物）で
   # 起動時の確かめ（外へつなげないか）を走らせる（P0 Step 4d）。api ジョブの pytest では、組んだ物が

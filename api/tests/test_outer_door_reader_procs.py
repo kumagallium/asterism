@@ -35,6 +35,9 @@ from asterism_api.sparql_readers import (
 from tests.test_outer_door import VG
 from tests.test_outer_door_limits import Q_HDR, _door_app, _heavy
 
+# 時間・負荷で判定する検査（CI では並べずに単独で走らせる段に置く）
+pytestmark = pytest.mark.timing
+
 Q = [
     "SELECT * WHERE { ?s ?p ?o } LIMIT 5",
     "ASK { ?s a <http://e/x> }",

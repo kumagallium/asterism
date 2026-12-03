@@ -558,6 +558,7 @@ def test_a_flag_dropped_version_leaves_the_scope_at_once(outer: Proc) -> None:
         assert rows(q(c, f"SELECT ?s WHERE {{ GRAPH <{substrate.ontology_graph_iri(DID)}> {{ ?s ?p ?o }} }}")) == []
 
 
+@pytest.mark.timing  # 時間で判定する（CI では単独の段）
 def test_concurrency_limit(outer: Proc) -> None:
     import asyncio
 
@@ -621,6 +622,7 @@ def test_a_cut_body_with_200_is_not_returned_as_success() -> None:
         assert r.status_code == 504
 
 
+@pytest.mark.timing  # 時間で判定する（CI では単独の段）
 def test_a_real_oxigraph_timeout_is_a_504(tmp_path: Path) -> None:
     """本物: ``--timeout-s`` で切れた問い（200 のまま本文が切れる）を成功として返さない。"""
     if oxigraph_binary() is None:

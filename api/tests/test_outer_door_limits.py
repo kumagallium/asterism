@@ -35,6 +35,9 @@ from asterism_api.outer_door import (
 from asterism_api.outer_routes import register_outer_routes
 from tests.test_outer_door import KEY, VG, _b
 
+# 時間・負荷で判定する検査（CI では並べずに単独で走らせる段に置く）
+pytestmark = pytest.mark.timing
+
 EX = "https://example.test/"
 
 

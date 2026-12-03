@@ -456,6 +456,7 @@ def test_tool_errors_and_non_json_answers_are_502(tmp_path: Path, healthy_client
     assert [c["ok"] for c in recent[:2]] == [False, False]
 
 
+@pytest.mark.timing  # 時間で判定する（CI では単独の段）
 def test_slow_tool_is_504(tmp_path: Path, healthy_client) -> None:
     client, _ = _client_with_fake(
         tmp_path,
