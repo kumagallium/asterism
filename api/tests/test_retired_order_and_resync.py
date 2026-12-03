@@ -231,6 +231,7 @@ def test_the_lock_wait_limit_comes_from_the_setting_and_is_never_unbounded() -> 
     assert Settings({"ASTERISM_OUTER_LOCK_WAIT_S": "abc"}).outer_lock_wait_s == 120.0  # 読めなければ既定
 
 
+@pytest.mark.timing  # 時間で判定する（CI では単独の段）
 def test_operations_that_take_the_lock_give_up_within_the_limit(
     tmp_path: Path, real_pair: tuple[Proc, Proc]
 ) -> None:

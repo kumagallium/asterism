@@ -16,6 +16,9 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+# 時間・負荷で判定する検査（CI では並べずに単独で走らせる段に置く）
+pytestmark = pytest.mark.timing
+
 _HEAD = textwrap.dedent(
     """
     import sys, threading, collections

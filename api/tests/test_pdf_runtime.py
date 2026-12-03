@@ -496,6 +496,7 @@ def test_startup_repairs_a_venv_whose_python_link_is_dangling(
     assert rt.status()["state"] == "ready"
 
 
+@pytest.mark.timing  # 時間で判定する（CI では単独の段）
 def test_startup_does_not_block_the_caller(tmp_path: Path, sidecar_dir: Path) -> None:
     """サイドカーの起動待ちは別スレッド: startup() は /health を待たずに返る。"""
     gate = threading.Event()
@@ -986,6 +987,7 @@ def test_install_right_after_remove_is_not_undone_by_the_old_remove(
     assert spawn.stages() == ["venv", "pip", "fetch", "check", "sidecar"]
 
 
+@pytest.mark.timing  # 時間で判定する（CI では単独の段）
 def test_shutdown_is_quick_and_stops_children(tmp_path: Path, sidecar_dir: Path) -> None:
     rt, spawn = make_runtime(tmp_path, sidecar_dir)
     spawn.hang_at = "pip"

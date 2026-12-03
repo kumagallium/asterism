@@ -30,6 +30,9 @@ from asterism_api.outer_door import OuterDoor
 from tests.outer_real import Proc
 from tests.test_outer_startup import EX, _seed, _settings, _wait_outer_built
 
+# 時間・負荷で判定する検査（CI では並べずに単独で走らせる段に置く）
+pytestmark = pytest.mark.timing
+
 HUB_KEY = substrate.CANONICAL_GRAPH_BASE + "crosswalk"
 HUB0, HUB1 = f"{EX}hub/0", f"{EX}hub/1"
 H = {"X-Asterism-Token": "test-token"}

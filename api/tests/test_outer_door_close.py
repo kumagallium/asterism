@@ -28,6 +28,9 @@ from tests.outer_real import Proc
 from tests.test_outer_door_reader_procs import _alive
 from tests.test_outer_startup import _seed, _settings, _wait_outer_built
 
+# 時間・負荷で判定する検査（CI では並べずに単独で走らせる段に置く）
+pytestmark = pytest.mark.timing
+
 _AUTH = {"X-Asterism-Token": "test-token"}
 _Q = "SELECT ?s WHERE { ?s ?p ?o } LIMIT 3"
 _PREFIX = "outer-door-parse-"

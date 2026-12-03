@@ -60,6 +60,7 @@ def test_hold_is_refused_at_once_when_the_wait_is_zero() -> None:
     asyncio.run(go())
 
 
+@pytest.mark.timing  # 時間で判定する（CI では単独の段）
 def test_hold_waits_up_to_the_limit_then_refuses() -> None:
     async def go() -> None:
         locks = dl.DatasetLocks(wait_s=0.2)
