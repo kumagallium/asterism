@@ -408,10 +408,13 @@ def test_the_server_entry_exits_with_the_fixed_sentence(
     assert not started  # 起動に進まない
 
 
-def test_the_server_entry_starts_with_a_key(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_server_entry_starts_with_a_key(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     from asterism_api import main as main_mod
 
     monkeypatch.setenv("ASTERISM_API_TOKEN", "k")
+    monkeypatch.setenv("ASTERISM_DATA_ROOT", str(tmp_path))  # 入口は置き場の印を握る
     started: list[Any] = []
     monkeypatch.setattr("uvicorn.run", lambda *a, **k: started.append(1))
     assert main_mod._main(["--port", "1"]) == 0

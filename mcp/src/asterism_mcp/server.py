@@ -108,8 +108,8 @@ class _ReadyGate(Middleware):
                 except OuterReadError as exc:
                     logger.warning("outer store refused the readiness check: %s", exc.code)
                     raise ToolError(
-                        f"外側の戸口につながっていません（{exc.code}）。"
-                        "ASTERISM_OUTER_DOOR_URL に、外側の読むだけの戸口の URL（アプリのアドレスの末尾を "
+                        f"公開データにつながっていません（{exc.code}）。"
+                        "ASTERISM_OUTER_DOOR_URL に、公開データの読み取り専用の URL（アプリのアドレスの末尾を "
                         "/outer にした物）を渡してください"
                     ) from exc
                 except Exception as exc:

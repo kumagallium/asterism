@@ -177,6 +177,15 @@ struct Shell {
     /// never happened would put an update banner in front of the user that
     /// could not work.
     ipc_granted: AtomicBool,
+    /// Set when the last boot's backend ended with `EXIT_ALREADY_RUNNING`: the
+    /// next `boot_once` (the user pressed "retry") stops the old holder of the
+    /// data root first. Never done on a first launch — a healthy Asterism
+    /// answering on the port is attached to, not killed.
+    clean_stale_on_boot: AtomicBool,
+    /// The data root the last spawned backend was told to use (`--data-dir`), when
+    /// there is one. `None` = the backend's own default. The old-backend cleanup
+    /// looks where the backend REALLY works, not at a setting that could not be used.
+    data_home_in_use: Mutex<Option<String>>,
 }
 
 /// Where a stop card can send the boot sequence next.
@@ -277,6 +286,15 @@ fn t(key: &str) -> &'static str {
             } else {
                 "The backend hasn't answered yet — it may still be starting up. \
                  If this doesn't clear up after a while, check the log for details."
+            }
+        }
+        // The new backend could not start because another Asterism still holds
+        // the same data (see `EXIT_ALREADY_RUNNING`).
+        "menu.alreadyRunning" => {
+            if ja {
+                "アプリがすでに動いています。開いている Asterism を終了してから、もう一度開いてください。"
+            } else {
+                "Asterism is already running. Quit the running Asterism, then open it again."
             }
         }
         "menu.edit" => {
@@ -595,6 +613,10 @@ fn terminate(child: &mut Child) {
     #[cfg(unix)]
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGTERM);
+        // A backend frozen with SIGSTOP never sees a pending SIGTERM: without
+        // SIGCONT the group would sit out the whole 10 s and then be SIGKILLed
+        // (its Oxigraph child with it, uncleanly).
+        libc::kill(-(child.id() as i32), libc::SIGCONT);
     }
     #[cfg(not(unix))]
     let _ = child.kill();
@@ -622,6 +644,7 @@ fn terminate(child: &mut Child) {
 fn kill_process_group(pgid: i32) {
     unsafe {
         libc::kill(-pgid, libc::SIGTERM);
+        libc::kill(-pgid, libc::SIGCONT); // see `terminate`: a stopped group
     }
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline && unsafe { libc::kill(-pgid, 0) } == 0 {
@@ -631,6 +654,412 @@ fn kill_process_group(pgid: i32) {
         unsafe {
             libc::kill(-pgid, libc::SIGKILL);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The data root's process mark (`asterism-api.lock`)
+// ---------------------------------------------------------------------------
+//
+// `asterism-local` holds an OS exclusive lock on `<data root>/asterism-api.lock`
+// for as long as it runs and writes its own PID into the file (api
+// `process_lock.py`). A frozen (SIGSTOP) or otherwise unresponsive old backend
+// still holds it, so a new one exits with `EXIT_ALREADY_RUNNING`. The shell
+// reads the PID, checks that the process really is an Asterism backend (the
+// PID may have been recycled), and stops it: SIGTERM, SIGCONT, wait, SIGKILL.
+// The OS drops the lock when that process dies.
+
+/// Exit code `asterism-local` ends with when it could not take the data root's
+/// mark. Same value as `EXIT_ALREADY_RUNNING` in api `process_lock.py`.
+const EXIT_ALREADY_RUNNING: i32 = 75;
+
+const LOCK_FILE_NAME: &str = "asterism-api.lock";
+
+/// What `restart_backend` hands the page when the new backend could not take
+/// the mark. The page matches this exact string to pick its own sentence.
+const ALREADY_RUNNING_CODE: &str = "already_running";
+
+/// What the backend wrote into its mark file: its PID, the port it listens on, and
+/// the PID of the shell that started it (`ASTERISM_SHELL_PID`). The port and the
+/// shell PID are empty when unknown (a backend started by hand, an older one).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+struct LockRecord {
+    pid: i32,
+    port: Option<u16>,
+    shell_pid: Option<i32>,
+}
+
+/// A PID is a plain number above 1 (never signal 0 / 1 / a process group by mistake).
+fn parse_pid(text: &str) -> Option<i32> {
+    let pid: i32 = text.trim().parse().ok()?;
+    (pid > 1).then_some(pid)
+}
+
+/// The mark file's three lines. `None` when the first line is no usable PID.
+fn parse_lock_record(text: &str) -> Option<LockRecord> {
+    let mut lines = text.lines();
+    let pid = parse_pid(lines.next()?)?;
+    let port = lines
+        .next()
+        .and_then(|l| l.trim().parse::<u16>().ok())
+        .filter(|p| *p > 0);
+    let shell_pid = lines.next().and_then(parse_pid);
+    Some(LockRecord {
+        pid,
+        port,
+        shell_pid,
+    })
+}
+
+/// The program a command line RUNS, as the whole-word tokens `ps` shows: the first
+/// token, or — for a Python interpreter — the script / `-m` module it was given.
+/// Words that only appear among the arguments never count (`python -c … asterism-local`,
+/// `tail -f asterism-local.log`, `vim …/asterism-local`).
+fn is_backend_cmdline(cmd: &str) -> bool {
+    let base = |token: &str| token.rsplit('/').next().unwrap_or("").to_string();
+    let mut tokens = cmd.split_whitespace();
+    let Some(first) = tokens.next() else {
+        return false;
+    };
+    let first = base(first);
+    if first == "asterism-local" {
+        return true;
+    }
+    if !first.starts_with("python") {
+        return false;
+    }
+    // Skip the interpreter's own options; the first plain word is the script.
+    while let Some(token) = tokens.next() {
+        match token {
+            "-m" => return tokens.next() == Some("asterism_api.local"),
+            "-c" => return false,
+            t if t.starts_with('-') => continue,
+            t => return base(t) == "asterism-local",
+        }
+    }
+    false
+}
+
+/// Where the data root may be. With a storage-location override it is that
+/// folder; otherwise the backend's own default, which the shell cannot compute
+/// exactly (it depends on whether the legacy folder already has data), so both
+/// candidates are listed — whatever is found there is checked against the
+/// process itself before anything is stopped.
+fn data_home_candidates(
+    override_dir: Option<&str>,
+    home: &Path,
+    xdg_data_home: Option<&Path>,
+) -> Vec<PathBuf> {
+    if let Some(dir) = override_dir.filter(|dir| !dir.trim().is_empty()) {
+        return vec![PathBuf::from(dir)];
+    }
+    let legacy = if cfg!(target_os = "macos") {
+        home.join("Library")
+            .join("Application Support")
+            .join("Asterism")
+    } else {
+        xdg_data_home
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| home.join(".local").join("share"))
+            .join("asterism")
+    };
+    vec![home.join("Documents").join("Asterism"), legacy]
+}
+
+/// What the shell may do about whoever holds a data root's mark. Decided by the
+/// holder's OWNER (the shell that started it), never by `/health`: a backend holds
+/// the mark from before it listens (it waits for its Oxigraph first) and a busy one
+/// can take over 2 s to answer, so "no answer" does not mean "frozen".
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Holder {
+    /// Nobody holds it, or the holder could not be verified: touch nothing.
+    None,
+    /// Started by this very shell (a child it lost track of): stop it.
+    OwnChild(i32),
+    /// The shell that started it is gone (an orphan): nobody can close it from a
+    /// window, so stop it gently.
+    Orphan(i32),
+    /// Its owner is a living shell, someone who started it by hand, or could not
+    /// be told: never stopped. The user is asked to quit it.
+    Owned(i32),
+}
+
+/// What to do with a holder: `Some((pid, cont))` to stop it, `None` to leave it.
+/// SIGCONT goes with both stops: a frozen one only sees a pending SIGTERM once it
+/// runs, and it does nothing to one that runs.
+fn holder_stop(h: Holder) -> Option<(i32, bool)> {
+    match h {
+        Holder::OwnChild(pid) | Holder::Orphan(pid) => Some((pid, true)),
+        Holder::None | Holder::Owned(_) => None,
+    }
+}
+
+/// The questions the shell asks the OS. Injected so each case can be tested.
+struct Probes<'a> {
+    /// Is the mark file locked by somebody right now?
+    held: &'a dyn Fn(&Path) -> bool,
+    /// Does this process have that file open?
+    opens: &'a dyn Fn(i32, &Path) -> bool,
+    cmdline: &'a dyn Fn(i32) -> Option<String>,
+    alive: &'a dyn Fn(i32) -> bool,
+}
+
+/// Is the mark at `root` held right now by `pid`, running an Asterism backend?
+/// The three confirmations every stop needs (checked again just before SIGKILL).
+fn holds_mark(root: &Path, pid: i32, probes: &Probes) -> bool {
+    let mark = root.join(LOCK_FILE_NAME);
+    (probes.held)(&mark)
+        && (probes.opens)(pid, &mark)
+        && (probes.cmdline)(pid).is_some_and(|cmd| is_backend_cmdline(&cmd))
+}
+
+/// Decide about the holder of `<root>/asterism-api.lock`. Every stop needs all of:
+/// the mark is held right now; the PID in it has that very file open; the program
+/// it runs is an Asterism backend. Anything not confirmed → `Holder::None`.
+/// Then the owner decides: this shell → stop; a dead shell → stop gently; a living
+/// shell, no shell recorded, or anything that cannot be told → leave it.
+fn classify_holder(root: &Path, own_pid: i32, probes: &Probes) -> Holder {
+    let mark = root.join(LOCK_FILE_NAME);
+    let Ok(text) = std::fs::read_to_string(&mark) else {
+        return Holder::None;
+    };
+    let Some(record) = parse_lock_record(&text) else {
+        return Holder::None;
+    };
+    if record.pid == own_pid || !holds_mark(root, record.pid, probes) {
+        return Holder::None;
+    }
+    match record.shell_pid {
+        // started by hand / an older backend: someone may be using it
+        None => Holder::Owned(record.pid),
+        Some(sp) if sp == own_pid => Holder::OwnChild(record.pid),
+        // only a shell PID that is really gone makes an orphan
+        Some(sp) if !(probes.alive)(sp) => Holder::Orphan(record.pid),
+        // a living shell — or a PID now used by something else, or `ps` failing:
+        // cannot be told, so it is left alone
+        Some(_) => Holder::Owned(record.pid),
+    }
+}
+
+#[cfg(unix)]
+fn process_cmdline(pid: i32) -> Option<String> {
+    let out = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+#[cfg(unix)]
+fn pid_alive(pid: i32) -> bool {
+    // EPERM means it exists but is not ours: still alive.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Is `path` locked by another process right now? A trial `flock` that is dropped
+/// at once. Anything but "would block" (cannot open, other error) counts as not held.
+#[cfg(unix)]
+fn lock_is_held(path: &Path) -> bool {
+    use std::os::unix::io::AsRawFd;
+    let Ok(file) = std::fs::OpenOptions::new().read(true).open(path) else {
+        return false;
+    };
+    let fd = file.as_raw_fd();
+    if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        unsafe {
+            libc::flock(fd, libc::LOCK_UN);
+        }
+        return false;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EWOULDBLOCK)
+}
+
+/// Does `pid` have `path` open? Linux: its `/proc/<pid>/fd`; elsewhere `lsof -t`.
+/// When neither can answer, "no" — so nothing is stopped on a guess.
+#[cfg(unix)]
+fn file_opened_by(pid: i32, path: &Path) -> bool {
+    let Ok(target) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    if let Ok(entries) = std::fs::read_dir(format!("/proc/{pid}/fd")) {
+        return entries
+            .flatten()
+            .filter_map(|e| std::fs::read_link(e.path()).ok())
+            .any(|link| link == target);
+    }
+    let Ok(out) = Command::new("lsof")
+        .arg("-t")
+        .arg("--")
+        .arg(&target)
+        .output()
+    else {
+        return false;
+    };
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .any(|word| word.parse::<i32>().ok() == Some(pid))
+}
+
+/// Does every member of the process group led by `pid` descend from `pid` (its
+/// own children, like the backend's Oxigraph)? Asked of `ps`; anything it cannot
+/// answer is "no", and then only `pid` itself is signalled.
+#[cfg(unix)]
+fn group_is_its_own(pid: i32) -> bool {
+    if unsafe { libc::getpgid(pid) } != pid {
+        return false;
+    }
+    let Ok(out) = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,pgid="])
+        .output()
+    else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let mut parent: std::collections::HashMap<i32, i32> = std::collections::HashMap::new();
+    let mut members: Vec<i32> = Vec::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        let f: Vec<i32> = line
+            .split_whitespace()
+            .filter_map(|w| w.parse().ok())
+            .collect();
+        if f.len() != 3 {
+            continue;
+        }
+        parent.insert(f[0], f[1]);
+        if f[2] == pid {
+            members.push(f[0]);
+        }
+    }
+    if !members.contains(&pid) {
+        return false;
+    }
+    members.iter().all(|&m| {
+        let mut cur = m;
+        for _ in 0..64 {
+            if cur == pid {
+                return true;
+            }
+            match parent.get(&cur) {
+                Some(&pp) if pp > 1 => cur = pp,
+                _ => return false,
+            }
+        }
+        false
+    })
+}
+
+/// Stop `pid` for sure: SIGTERM, then (`cont`) SIGCONT — a frozen process only
+/// sees a pending SIGTERM once it runs — wait up to `grace`, then SIGKILL. When
+/// `pid` leads its own process group (the shell starts the backend that way) and
+/// every member descends from it, the whole group is signalled so its Oxigraph
+/// children go with it. `still_ours` is asked again just before the SIGKILL (the
+/// PID may have died and been reused during the wait): when it says no, nothing
+/// is killed. Returns whether the process is gone.
+#[cfg(unix)]
+fn stop_pid(pid: i32, grace: Duration, cont: bool, still_ours: &dyn Fn() -> bool) -> bool {
+    let target = if group_is_its_own(pid) { -pid } else { pid };
+    unsafe {
+        libc::kill(target, libc::SIGTERM);
+        if cont {
+            libc::kill(target, libc::SIGCONT);
+        }
+    }
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline && pid_alive(pid) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    if pid_alive(pid) {
+        if !still_ours() {
+            return false;
+        }
+        let target = if group_is_its_own(pid) { -pid } else { pid };
+        unsafe {
+            libc::kill(target, libc::SIGKILL);
+        }
+        let kill_deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < kill_deadline && pid_alive(pid) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    !pid_alive(pid)
+}
+
+/// The questions asked of the real OS.
+#[cfg(unix)]
+const REAL_PROBES: Probes<'static> = Probes {
+    held: &lock_is_held,
+    opens: &file_opened_by,
+    cmdline: &process_cmdline,
+    alive: &pid_alive,
+};
+
+/// The holder of a data root, asked of the real OS.
+#[cfg(unix)]
+fn real_holder(root: &Path, own_pid: i32) -> Holder {
+    classify_holder(root, own_pid, &REAL_PROBES)
+}
+
+/// Act on what holds the data root's mark: a frozen backend or an orphan is
+/// stopped; a healthy one is left alone (the screen asks the user to quit it).
+/// Not the child this shell tracks (`stop_backend` / `last_pgid` dealt with it).
+///
+/// A developer's shell (`cargo run` / `tauri dev`, not a distributed `.app`) does
+/// this only for a data root it was explicitly told to use: otherwise the default
+/// root is the user's own installed app's.
+#[cfg(unix)]
+fn stop_stale_holders(app: &tauri::AppHandle) {
+    let in_use = app
+        .state::<Shell>()
+        .data_home_in_use
+        .lock()
+        .unwrap()
+        .clone();
+    if in_use.is_none() && !is_distributed(app) {
+        append_log(
+            app,
+            "old-backend cleanup skipped: development shell, default data root",
+        );
+        return;
+    }
+    let home = match app.path().home_dir() {
+        Ok(home) => home,
+        Err(_) => return,
+    };
+    let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
+    let own = std::process::id() as i32;
+    let mut seen: Vec<i32> = Vec::new();
+    for root in data_home_candidates(in_use.as_deref(), &home, xdg.as_deref()) {
+        let holder = real_holder(&root, own);
+        let Some((pid, cont)) = holder_stop(holder) else {
+            if let Holder::Owned(pid) = holder {
+                append_log(
+                    app,
+                    &format!(
+                        "another running Asterism holds the data root: pid {pid} (left alone)"
+                    ),
+                );
+            }
+            continue;
+        };
+        if seen.contains(&pid) {
+            continue;
+        }
+        seen.push(pid);
+        let still_ours = || holds_mark(&root, pid, &REAL_PROBES);
+        let gone = stop_pid(pid, Duration::from_secs(10), cont, &still_ours);
+        append_log(
+            app,
+            &format!("stopped the old backend holding the data root ({holder:?}): pid {pid}, gone: {gone}"),
+        );
     }
 }
 
@@ -1141,6 +1570,12 @@ fn restart_backend_blocking(app: &tauri::AppHandle) -> Result<u16, RestartError>
         kill_process_group(pgid);
     }
 
+    // …and the old backend that still holds the data root's mark but that this
+    // process holds no handle for (a frozen one, or one a previous shell left).
+    // Without this a new backend would end with `EXIT_ALREADY_RUNNING`.
+    #[cfg(unix)]
+    stop_stale_holders(app);
+
     let Some(port) = *shell.port.lock().unwrap() else {
         let err = "no backend port on record".to_string();
         append_log(app, &format!("restart_backend: failed: {err}"));
@@ -1200,6 +1635,13 @@ fn restart_backend_blocking(app: &tauri::AppHandle) -> Result<u16, RestartError>
                 &format!("restart_backend: succeeded, backend answering on {port}"),
             );
             Ok(port)
+        }
+        Err(NotReady::Exited(detail, Some(EXIT_ALREADY_RUNNING))) => {
+            append_log(
+                app,
+                &format!("restart_backend: another Asterism holds the data root: {detail}"),
+            );
+            Err(RestartError::AlreadyRunning)
         }
         Err(not_ready) => {
             // A child that is merely SLOW is deliberately NOT torn down here:
@@ -1707,6 +2149,14 @@ fn spawn_watchdog(app: tauri::AppHandle) {
 
 fn boot_once(app: &tauri::AppHandle) -> Flow {
     set_status(app, Status::working("starting"));
+    #[cfg(unix)]
+    if app
+        .state::<Shell>()
+        .clean_stale_on_boot
+        .swap(false, Ordering::SeqCst)
+    {
+        stop_stale_holders(app);
+    }
     let bundled = is_bundled_build(app);
 
     let Some(backend) = bundled_backend(app).or_else(|| checkout_backend(is_distributed(app)))
@@ -1884,6 +2334,10 @@ fn spawn_backend_quiet(
     if let Some(dir) = &data_home_override {
         command.args(["--data-dir", dir]);
     }
+    *app.state::<Shell>().data_home_in_use.lock().unwrap() = data_home_override.clone();
+    // Our PID, so the backend can write it into its mark: a healthy backend whose
+    // shell is gone (an orphan) is then told apart from one with a living owner.
+    command.env("ASTERISM_SHELL_PID", std::process::id().to_string());
     // Tell the backend which build it belongs to: `/api/instance` relays it, so
     // the SPA shows the version (settings → About) and knows it is running
     // inside the desktop app — without any IPC beyond the updater grant above.
@@ -1926,8 +2380,9 @@ fn spawn_backend_quiet(
 /// callers used to tell them apart by peeking at `Shell.backend` (or, worse,
 /// by the shape of an error string). Naming them removes that guesswork.
 enum NotReady {
-    /// The child exited. Carries the status plus the log tail that often says why.
-    Exited(String),
+    /// The child exited. Carries the status plus the log tail that often says why,
+    /// and the exit code (`None` when it was killed by a signal).
+    Exited(String, Option<i32>),
     /// Still alive, just not answering yet. Carries what was waited for.
     Slow(String),
 }
@@ -1935,7 +2390,7 @@ enum NotReady {
 impl NotReady {
     fn detail(self) -> String {
         match self {
-            NotReady::Exited(detail) | NotReady::Slow(detail) => detail,
+            NotReady::Exited(detail, _) | NotReady::Slow(detail) => detail,
         }
     }
 }
@@ -1947,12 +2402,16 @@ impl NotReady {
 enum RestartError {
     Slow(String),
     Failed(String),
+    /// The new backend ended with `EXIT_ALREADY_RUNNING`: another Asterism still
+    /// holds the data root and could not be stopped. The user has to act.
+    AlreadyRunning,
 }
 
 impl RestartError {
     fn detail(&self) -> &str {
         match self {
             RestartError::Slow(detail) | RestartError::Failed(detail) => detail,
+            RestartError::AlreadyRunning => ALREADY_RUNNING_CODE,
         }
     }
 }
@@ -1973,13 +2432,13 @@ fn wait_ready_quiet(app: &tauri::AppHandle, port: u16, timeout: Duration) -> Res
             if status.is_some() {
                 guard.take();
             }
-            status.map(|status| status.to_string())
+            status.map(|status| (status.to_string(), status.code()))
         };
-        if let Some(status) = exited {
-            return Err(NotReady::Exited(format!(
-                "exit: {status}\n\n{}",
-                log_tail(app, 50)
-            )));
+        if let Some((status, code)) = exited {
+            return Err(NotReady::Exited(
+                format!("exit: {status}\n\n{}", log_tail(app, 50)),
+                code,
+            ));
         }
         if Instant::now() > deadline {
             return Err(NotReady::Slow(format!(
@@ -2001,7 +2460,22 @@ fn wait_ready(app: &tauri::AppHandle, port: u16, bundled: bool) -> Result<(), Fl
     loop {
         let detail = match wait_ready_quiet(app, port, timeout) {
             Ok(()) => return Ok(()),
-            Err(NotReady::Exited(detail)) => {
+            Err(NotReady::Exited(_, Some(EXIT_ALREADY_RUNNING))) => {
+                // Not a fault to report: the user has to quit the other Asterism.
+                // Retrying goes through the old-backend cleanup first (`boot_once`).
+                app.state::<Shell>()
+                    .clean_stale_on_boot
+                    .store(true, Ordering::SeqCst);
+                return Err(decide(
+                    app,
+                    Status::card(
+                        "card.alreadyRunning",
+                        format!("exit code {EXIT_ALREADY_RUNNING}"),
+                        &["retry", "quit"],
+                    ),
+                ));
+            }
+            Err(NotReady::Exited(detail, _)) => {
                 let mut card =
                     Status::card("card.stopped", detail, &["retry", "log", "copy", "quit"])
                         .with_hint(plain_hint(&log_tail(app, 5)));
@@ -2206,19 +2680,22 @@ pub fn run() {
                             // the user has to act on, so it gets its own,
                             // gentler sentence. The two cases are told apart
                             // by the type, not by the shape of the message.
-                            let headline = match err {
+                            let headline = match &err {
                                 RestartError::Slow(_) => t("menu.restartBackendSlow"),
                                 RestartError::Failed(_) => t("menu.restartBackendFailed"),
+                                RestartError::AlreadyRunning => t("menu.alreadyRunning"),
                             };
                             // The plain sentence alone leaves the user with
                             // nothing to act on; the reason (port taken, no
                             // runtime, never became ready) is the part that
                             // decides what they do next, so it rides along.
-                            notify(
-                                &handle,
-                                &format!("{headline}\n\n{}", err.detail()),
-                                MessageDialogKind::Error,
-                            );
+                            // "Already running" is a sentence for the user, nothing
+                            // more: the internal code stays out of the dialog.
+                            let message = match &err {
+                                RestartError::AlreadyRunning => headline.to_string(),
+                                _ => format!("{headline}\n\n{}", err.detail()),
+                            };
+                            notify(&handle, &message, MessageDialogKind::Error);
                         }
                     }
                 });
@@ -2789,5 +3266,543 @@ mod tests {
         assert!(log.exists());
         assert_eq!(fs::read_to_string(&log).unwrap(), "");
         assert!(!dir.path().join("backend.log.1").exists());
+    }
+
+    // ---- the data root's process mark ------------------------------------
+
+    #[test]
+    fn the_exit_code_is_the_one_the_api_ends_with() {
+        // api/src/asterism_api/process_lock.py: EXIT_ALREADY_RUNNING = 75
+        assert_eq!(EXIT_ALREADY_RUNNING, 75);
+        assert_eq!(LOCK_FILE_NAME, "asterism-api.lock");
+    }
+
+    #[test]
+    fn lock_record_is_pid_port_and_shell_pid() {
+        let r = |pid, port, shell_pid| LockRecord {
+            pid,
+            port,
+            shell_pid,
+        };
+        assert_eq!(
+            parse_lock_record("4242\n8765\n77\n"),
+            Some(r(4242, Some(8765), Some(77)))
+        );
+        // a backend started by hand / an older one: the later fields are empty
+        assert_eq!(
+            parse_lock_record("4242\n8765\n\n"),
+            Some(r(4242, Some(8765), None))
+        );
+        assert_eq!(parse_lock_record("4242\n"), Some(r(4242, None, None)));
+        assert_eq!(
+            parse_lock_record("4242\n\n77\n"),
+            Some(r(4242, None, Some(77)))
+        );
+        assert_eq!(parse_lock_record("  17 "), Some(r(17, None, None)));
+        for bad in [
+            "",
+            "0",
+            "1",
+            "-5",
+            "12abc",
+            "abc",
+            "1 2",
+            "99999999999999",
+            "\n4242\n",
+        ] {
+            assert_eq!(parse_lock_record(bad), None, "{bad:?}");
+        }
+        // a nonsense port or shell PID is "unknown", never a signal target
+        assert_eq!(parse_lock_record("4242\n0\n1\n"), Some(r(4242, None, None)));
+        assert_eq!(
+            parse_lock_record("4242\nabc\n-3\n"),
+            Some(r(4242, None, None))
+        );
+    }
+
+    #[test]
+    fn only_a_program_that_is_the_backend_counts_not_words_in_its_arguments() {
+        let cases: &[(&str, bool)] = &[
+            // the bundled build and a repo checkout
+            ("/App/Resources/backend/uv-python/cpython-3.12/bin/python3 -m asterism_api.local --no-browser --port 8765", true),
+            ("/x/api/.venv/bin/python /x/api/.venv/bin/asterism-local --no-browser", true),
+            ("/usr/local/bin/asterism-local --port 1", true),
+            ("python3 -u -m asterism_api.local --port 9", true),
+            ("python3 -m asterism_api.local", true),
+            // R4 F1: the word is only an argument of some other program
+            ("python3 -c import time; time.sleep(100) asterism-local", false),
+            ("tail -f /x/logs/asterism-local", false),
+            ("tail -f asterism-local.log", false),
+            ("vim /Users/u/api/.venv/bin/asterism-local", false),
+            ("grep foo asterism-local", false),
+            ("grep -r foo asterism-local/", false),
+            ("python3 -m pytest tests/ -k asterism_api.local", false),
+            ("python3 other.py asterism-local", false),
+            // not the same program
+            ("/usr/bin/vim notes.txt", false),
+            ("/usr/bin/vim asterism-local.md", false),
+            ("/x/asterism-local-notes/run.sh", false),
+            ("/Users/u/Documents/Asterism/asterism-local-x", false),
+            ("python3 -m asterism_api.main", false),
+            ("python3 -m asterism_api.local_other", false),
+            ("sleep 100", false),
+            ("-zsh", false),
+            ("", false),
+        ];
+        for (cmd, want) in cases {
+            assert_eq!(is_backend_cmdline(cmd), *want, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn data_home_candidates_follow_the_override_else_both_defaults() {
+        let home = Path::new("/h");
+        assert_eq!(
+            data_home_candidates(Some("/data"), home, None),
+            vec![PathBuf::from("/data")]
+        );
+        // an empty override is no override
+        assert_eq!(data_home_candidates(Some("  "), home, None).len(), 2);
+        let two = data_home_candidates(None, home, Some(Path::new("/xdg")));
+        assert_eq!(two[0], PathBuf::from("/h/Documents/Asterism"));
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                two[1],
+                PathBuf::from("/h/Library/Application Support/Asterism")
+            );
+        } else {
+            assert_eq!(two[1], PathBuf::from("/xdg/asterism"));
+        }
+    }
+
+    const BACKEND_CMD: &str = "python3 -m asterism_api.local --port 1";
+    const SHELL_EXE: &str = "/A/Contents/MacOS/asterism-desktop";
+
+    /// Run `classify_holder` on a mark file with `text`, with every probe settable.
+    /// `_answers` (does `/health` answer) is kept in each case to show it never
+    /// changes the decision.
+    #[allow(clippy::too_many_arguments)]
+    fn classify(
+        text: &str,
+        held: bool,
+        opens: bool,
+        backend_cmd: &str,
+        _answers: bool,
+        shell_alive: bool,
+        shell_cmd: &str,
+    ) -> Holder {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(&dir.path().join(LOCK_FILE_NAME), text);
+        let cmdline = |pid: i32| match pid {
+            4242 => Some(backend_cmd.to_string()),
+            77 => Some(shell_cmd.to_string()),
+            _ => None,
+        };
+        let held = move |_: &Path| held;
+        let opens = move |pid: i32, _: &Path| opens && pid == 4242;
+        let alive = move |pid: i32| pid == 4242 || (pid == 77 && shell_alive);
+        classify_holder(
+            dir.path(),
+            9,
+            &Probes {
+                held: &held,
+                opens: &opens,
+                cmdline: &cmdline,
+                alive: &alive,
+            },
+        )
+    }
+
+    #[test]
+    fn what_the_shell_does_about_the_holder_of_a_mark() {
+        let rec = "4242\n8765\n77\n";
+        let sh = SHELL_EXE;
+        for answers in [true, false] {
+            // its shell is alive: never stopped, the user is asked — frozen or not
+            assert_eq!(
+                classify(rec, true, true, BACKEND_CMD, answers, true, sh),
+                Holder::Owned(4242)
+            );
+            // its shell PID is alive but runs something else (a recycled PID) or
+            // `ps` cannot say: cannot be told → left alone
+            assert_eq!(
+                classify(rec, true, true, BACKEND_CMD, answers, true, "/usr/bin/vim"),
+                Holder::Owned(4242)
+            );
+            assert_eq!(
+                classify(rec, true, true, BACKEND_CMD, answers, true, ""),
+                Holder::Owned(4242)
+            );
+            // its shell is gone: an orphan, stopped gently
+            assert_eq!(
+                classify(rec, true, true, BACKEND_CMD, answers, false, sh),
+                Holder::Orphan(4242)
+            );
+            // no shell PID (started by hand / an older backend): left alone
+            assert_eq!(
+                classify(
+                    "4242\n8765\n\n",
+                    true,
+                    true,
+                    BACKEND_CMD,
+                    answers,
+                    false,
+                    sh
+                ),
+                Holder::Owned(4242)
+            );
+            // no port changes nothing
+            assert_eq!(
+                classify("4242\n\n77\n", true, true, BACKEND_CMD, answers, true, sh),
+                Holder::Owned(4242)
+            );
+            // this shell's own child (it lost track of it): stopped
+            assert_eq!(
+                classify(
+                    "4242\n8765\n9\n",
+                    true,
+                    true,
+                    BACKEND_CMD,
+                    answers,
+                    true,
+                    sh
+                ),
+                Holder::OwnChild(4242)
+            );
+        }
+        assert_eq!(holder_stop(Holder::Orphan(1)), Some((1, true)));
+        assert_eq!(holder_stop(Holder::OwnChild(1)), Some((1, true)));
+        assert_eq!(holder_stop(Holder::Owned(1)), None);
+        assert_eq!(holder_stop(Holder::None), None);
+    }
+
+    /// Would the shell send a signal to this holder?
+    fn would_stop(h: Holder) -> bool {
+        holder_stop(h).is_some()
+    }
+
+    #[test]
+    fn a_living_shells_backend_is_never_stopped_while_starting_or_busy() {
+        // R5: the mark is held from before the backend listens (it waits for its
+        // Oxigraph first), and a busy backend can take over 2 s on /health. Its shell
+        // is alive: pressing "try again" in a second shell must not stop it.
+        let sh = SHELL_EXE;
+        for rec in [
+            "4242
+8765
+77
+",
+            "4242
+
+77
+",
+        ] {
+            // starting (not listening yet) / busy (no answer in 2 s): health false
+            let h = classify(rec, true, true, BACKEND_CMD, false, true, sh);
+            assert!(!would_stop(h), "{rec:?}: {h:?}");
+            let h = classify(rec, true, true, BACKEND_CMD, true, true, sh);
+            assert!(!would_stop(h), "{rec:?}: {h:?}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_stopped_unless_all_three_confirmations_hold() {
+        let rec = "4242\n8765\n77\n";
+        let sh = SHELL_EXE;
+        // R4 F1: nobody holds the mark (the file only remembers an old PID)
+        assert_eq!(
+            classify(rec, false, true, BACKEND_CMD, false, true, sh),
+            Holder::None
+        );
+        // the PID in it does not have that file open (a recycled PID — even of a
+        // real backend that works on ANOTHER data root)
+        assert_eq!(
+            classify(rec, true, false, BACKEND_CMD, false, true, sh),
+            Holder::None
+        );
+        // it has the file open, but runs something that is not an Asterism backend
+        assert_eq!(
+            classify(rec, true, true, "/usr/bin/vim", false, true, sh),
+            Holder::None
+        );
+        assert_eq!(
+            classify(
+                rec,
+                true,
+                true,
+                "python3 -c x asterism-local",
+                false,
+                true,
+                sh
+            ),
+            Holder::None
+        );
+        assert_eq!(
+            classify(
+                rec,
+                true,
+                true,
+                "tail -f asterism-local.log",
+                false,
+                true,
+                sh
+            ),
+            Holder::None
+        );
+        // the process is gone
+        let dir = tempfile::tempdir().unwrap();
+        write_file(&dir.path().join(LOCK_FILE_NAME), "5555\n8765\n77\n");
+        // garbled / empty / missing mark
+        for bad in ["", "not a pid", "1\n"] {
+            assert_eq!(
+                classify(bad, true, true, BACKEND_CMD, false, true, sh),
+                Holder::None,
+                "{bad:?}"
+            );
+        }
+        let missing = tempfile::tempdir().unwrap();
+        let no = |_: &Path| true;
+        let no2 = |_: i32, _: &Path| true;
+        let no3 = |_: i32| Some(BACKEND_CMD.to_string());
+        let no5 = |_: i32| true;
+        assert_eq!(
+            classify_holder(
+                missing.path(),
+                9,
+                &Probes {
+                    held: &no,
+                    opens: &no2,
+                    cmdline: &no3,
+                    alive: &no5
+                }
+            ),
+            Holder::None
+        );
+    }
+
+    /// Start `script` in `sh`, which backgrounds a process and prints its PID, then
+    /// exits: the background process is an orphan (not a child of this test), like
+    /// a backend a previous shell left behind.
+    #[cfg(unix)]
+    fn orphan(script: &str) -> i32 {
+        let out = Command::new("sh").args(["-c", script]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().parse().unwrap()
+    }
+
+    /// A process that really holds `flock` on `mark` (the way the backend does).
+    #[cfg(unix)]
+    fn hold_mark(mark: &Path) -> Child {
+        use std::io::BufRead;
+        let mut child = Command::new("python3")
+            .args([
+                "-c",
+                "import fcntl,os,sys,time\nf=open(sys.argv[1],'a+')\nfcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)\nprint('held',flush=True)\ntime.sleep(60)",
+            ])
+            .arg(mark)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line.trim(), "held");
+        child
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_real_os_tells_who_holds_a_mark_and_who_has_it_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join(LOCK_FILE_NAME);
+        write_file(&mark, "1\n");
+        assert!(!lock_is_held(&mark), "nobody holds it yet");
+        assert!(!lock_is_held(&dir.path().join("missing")));
+        let mut holder = hold_mark(&mark);
+        let pid = holder.id() as i32;
+        assert!(lock_is_held(&mark));
+        assert!(file_opened_by(pid, &mark));
+        // this very process is not the one with the file open
+        assert!(!file_opened_by(std::process::id() as i32, &mark));
+        let other = dir.path().join("other.lock");
+        write_file(&other, "1\n");
+        assert!(!file_opened_by(pid, &other));
+        let _ = holder.kill();
+        let _ = holder.wait();
+        assert!(
+            !lock_is_held(&mark),
+            "a dead holder frees the mark; the file stays"
+        );
+        assert!(mark.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_frozen_holder_is_stopped_by_sigterm_and_sigcont_without_waiting_it_out() {
+        // A process with its own SIGTERM handler (like the backend's): the signal
+        // is only seen once it runs again. (A default-action process is killed even
+        // while frozen, which would not test the SIGCONT.)
+        let pid = orphan(
+            "(trap 'exit 0' TERM; while :; do sleep 1; done) </dev/null >/dev/null 2>&1 & echo $!",
+        );
+        unsafe {
+            libc::kill(pid, libc::SIGSTOP);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let started = Instant::now();
+        // A long grace: a SIGTERM that stays pending on the frozen process would
+        // run all of it before the SIGKILL.
+        assert!(stop_pid(pid, Duration::from_secs(8), true, &|| true));
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(!pid_alive(pid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_holder_that_ignores_sigterm_is_killed_after_the_wait() {
+        let pid = orphan("(trap '' TERM; exec sleep 300) </dev/null >/dev/null 2>&1 & echo $!");
+        unsafe {
+            libc::kill(pid, libc::SIGSTOP);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let started = Instant::now();
+        assert!(stop_pid(pid, Duration::from_millis(600), true, &|| true));
+        assert!(
+            started.elapsed() >= Duration::from_millis(600),
+            "SIGKILL came before the wait"
+        );
+        assert!(!pid_alive(pid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_orphan_gets_a_gentle_stop_without_sigcont() {
+        // a healthy process (not frozen) with a handler: SIGTERM alone ends it
+        let pid = orphan(
+            "(trap 'exit 0' TERM; while :; do sleep 1; done) </dev/null >/dev/null 2>&1 & echo $!",
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(stop_pid(pid, Duration::from_secs(8), false, &|| true));
+        assert!(!pid_alive(pid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_leader_takes_its_children_with_it() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let mut leader = Command::new("sh")
+            .args(["-c", "sleep 300 </dev/null >/dev/null 2>&1 & echo $!; wait"])
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(leader.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let grandchild: i32 = line.trim().parse().unwrap();
+        let pid = leader.id() as i32;
+        // reap the leader so a finished one is not mistaken for a living one
+        std::thread::spawn(move || {
+            let _ = leader.wait();
+        });
+        assert!(stop_pid(pid, Duration::from_secs(5), true, &|| true));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!pid_alive(grandchild), "the group's other member survived");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_sigkill_when_the_pid_is_no_longer_the_holder() {
+        // During the wait the PID may die and be reused: asked again just before the
+        // SIGKILL, "not ours any more" means nothing is killed.
+        let pid = orphan("(trap '' TERM; exec sleep 300) </dev/null >/dev/null 2>&1 & echo $!");
+        std::thread::sleep(Duration::from_millis(300));
+        let asked = std::cell::Cell::new(0);
+        let not_ours = || {
+            asked.set(asked.get() + 1);
+            false
+        };
+        assert!(!stop_pid(pid, Duration::from_millis(400), true, &not_ours));
+        assert_eq!(asked.get(), 1);
+        assert!(pid_alive(pid), "killed although it was not ours any more");
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_group_with_a_stranger_in_it_is_not_signalled_as_a_whole() {
+        use std::io::BufRead;
+        use std::os::unix::process::CommandExt;
+        let mut leader = Command::new("sh")
+            .args([
+                "-c",
+                "trap 'exit 0' TERM; echo up; while :; do sleep 1; done",
+            ])
+            .stdout(Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(leader.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let pid = leader.id() as i32;
+        // a process put into that group that does NOT descend from the leader
+        let mut stranger = Command::new("sleep")
+            .arg("300")
+            .process_group(pid)
+            .spawn()
+            .unwrap();
+        let spid = stranger.id() as i32;
+        assert!(!group_is_its_own(pid));
+        std::thread::spawn(move || {
+            let _ = leader.wait();
+        });
+        assert!(stop_pid(pid, Duration::from_secs(5), true, &|| true));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(pid_alive(spid), "the stranger in the group was signalled");
+        let _ = stranger.kill();
+        let _ = stranger.wait();
+    }
+
+    #[test]
+    fn already_running_is_told_apart_from_a_failure_by_type() {
+        assert_eq!(RestartError::AlreadyRunning.detail(), "already_running");
+        let status = NotReady::Exited("exit: 75".into(), Some(EXIT_ALREADY_RUNNING));
+        assert!(matches!(status, NotReady::Exited(_, Some(75))));
+        assert!(!matches!(
+            NotReady::Exited("exit: 2".into(), Some(2)),
+            NotReady::Exited(_, Some(EXIT_ALREADY_RUNNING))
+        ));
+    }
+
+    /// Not a unit test: `ASTERISM_PROBE_ROOT=<data root> cargo test --lib manual_probe -- --ignored --nocapture` applies the shell's
+    /// real decision and stop to the holder of a real backend's mark (used for the
+    /// by-hand reproductions in the PR).
+    #[cfg(unix)]
+    #[test]
+    #[ignore]
+    fn manual_probe() {
+        let root = PathBuf::from(std::env::var("ASTERISM_PROBE_ROOT").unwrap());
+        let holder = real_holder(&root, std::process::id() as i32);
+        println!("PROBE holder = {holder:?}");
+        let Some((pid, cont)) = holder_stop(holder) else {
+            return;
+        };
+        let started = Instant::now();
+        let still_ours = || holds_mark(&root, pid, &REAL_PROBES);
+        let gone = stop_pid(pid, Duration::from_secs(10), cont, &still_ours);
+        println!(
+            "PROBE stopped pid {pid}: gone={gone} in {:.1}s",
+            started.elapsed().as_secs_f32()
+        );
     }
 }

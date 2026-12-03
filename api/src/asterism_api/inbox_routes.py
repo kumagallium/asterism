@@ -106,7 +106,17 @@ def register_inbox(app: FastAPI, cfg: Settings) -> None:
         return JSONResponse(await _resync(app, cfg, body))
 
 
-def _fail(dataset_id: str, status: int, detail: Any) -> dict[str, Any]:
+def _code_of(res: httpx.Response) -> str | None:
+    """HTTP の失敗の ``detail.code``（``dataset.busy`` など）。無ければ ``None``。"""
+    try:
+        d = res.json().get("detail")
+    except Exception:
+        return None
+    code = d.get("code") if isinstance(d, dict) else None
+    return code if isinstance(code, str) else None
+
+
+def _fail(dataset_id: str, status: int, detail: Any, code: str | None = None) -> dict[str, Any]:
     if not isinstance(detail, str):
         issues = detail.get("issues") if isinstance(detail, dict) else None
         detail = (
@@ -114,7 +124,10 @@ def _fail(dataset_id: str, status: int, detail: Any) -> dict[str, Any]:
             if issues
             else json.dumps(detail, ensure_ascii=False)
         )
-    return {"dataset_id": dataset_id, "error": detail, "status": status}
+    out: dict[str, Any] = {"dataset_id": dataset_id, "error": detail, "status": status}
+    if code is not None:
+        out["code"] = code  # 機械の呼び手が見分ける（例: ``dataset.busy`` は押し直せば通る）
+    return out
 
 
 async def _append(app: FastAPI, cfg: Settings, body: InboxRowsBody) -> dict[str, Any]:
@@ -161,7 +174,7 @@ async def _append(app: FastAPI, cfg: Settings, body: InboxRowsBody) -> dict[str,
                 "ended_at": datetime.now(UTC).isoformat(),
             },
         )
-        return _fail(dataset_id, exc.status, exc.detail)
+        return _fail(dataset_id, exc.status, exc.detail, exc.code)
     # 記録: まとまりだけ（送り手は自己申告・確かめは作らない）
     await record_store.try_record_batch(
         app.state.client,
@@ -256,7 +269,7 @@ async def _resync(app: FastAPI, cfg: Settings, body: InboxRowsBody) -> dict[str,
             )
             res = await http.post(f"/api/datasets/{dataset_id}/ingest", files=upload)
             if res.status_code != 202:
-                return _fail(dataset_id, res.status_code, _detail_of(res))
+                return _fail(dataset_id, res.status_code, _detail_of(res), _code_of(res))
             job = app.state.jobs.get(res.json()["job_id"])
             if job is None or job.task is None:
                 return _fail(dataset_id, 500, "ingest job not found")
@@ -278,7 +291,7 @@ async def _resync(app: FastAPI, cfg: Settings, body: InboxRowsBody) -> dict[str,
             res = await http.post(f"/api/datasets/{dataset_id}/promote")
             if res.status_code != 200:
                 return {
-                    **_fail(dataset_id, res.status_code, _detail_of(res)),
+                    **_fail(dataset_id, res.status_code, _detail_of(res), _code_of(res)),
                     "ingested": True,
                     "promoted": False,
                     "hint": (

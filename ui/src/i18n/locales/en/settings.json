@@ -184,7 +184,8 @@
     "message": "The backend has stopped. What you see on screen is from before it stopped. Restarting will fix it.",
     "restart": "Restart Backend",
     "restarting": "Restarting…",
-    "restartFailed": "Could not restart. Open Help → \"Open the Log (for reporting problems)\" for details."
+    "restartFailed": "Could not restart. Open Help → \"Open the Log (for reporting problems)\" for details.",
+    "alreadyRunning": "Asterism is already running. Quit the running Asterism, then open it again."
   },
   "storage": {
     "title": "Local storage location",

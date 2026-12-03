@@ -126,11 +126,13 @@ def _assert_no_lie(timeline: list[tuple[float, str, int]], expect: dict[str, int
     assert last == expect
 
 
+# 外側から外したあと・内側の正を書く前の 2 地点（Step 5 の回: 外したすぐ後／回を絞った後）
+@pytest.mark.parametrize("point", ["detach-3-after-outer-removal", "detach-4-after-narrow"])
 def test_crash_while_removing_hub_does_not_serve_a_false_404_after_restart(
-    tmp_path: Path, real_pair: tuple[Proc, Proc], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, real_pair: tuple[Proc, Proc], monkeypatch: pytest.MonkeyPatch, point: str
 ) -> None:
     """ハブを外す途中（外側から外したあと・内側の正を書く前）で落ちる → 起こし直した直後、
-    内側に在るハブのノードを 404 と答えない。"""
+    内側に在るハブのノードを 404（や 410）と答えない。"""
     monkeypatch.setattr("asterism_api.main.make_outer_hub_builder", lambda registry_root: _toy_hub)
     inner, outer = real_pair
     _seed(tmp_path, inner, store="promoted")
@@ -154,21 +156,21 @@ def test_crash_while_removing_hub_does_not_serve_a_false_404_after_restart(
         assert client.post("/api/outer/rebuild", headers=H).status_code == 200
         assert client.get("/describe", params={"iri": HUB1}).status_code == 200
         mirror = client.app.state.outer_mirror
-        orig = mirror.apply_removal
 
-        async def wrapped(*a, **k):  # type: ignore[no-untyped-def]
-            await orig(*a, **k)  # 外側から外した直後（内側の正を書く前）で落ちる
-            _snapshot_dirs(tmp_path, snap)
-            snap["i"], snap["o"] = _dump(inner), _dump(outer)
-            raise RuntimeError("injected: killed")
+        def boom(name: str) -> None:
+            if name == point:  # 外側からは外し終わり、内側の正はまだ書いていない
+                _snapshot_dirs(tmp_path, snap)
+                snap["i"], snap["o"] = _dump(inner), _dump(outer)
+                raise RuntimeError("injected: killed")
 
-        mirror.apply_removal = wrapped
+        mirror.checkpoint = boom
 
         async def go() -> None:
             await crosswalk_runtime.remove_hub(client.app.state.client)
 
         with contextlib.suppress(Exception):
             client.portal.call(go)
+        mirror.checkpoint = None
     assert snap.get("i"), "落ちる地点に届かなかった"
     _restore_dirs(tmp_path)
     _load(inner, snap["i"])
@@ -231,7 +233,8 @@ def test_crash_while_republishing_does_not_serve_stale_200_after_restart(
     _load(outer, snap["o"])
     _delay_startup_sync(monkeypatch)
     with TestClient(_app(tmp_path, inner, outer)) as client:
-        expect = {old_only: 404, new_only: 200}
+        # 古い版にだけ在った ID は、公開し直しで消えた ID（Step 5 の控え）なので 410
+        expect = {old_only: 410, new_only: 200}
         _assert_no_lie(_watch(client, expect), expect)
 
 

@@ -10,13 +10,20 @@
 
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { getBackendState, restartBackend, subscribeBackendState, type BackendState } from './backend'
+import {
+  getBackendState,
+  bannerView,
+  restartBackend,
+  restartFailureKey,
+  subscribeBackendState,
+  type BackendState,
+} from './backend'
 
 export function BackendDownBanner() {
   const { t } = useTranslation('settings')
   const [state, setState] = useState<BackendState>(() => getBackendState())
   const [restarting, setRestarting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ raw: string; key: ReturnType<typeof restartFailureKey> } | null>(null)
 
   useEffect(() => subscribeBackendState(setState), [])
 
@@ -28,24 +35,29 @@ export function BackendDownBanner() {
       window.location.reload()
     } catch (e) {
       setRestarting(false)
-      setError(e instanceof Error ? e.message : String(e))
+      setError({ raw: e instanceof Error ? e.message : String(e), key: restartFailureKey(e) })
     }
   }
 
   if (state !== 'down') return null
 
+  // 「すでに動いている」と分かったあとは、文を入れ替え、再起動のボタンを出さない（押しても直らない）。
+  const view = bannerView(error)
+
   return (
     <div className="backend-down-banner" role="alert" aria-live="assertive">
-      <span className="backend-down-banner-text">{t('backendDown.message')}</span>
-      <span className="backend-down-banner-actions">
-        <button type="button" className="btn btn--sm" onClick={onRestart} disabled={restarting}>
-          {restarting ? t('backendDown.restarting') : t('backendDown.restart')}
-        </button>
-      </span>
+      <span className="backend-down-banner-text">{t(view.messageKey)}</span>
+      {view.showRestart && (
+        <span className="backend-down-banner-actions">
+          <button type="button" className="btn btn--sm" onClick={onRestart} disabled={restarting}>
+            {restarting ? t('backendDown.restarting') : t('backendDown.restart')}
+          </button>
+        </span>
+      )}
       {/* 生の Tauri/Rust エラー（英語）は本文に出さず title に退避する — UpdateBanner と同じ流儀。 */}
-      {error && (
-        <span className="backend-down-banner-error" title={error}>
-          {t('backendDown.restartFailed')}
+      {view.errorKey && error && (
+        <span className="backend-down-banner-error" title={error.raw}>
+          {t(view.errorKey)}
         </span>
       )}
     </div>

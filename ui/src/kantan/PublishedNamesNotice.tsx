@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import type { PublishedNameChange, UpperQuestionsReport } from '../api'
+import { plainError } from './errorMessages'
 import { describeUpperQuestions } from './questions'
 import { UpperQuestionsResult } from './UpperQuestionsResult'
 
@@ -98,7 +99,12 @@ export function PublishedNamesNotice({
       <UpperQuestionsResult report={report} titleOf={titleOf} />
       {error && (
         <div role="alert">
-          <p>{t('kantan:s7.namesFailed')}</p>
+          {/* 同じデータセットの別の操作の途中（409）は、何もしていない事と押し直せる事を言う */}
+          <p>
+            {plainError(error).hint === 'wait'
+              ? `${t(plainError(error).title ?? '')} ${t(plainError(error).body)}`
+              : t('kantan:s7.namesFailed')}
+          </p>
           <details className="kz-stop-detail">
             <summary>{t('kantan:s5.stop.detailSummary')}</summary>
             <pre className="error">{error}</pre>

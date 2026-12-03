@@ -46,9 +46,17 @@ async def _deliver(
         return {"dataset_id": dataset_id, "error": "invalid proposal shape", "status": 400}
     if res.status_code != 200:
         detail = data.get("detail") if isinstance(data, dict) else data
+        code = detail.get("code") if isinstance(detail, dict) else None
         if isinstance(detail, dict):
             detail = detail.get("message") or str(detail)
-        return {"dataset_id": dataset_id, "error": str(detail), "status": res.status_code}
+        failed: dict[str, Any] = {
+            "dataset_id": dataset_id,
+            "error": str(detail),
+            "status": res.status_code,
+        }
+        if isinstance(code, str):
+            failed["code"] = code
+        return failed
     return data  # type: ignore[no-any-return]
 
 

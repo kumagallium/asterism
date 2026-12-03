@@ -152,7 +152,17 @@ def test_health_keeps_old_keys_and_adds_outer_store_unset(tmp_path: Path) -> Non
     with TestClient(app) as client:
         r = client.get("/health")
     assert r.status_code == 200
-    assert r.json() == {
+    body = r.json()
+    # 消えた ID の控えの状態（Step 5）。欄の語と件数だけで、秘密・指紋・パスは出さない
+    assert set(body.pop("retired_ids")) == {
+        "status",
+        "stopped",
+        "loose_permissions",
+        "pending_runs",
+        "other_fingerprint_runs",
+        "unrecorded_operations",
+    }
+    assert body == {
         "status": "ok",
         "oxigraph": True,
         "outer_store": "unset",
@@ -167,7 +177,10 @@ def test_health_status_code_follows_the_inner_store_only(tmp_path: Path) -> None
     with TestClient(app) as client:
         r = client.get("/health")
     assert r.status_code == 503
-    assert r.json() == {
+    body = r.json()
+    assert "retired_ids" in body
+    body.pop("retired_ids")
+    assert body == {
         "status": "degraded",
         "oxigraph": False,
         "outer_store": "unset",

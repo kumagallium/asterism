@@ -63,6 +63,7 @@ _SMALL_PREFIXES: Final[tuple[str, ...]] = (
     _LC + "ontology/",
     _LC + "meta/",
     _LC + "moved/",
+    _LC + "retired-run/",  # 消えた ID の控え（回ごとのグラフ）
 )
 _SMALL_EXACT: Final[frozenset[str]] = frozenset(
     {
@@ -269,7 +270,12 @@ async def write_update(
     if first:
         mirror = mirror_of(client)
         if mirror is not None:
-            await mirror.apply_removal(first, gs)
+            # 外側が先。引けなくなる ID があれば回（取り外した）を残す。内側の更新は中で流す
+            async with mirror.detaching(first, gs), marking(client, *gs):
+                await client.sparql_update(update)
+            if sync:
+                await after_write(client, gs)
+            return
     async with marking(client, *gs):
         await client.sparql_update(update)
     if sync:  # 札を通らない書き込み（札を閉じるときの合わせが無い）

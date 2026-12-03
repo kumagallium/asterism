@@ -33,7 +33,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import hashlib
+import inspect
 import logging
 import re
 import time
@@ -41,7 +43,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
 
-from asterism import outer_marks, records, substrate
+from asterism import outer_marks, records, retired_ids, substrate
 from asterism import record_ticket as _rt
 from asterism.store_copy import OuterStoreWriter
 from asterism.store_outer import OuterStore
@@ -437,6 +439,41 @@ class SyncResult:
         }
 
 
+#: 外側の更新の錠を待つ上限（秒）を超えたときの文（比喩・内部の名前を使わない。契約 §7.3）
+LOCK_WAIT_MESSAGE: Final[str] = (
+    "公開データの更新に時間が掛かっています。しばらく待ってから、もう一度押してください（操作は行っていません）"
+)
+#: 外側が最新にならなかったときの文
+NOT_CURRENT_MESSAGE: Final[str] = (
+    "公開データを最新にできませんでした。少し待ってから、もう一度押してください（操作は行っていません）"
+)
+
+
+@dataclass
+class _Replace:
+    """1 回の合わせの中で作る「置き換えで消えた」回（契約 §7.2）。候補の ID の値は、この間だけ
+    メモリに持つ（内側・外側にはハッシュしか置かない）。"""
+
+    job: retired_ids.RetireJob
+    run: str | None = None
+    held: set[str] = field(default_factory=set)
+    pointed: set[str] = field(default_factory=set)
+
+
+@dataclass
+class _OpenRun:
+    """取り下げ・削除の回が開いている間（``retiring`` の本体の間）の印。同じ回へ、削除の中の根拠の外しを
+    入れるために、``detaching`` が読む（回は 1 つ）。"""
+
+    mirror: Any
+    job: retired_ids.RetireJob
+    run: str
+
+
+_OPEN_RUN: contextvars.ContextVar[_OpenRun | None] = contextvars.ContextVar(
+    "outer_open_run", default=None
+)
+
 #: ハブを外側で作る口。``(外側の口, 視点の ID, 札) -> None``。呼び手（api）が登録簿の設定を読んで作る。
 #: 作る物が無い（設定が無い視点）なら ``False`` を返す（その視点は遅れに数えず、``skipped`` に出す）。
 HubBuilder = Callable[[OuterIO, str, _rt.RecordTicket], Awaitable[bool | None]]
@@ -459,7 +496,7 @@ class OuterMirror:
         self.chunk = max(1, int(chunk))
         self._lock = asyncio.Lock()
         #: 試験の注入口。名前つきの地点（``"before-flip"``・``"in-graph"`` など）で呼ぶ。
-        self.checkpoint: Callable[[str], None] | None = None
+        self.checkpoint: Callable[[str], Any] | None = None
         #: 外側の直近の同期の結果（``/health`` 用）
         self._pending = False
         #: 外側のハブを作るのに掛かった秒（直近）。重ければ、足す向きの合わせでは裏で作り直す。
@@ -476,6 +513,27 @@ class OuterMirror:
         self._build_failed_at: float | None = None
         self.last_error: str | None = None
         self.last_sync: dict[str, Any] | None = None
+        #: 消えた ID の控えの書き手（api が、秘密と内側の書き手を持って渡す。写す役そのものは内側へ書かない）。
+        #: ``(種類, いつ) -> RetireJob``。秘密が使えない・無いときは ``None`` を返す（今までどおり控えなし）。
+        self.retire_job_factory: Callable[[str, str], retired_ids.RetireJob | None] | None = None
+        #: 外す操作が写す役の錠を待つ上限（秒）。超えたら操作を失敗にする（契約 §7.3）
+        self.lock_wait_s = 120.0
+        self._rep: _Replace | None = None
+        self._plan_guard: Plan | None = None
+        self._targets: dict[str, str] = {}
+        #: いま公開へ戻している最中のデータセットの鍵（その回は、``restoring`` が外す）
+        self._restoring: set[str] = set()
+        #: 進行中の操作の印（片付け・合わせが触らない）: 取り下げ・削除の最中のデータセットの ID（その間、
+        #: 在るべき姿から除く＝別の合わせが外した旗を戻さない）・進行中の回のグラフ・戻すに失敗して書きかけの
+        #: まま残った回のデータセットの鍵（公開へ戻った事が分かる回。これだけを ``_settle_restored`` が消す）
+        self._retiring: set[str] = set()
+        self._active_runs: set[str] = set()
+        self._detaching: set[str] = set()
+        self._restore_left: set[str] = set()
+        #: 回が作れず（秘密が使えない）、控えなしで進めた操作を数える口（api が渡す）
+        self.on_unrecorded: Callable[[], None] | None = None
+        self._unrec_counted = False
+        self._sync_at: str | None = None
 
     @property
     def last_error_kind(self) -> str | None:
@@ -491,16 +549,19 @@ class OuterMirror:
             return "unreachable"
         return "copy_failed"
 
-    def _cp(self, name: str) -> None:
+    async def _cp(self, name: str) -> None:
+        """名前つきの止める地点（試験の注入口）。呼ばれた物が awaitable なら待つ。"""
         if self.checkpoint is not None:
-            self.checkpoint(name)
+            r = self.checkpoint(name)
+            if inspect.isawaitable(r):
+                await r
 
     # -- 内側を読んで在るべき姿を作る ---------------------------------------------------
 
     async def plan(self, *, exclude: Iterable[str] = ()) -> Plan:
         """内側から在るべき姿を作る。``exclude`` は、公開中の一覧から除くデータセットの ID
         （取り下げ・削除の「外側が先」で、その ID を除いた姿を作る）。"""
-        skip = set(exclude)
+        skip = set(exclude) | self._retiring
         inner = self.inner
         p = Plan()
         data = await inner.sparql_select(
@@ -582,6 +643,16 @@ class OuterMirror:
                 p.smalls[mv] = SmallSpec(
                     mv, "moved", self._moved_fetch(mv, set(p.versions)), moved_scope
                 )
+        # 消えた ID の控え（内側が正・外側はその写し。回ごとのグラフを、そのまま在るべき姿に載せる）
+        for rg in await _graph_names_with_prefix(inner, retired_ids.RETIRED_RUN_BASE):
+            if await _has_triples(inner, rg):
+                p.smalls[rg] = self._whole(rg, "retired")
+        # 取り外しの最中のグラフ（線・ハブ）は、在るべき姿から除く（別の合わせが、外した物を戻さない）
+        for g in self._detaching:
+            p.smalls.pop(g, None)
+            p.control.pop(g, None)
+            if g in p.hubs:
+                p.hubs.remove(g)
         return p
 
     def _whole(self, graph: str, kind: str) -> SmallSpec:
@@ -895,7 +966,9 @@ class OuterMirror:
                     async with self._lock:
                         plan = await self.plan()
                         r2 = SyncResult()
+                        self._plan_guard = plan
                         await self._rebuild_hubs(plan, r2, only=None)
+                        await self._replace_finish(plan)
                         res.hubs_rebuilt += r2.hubs_rebuilt
             if res.deferred_hub:
                 self.schedule_hub()
@@ -963,7 +1036,9 @@ class OuterMirror:
             try:
                 async with self._lock:
                     plan = await self.plan()
+                    self._plan_guard = plan
                     await self._rebuild_hubs(plan, SyncResult(), only=None)
+                    await self._replace_finish(plan)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -1028,6 +1103,9 @@ class OuterMirror:
         t0 = time.monotonic()
         res = SyncResult()
         plan = await self.plan()
+        self._plan_guard = plan
+        self._sync_at = None
+        self._unrec_counted = False
         report = await self.check(deep=deep, plan=plan)
         todo = {r["graph"] for r in report["graphs"] if r["state"] in ("lag", "mismatch")}
         names = await self._outer_graph_names()
@@ -1055,13 +1133,15 @@ class OuterMirror:
             await self._copy_small(spec)
             res.copied.append(g)
         # 3. 旗を 1 回の更新で切り替える
-        self._cp("before-flip")
+        await self._cp("before-flip")
         plan = await self._refresh_control(plan)
         if uncopied:
             # 写せなかった版へは旗を切り替えない（外側に無い・半端な版へ向けると、前の版の ID が引けなくなる）
             keep = _keep_previous_flags(plan, await self._outer_control(), await self._outer_graph_names(), uncopied)
             plan.control = keep.control
             plan.versions.update(keep.versions)
+        self._plan_guard = plan
+        await self._gate_flip(plan)
         if await self._flip_control(plan):
             res.flag_changed = True
         # 4. 引っ越しの案内（外側に在る版が決まってから）
@@ -1106,6 +1186,7 @@ class OuterMirror:
         names = await self._outer_graph_names()
         expected = plan.expected_graphs()
         for g in sorted(names - expected):
+            await self._gate_swap(g, None)  # 引ける範囲のグラフ（定義・線・ハブ…）なら、消える ID の回を先に置く
             await substrate.chunked_drop_graph(self.outer, g)
             res.dropped.append(g)
         await self._drop_unwanted_hubs(plan, res)
@@ -1113,6 +1194,17 @@ class OuterMirror:
             await self.outer.sparql_update("CLEAR DEFAULT")
             res.dropped.append(DEFAULT_GRAPH_NAME)
         await self._prune_synced(plan)
+        await self._replace_finish(plan)
+        try:
+            await self._settle_restored()
+        except Exception:
+            logger.warning("outer: could not clear the runs of restored datasets", exc_info=True)
+        if not res.failed and not res.hub_error and not res.deferred_hub:
+            # 合わせが成功したときだけ、落ちた操作が書きかけのまま残した回を、外側の今の姿で片付ける
+            try:
+                await self._sweep_pending()
+            except Exception:
+                logger.warning("outer: could not refine leftover pending runs", exc_info=True)
         if res.failed:
             self.last_error = "; ".join(res.failed)[:300]
         elif res.hub_error:
@@ -1212,7 +1304,7 @@ class OuterMirror:
                 return value, after, False
         return value, after, False
 
-    async def _copy_small(self, spec: SmallSpec) -> None:
+    async def _copy_small(self, spec: SmallSpec, *, gate: bool = True) -> None:
         g = spec.graph
 
         async def _read() -> list[Row]:
@@ -1223,9 +1315,13 @@ class OuterMirror:
         await self.outer.sparql_update(f"DROP SILENT GRAPH <{tmp}>")
         if rows:
             await self.outer.post_turtle_bytes(rows_to_ntriples(rows), graph_iri=tmp)
-            self._cp("in-graph")
+            await self._cp("in-graph")
+            if gate:
+                await self._gate_swap(g, tmp)  # 差し替えで引けなくなる ID の回（置き換えで消えた）
             await self.outer.sparql_update(f"MOVE SILENT GRAPH <{tmp}> TO GRAPH <{g}>")
         else:
+            if gate:
+                await self._gate_swap(g, None)
             await self.outer.sparql_update(f"DROP SILENT GRAPH <{g}>")
         if stable:
             await self._record_synced(g, mark, len(rows), fingerprint(rows), spec.scope)
@@ -1269,7 +1365,7 @@ class OuterMirror:
                     if not rows:
                         break
                     await self.outer.post_turtle_bytes(rows_to_ntriples(rows), graph_iri=target)
-                    self._cp("in-graph")
+                    await self._cp("in-graph")
                     off += self.chunk
             got = await _count(self.outer, f"GRAPH <{target}> {{ ?s ?p ?o }}")
             if got != total:
@@ -1277,7 +1373,8 @@ class OuterMirror:
                     await self.outer.sparql_update(f"DROP SILENT GRAPH <{target}>")
                 raise OuterMirrorError(f"copy of {graph} is short: inner {total} / outer {got}")
             if visible:
-                self._cp("before-move")
+                await self._cp("before-move")
+                await self._gate_swap(graph, target)  # 同じ名前の版の差し替えで引けなくなる ID の回
                 await self.outer.sparql_update(f"MOVE SILENT GRAPH <{target}> TO GRAPH <{graph}>")
             return total
 
@@ -1291,7 +1388,9 @@ class OuterMirror:
         name = substrate.hub_perspective_name(hub_key)
         return name if name else "composition"
 
-    async def _rebuild_hubs(self, plan: Plan, res: SyncResult, *, only: list[str] | None) -> None:
+    async def _rebuild_hubs(
+        self, plan: Plan, res: SyncResult, *, only: list[str] | None, gate: bool = True
+    ) -> None:
         if self.hub_builder is None:
             return
         targets = list(only) if only is not None else list(plan.hubs)
@@ -1308,8 +1407,12 @@ class OuterMirror:
                 if made is not False:
                     # 作り終えた物を 1 回の更新で差し替える（空なら、ハブを空にする）
                     if await _has_triples(self.outer, tmp):
+                        if gate:
+                            await self._gate_swap(hk, tmp)
                         await self.outer.sparql_update(f"MOVE SILENT <{tmp}> TO <{hk}>")
                     else:
+                        if gate:
+                            await self._gate_swap(hk, None)
                         await self.outer.sparql_update(f"DROP SILENT GRAPH <{hk}>")
             finally:
                 await self.outer.sparql_update(f"DROP SILENT GRAPH <{tmp}>")
@@ -1396,10 +1499,10 @@ class OuterMirror:
                     stmts.append(f"DROP SILENT GRAPH <{g}>")
                     stmts.append(f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{g}> ?p ?o }} }}")
                 await self.outer.sparql_update(" ;\n".join(stmts))
-                self._cp("after-withdraw-flag")
+                await self._cp("after-withdraw-flag")
                 spec = plan.smalls.get(substrate.ALIGNMENT_GRAPH)
                 if spec is not None:
-                    await self._copy_small(spec)
+                    await self._copy_small(spec, gate=False)
                 else:
                     await self.outer.sparql_update(
                         f"DROP SILENT GRAPH <{substrate.ALIGNMENT_GRAPH}> ;\n"
@@ -1409,15 +1512,581 @@ class OuterMirror:
                 hub_plan = Plan()
                 out_ctl = await self._outer_control()
                 hub_plan.hubs = sorted(k for k in out_ctl if substrate.is_hub_graph(k))
-                await self._rebuild_hubs(hub_plan, SyncResult(), only=hub_plan.hubs)
+                await self._rebuild_hubs(hub_plan, SyncResult(), only=hub_plan.hubs, gate=False)
         except Exception as exc:
             raise OuterWithdrawError(
-                f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}"
+                f"公開データから外せませんでした（操作は行っていません）: {type(exc).__name__}"
             ) from exc
         # 旗を外した直後に、版の本体の削除まで試みる（旗が無いので読み範囲には入らない）。失敗・時間切れは
         # 「消し残り」として数え（check・/health）、次の合わせが消す。操作は失敗にしない。
         await self._drop_bodies(dataset_id)
         await self._release_pending()
+
+    # -- 錠・外側が最新か（契約 §7.3）-------------------------------------------------------
+
+    @contextlib.asynccontextmanager
+    async def _locked_for_op(self) -> AsyncIterator[None]:
+        """外す操作が、写す役の錠を待つ。上限（``lock_wait_s``）を超えたら、操作を失敗にする。"""
+        try:
+            await asyncio.wait_for(self._lock.acquire(), self.lock_wait_s)
+        except TimeoutError as exc:
+            raise OuterWithdrawError(LOCK_WAIT_MESSAGE) from exc
+        try:
+            yield
+        finally:
+            self._lock.release()
+
+    async def _lagging(self, plan: Plan, own: set[str]) -> list[str]:
+        """差の取り方に効くグラフ（公開中の版・定義・線・旗）のうち、外側が遅れている物。ハブの遅れと、
+        無関係なデータセットの追記の途中（``w-`` の印）は数えない。``own`` は、操作の対象のグラフ。"""
+        synced = await self._synced()
+        marks = await outer_marks.read_marks(self.inner)
+        names = await self._outer_graph_names()
+        bad: list[str] = []
+
+        def behind(g: str, scope: str | None) -> bool:
+            rec = synced.get(g, {})
+            im, sm = marks.get(g), rec.get(SYNCED_MARK)
+            if g not in names or not rec:
+                lagging = True
+            else:
+                lagging = (sm or "") != (im or "") or (
+                    scope is not None and rec.get(SYNCED_SCOPE, "") != scope
+                )
+            if lagging and (im or "").startswith("w-") and g not in own:
+                return False  # 無関係な追記の途中は数えない
+            return lagging
+
+        for g in sorted(plan.versions):
+            if behind(g, None):
+                bad.append(g)
+        for g, spec in sorted(plan.smalls.items()):
+            if spec.kind in ("ontology", "meta", "alignment") and behind(g, spec.scope):
+                bad.append(g)
+        want_c = fingerprint(self._expected_control_rows(plan))
+        have_c = fingerprint(
+            [
+                r
+                for r in await self._outer_control_rows()
+                if not substrate.is_hub_graph(r[0].strip("<>"))
+            ]
+        )
+        if want_c != have_c:
+            bad.append(substrate.CONTROL_GRAPH_IRI)
+        return bad
+
+    async def _ensure_current_locked(self, own: Iterable[str] = ()) -> None:
+        """錠の中で呼ぶ。差を取る前に、差に効くグラフが遅れていれば合わせる。合わせられなければ、
+        操作を失敗にする（遅れた外側から差を取って、引けていた ID を取りこぼさない）。"""
+        own_set = set(own)
+        if not await self._lagging(await self.plan(), own_set):
+            return
+        res = await self._sync_locked(deep=False, full=False, defer_hub=True)
+        if res.failed or await self._lagging(await self.plan(), own_set):
+            raise OuterWithdrawError(NOT_CURRENT_MESSAGE)
+
+    # -- 置き換えで消えた ID の回（契約 §7.2）------------------------------------------------
+
+    async def _scope_graphs(
+        self, ctl: dict[str, str | None] | None = None, names: set[str] | None = None
+    ) -> list[str]:
+        """外側で、``/describe`` が引けるグラフ（旗の立った版・ハブ・線・ontology）。共通の語彙と目録は入らない。"""
+        ctl = ctl if ctl is not None else await self._outer_control()
+        names = names if names is not None else await self._outer_graph_names()
+        out = {(lg or key) for key, lg in ctl.items()}
+        out |= {g for g in names if g.startswith(substrate.ONTOLOGY_GRAPH_BASE)}
+        return sorted(g for g in out if g in names)
+
+    async def _ids_in(self, graphs: Iterable[str]) -> set[str]:
+        """グラフ群の IRI の全部（主語・目的語）。小さいグラフ（線・ハブ・ontology）の候補の絞りに使う。"""
+        gl = sorted(set(graphs))
+        out: set[str] = set()
+        if not gl:
+            return out
+        gvals = " ".join(f"<{g}>" for g in gl)
+        for pat in ("?i ?p ?o", "?s ?p ?i"):
+            data = await self.outer.sparql_select(
+                f"SELECT DISTINCT ?i WHERE {{ VALUES ?g {{ {gvals} }} GRAPH ?g {{ {pat} }} FILTER(isIRI(?i)) }}"
+            )
+            out.update(b["i"]["value"] for b in _bindings(data))
+        return out
+
+    async def scope_ids(self) -> set[str]:
+        """外側で今引ける ID の全部（起動時の片付けが、書きかけの回の鍵と突き合わせる）。"""
+        return await self._ids_in(await self._scope_graphs())
+
+    async def _lost_ids(self, old: list[str], keep: list[str]) -> tuple[set[str], set[str]]:
+        """``old`` で引けて、``keep`` では引けない ID（主語＝データが在った／目的語だけ＝指していただけ）。
+        外側の 1 回の差（``MINUS``）で求める（1 つずつの ``NOT EXISTS`` より速い）。"""
+        if not old:
+            return set(), set()
+        ogs = " ".join(f"<{g}>" for g in old)
+        minus = ""
+        if keep:
+            kgs = " ".join(f"<{g}>" for g in keep)
+            minus = (
+                f"MINUS {{ VALUES ?kg {{ {kgs} }} "
+                f"{{ GRAPH ?kg {{ ?i ?kp ?ko }} }} UNION {{ GRAPH ?kg {{ ?ks ?kq ?i }} }} }} "
+            )
+        held: set[str] = set()
+        pointed: set[str] = set()
+        for pat, bucket in (("?i ?p ?o", held), ("?s ?p ?i", pointed)):
+            data = await self.outer.sparql_select(
+                f"SELECT DISTINCT ?i WHERE {{ {{ SELECT DISTINCT ?i WHERE {{ VALUES ?og {{ {ogs} }} "
+                f"GRAPH ?og {{ {pat} }} FILTER(isIRI(?i)) }} }} {minus}}}"
+            )
+            bucket.update(b["i"]["value"] for b in _bindings(data))
+        return held, pointed - held
+
+    async def _op_time(self) -> str:
+        """この合わせの「いつ」: 公開の操作の時刻（内側の旗の近くに書いた物）のうち、いま切り替わる鍵の最新。
+        無ければ（定義・線・ハブの置き直しだけ）、いまの時刻。"""
+        if self._sync_at is not None:
+            return self._sync_at
+        at = ""
+        try:
+            plan = self._plan_guard
+            if plan is not None:
+                out_ctl = await self._outer_control()
+                moving = {
+                    k
+                    for k, lg in plan.control.items()
+                    if k not in out_ctl or out_ctl.get(k) != lg
+                } | {k for k in out_ctl if k not in plan.control}
+                data = await self.inner.sparql_select(
+                    f"SELECT ?k ?t WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ "
+                    f"?k <{substrate.PUBLISHED_AT_PREDICATE}> ?t }} }}"
+                )
+                times = [
+                    b["t"]["value"]
+                    for b in _bindings(data)
+                    if b["k"]["value"] in moving and retired_ids.is_iso(b["t"]["value"])
+                ]
+                at = max(times) if times else ""
+        except Exception:
+            logger.warning("outer: could not read the publish time", exc_info=True)
+        self._sync_at = at or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        return self._sync_at
+
+    async def _gate(self, old: list[str], keep: list[str]) -> None:
+        """``old`` が ``keep`` に置き換わる前に、引けなくなる ID の回（書きかけ）を、内側→外側の順で置く。
+        書けなければ例外（呼び手は外側を切り替えない＝遅れのまま残る）。"""
+        factory = self.retire_job_factory
+        if factory is None or not old:
+            return
+        held, pointed = await self._lost_ids(old, keep)
+        if not held and not pointed:
+            return
+        rep = self._rep
+        if rep is None:
+            job = factory(retired_ids.KIND_REPLACED, await self._op_time())
+            if job is None:
+                if self.on_unrecorded is not None and not self._unrec_counted:
+                    self._unrec_counted = True
+                    self.on_unrecorded()
+                return
+            rep = self._rep = _Replace(job=job)
+        held -= rep.held
+        pointed -= rep.held | rep.pointed
+        try:
+            rep.run = await rep.job.write_run(held, pointed, graph=rep.run)
+        except BaseException:
+            if rep.run is None:
+                self._rep = None  # 何も書けていない回は持ち越さない
+            raise
+        rep.held |= held
+        rep.pointed |= pointed
+        if self._plan_guard is not None:
+            self._plan_guard.smalls[rep.run] = self._whole(rep.run, "retired")
+        await self._copy_run(rep.run)
+        await self._cp("replace-after-run")
+
+    async def _gate_swap(self, old_graph: str, new_graph: str | None) -> None:
+        """1 つのグラフの差し替え（``MOVE``／``DROP``）の直前。引けているグラフだけが対象。"""
+        if self.retire_job_factory is None:
+            return
+        scope = await self._scope_graphs()
+        if old_graph not in scope:
+            return
+        keep = [g for g in scope if g != old_graph]
+        if new_graph is not None:
+            keep.append(new_graph)
+        await self._gate([old_graph], keep)
+
+    async def _gate_flip(self, plan: Plan) -> None:
+        """旗の切り替えの直前。旗が外れて引けなくなる版（置き換えられた古い版）の回。"""
+        if self.retire_job_factory is None:
+            return
+        out_ctl = await self._outer_control()
+        names = await self._outer_graph_names()
+        olds: list[str] = []
+        news: list[str] = []
+        for key, lg in out_ctl.items():
+            if substrate.is_hub_graph(key):
+                continue
+            old_g = lg or key
+            new_g = (plan.control[key] or key) if key in plan.control else None
+            if new_g == old_g or old_g not in names:
+                continue
+            olds.append(old_g)
+            if new_g is not None and new_g in names:
+                news.append(new_g)
+        if not olds:
+            return
+        scope = await self._scope_graphs(out_ctl, names)
+        await self._gate(olds, [g for g in scope if g not in olds] + news)
+
+    async def _replace_finish(self, plan: Plan | None = None) -> None:
+        """合わせの最後。外側で「いま引ける」候補を回から外し、回を成り立たせる（空なら回を消す）。"""
+        rep = self._rep
+        if rep is None:
+            return
+        if rep.run is None:
+            self._rep = None
+            return
+        scope = await self._scope_graphs()
+        still = await self._retrievable(rep.held | rep.pointed, scope)
+        if still:
+            await rep.job.drop_keys(rep.run, still)
+        if await retired_ids.run_key_count(self.inner, rep.run) == 0:
+            await rep.job.drop_run(rep.run)
+            await self._drop_outer_run(rep.run)
+            if plan is not None:
+                plan.smalls.pop(rep.run, None)
+            self._rep = None
+            return
+        await rep.job.set_state(rep.run, retired_ids.STATE_SETTLED)
+        await self._copy_run(rep.run)
+        self._rep = None
+
+    # -- 消えた ID の控え（契約 §7.1 の ①〜⑤）------------------------------------------------
+
+    def _bookkeeping(self) -> set[str]:
+        return {substrate.CONTROL_GRAPH_IRI, STORE_ROLE_GRAPH, OUTER_SYNCED_GRAPH, OUTER_BUILT_GRAPH}
+
+    async def _iris_of(self, graphs: Iterable[str]) -> tuple[set[str], set[str]]:
+        """グラフ群の IRI を、主語（その ID のデータが在る）と、目的語だけ（指されているだけ）に分ける。"""
+        held: set[str] = set()
+        pointed: set[str] = set()
+        for g in graphs:
+            for var, bucket in (("s", held), ("o", pointed)):
+                pat = "?s ?p ?o"
+                data = await self.outer.sparql_select(
+                    f"SELECT DISTINCT ?{var} WHERE {{ GRAPH <{g}> {{ {pat} }} FILTER(isIRI(?{var})) }}"
+                )
+                bucket.update(b[var]["value"] for b in _bindings(data))
+        return held, pointed - held
+
+    async def _retrievable(self, ids: Iterable[str], graphs: list[str]) -> set[str]:
+        """``ids`` のうち、外側の ``graphs`` でいま引ける物（主語か目的語として在る物）。
+        1 つずつ ``EXISTS`` で引く（索引が効く。``VALUES`` と ``UNION`` の結合は、版が大きいと遅い）。"""
+        todo = sorted(ids)
+        found: set[str] = set()
+        if not graphs or not todo:
+            return found
+        probe = " || ".join(
+            f"EXISTS {{ GRAPH <{g}> {{ ?i ?p1 ?o1 }} }} || EXISTS {{ GRAPH <{g}> {{ ?s2 ?p2 ?i }} }}"
+            for g in graphs
+        )
+        for k in range(0, len(todo), 300):
+            vals = " ".join(f"<{x}>" for x in todo[k : k + 300])
+            data = await self.outer.sparql_select(
+                f"SELECT ?i WHERE {{ VALUES ?i {{ {vals} }} FILTER({probe}) }}"
+            )
+            found.update(b["i"]["value"] for b in _bindings(data))
+        return found
+
+    async def _copy_run(self, graph: str) -> None:
+        """内側の回のグラフを、外側へ写す（仮経由で 1 回の更新で差し替える）。"""
+        await self._copy_small(self._whole(graph, "retired"))
+
+    async def _drop_outer_run(self, graph: str) -> None:
+        await substrate.chunked_drop_graph(self.outer, graph)
+        await self.outer.sparql_update(
+            f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{graph}> ?p ?o }} }}"
+        )
+
+    def is_run_active(self, run: str) -> bool:
+        """進行中の操作（取り下げ・削除・戻す・取り外し）が使っている回か。捨ててはいけない回の確かめ。"""
+        return run in self._active_runs
+
+    @contextlib.asynccontextmanager
+    async def retiring(
+        self, dataset_id: str, job: retired_ids.RetireJob
+    ) -> AsyncIterator[str]:
+        """取り下げ・削除の外側を外し、消える ID の控えを残す（①〜⑤）。``async with`` の中で、呼び手が
+        内側の正（旗・登録簿・墓標）を書く。中で失敗したら、外側を元へ戻して回を消す。出られたら回を
+        成り立たせる（⑤）。外側に届かなければ :class:`OuterWithdrawError`（何も変えない）。"""
+        key = substrate.canonical_graph_iri(dataset_id)
+        run: str | None = None
+        started: list[bool] = []  # 何かを書き始めたか（錠の待ち・外側を最新にする段の失敗は、戻す物が無い）
+        try:
+            async with self._locked_for_op():
+                run = await self._retire_begin(dataset_id, key, job, started)
+                self._retiring.add(dataset_id)
+                self._active_runs.add(run)
+        except BaseException as exc:
+            if started:
+                self._retiring.discard(dataset_id)
+                await self._retire_abort(job, key, run)
+                if run is not None:
+                    self._active_runs.discard(run)
+            if isinstance(exc, OuterWithdrawError):
+                raise
+            if isinstance(exc, Exception):
+                raise OuterWithdrawError(
+                    f"公開データから外せませんでした（操作は行っていません）: {type(exc).__name__}"
+                ) from exc
+            raise
+        token = _OPEN_RUN.set(_OpenRun(self, job, run))
+        try:
+            try:
+                # 錠の外（外側の旗を外したあと、呼び手が内側の正を書くまで）。ほかの合わせが入りうる
+                await self._cp("retire-gap-after-begin")
+                yield run
+            finally:
+                _OPEN_RUN.reset(token)
+        except BaseException:
+            self._retiring.discard(dataset_id)  # 外側を元（内側の今の姿）へ戻す合わせには、このデータセットを含める
+            try:
+                await self._retire_abort(job, key, run)
+            finally:
+                self._active_runs.discard(run)
+            raise
+        try:
+            await self._retire_settle(job, dataset_id, run)
+        finally:
+            self._retiring.discard(dataset_id)
+            self._active_runs.discard(run)
+
+    async def _retire_begin(
+        self, dataset_id: str, key: str, job: retired_ids.RetireJob, started: list[bool]
+    ) -> str:
+        names = [
+            substrate.ontology_graph_iri(dataset_id),
+            substrate.meta_graph_iri(dataset_id),
+            substrate.moved_graph_iri(dataset_id),
+        ]
+        ctl = await self._outer_control()
+        # 差を取る前に、差に効くグラフが遅れていれば合わせる（合わせられなければ、操作を失敗にする）
+        await self._ensure_current_locked({ctl.get(key) or key, *names})
+        started.append(True)
+        # 索引の回が、今の操作の対象の版の物か。違えば（古い回・別の版の回）捨てて、今の版から作り直す
+        live = await substrate.live_graph_of(self.inner, key) or key
+        old_run = await job.index_get(key)
+        if old_run is not None and await job.index_target(key) != job.target_hash(live):
+            await job.drop_run(old_run)
+            await self._drop_outer_run(old_run)
+            await job.index_drop(key)
+        self._targets[key] = live
+        ctl = await self._outer_control()
+        outer_names = await self._outer_graph_names()
+        gone = [g for g in names if g in outer_names]
+        if key in ctl:
+            gone.append(ctl[key] or key)
+        gone += sorted(h for h in ctl if substrate.is_hub_graph(h))
+        if substrate.ALIGNMENT_GRAPH in outer_names:
+            gone.append(substrate.ALIGNMENT_GRAPH)
+        # ① 回を、内側へ書きかけで書く。候補は、外す版・定義・線・ハブの ID のうち、ほかのデータセットの
+        #    版・定義で引ける物を除いた物（線とハブは作り直したあとでないと分からないので、全部を候補にする
+        #    ＝上位集合。あとの ④ で、メモリの上で絞る）
+        scope0 = await self._scope_graphs(ctl, outer_names)
+        gone_set = set(gone)
+        keep0 = [g for g in scope0 if g not in gone_set]
+        held, pointed = await self._lost_ids(gone, keep0)
+        run = await job.write_run(held, pointed)
+        await job.index_set(key, run, self._targets.get(key))
+        await self._cp("retire-1-after-inner-run")
+        # ② 外側へも、同じ候補の回（書きかけ）。データが在る ID は 200 のまま（返事の順は「データ → 控え」）なので、
+        #    旗を外す更新より先に置いても、偽の 410 にはならない（消えた ID が、控えなしで引けなくなる間も作らない）
+        await self._copy_run(run)
+        await self._cp("retire-2-after-outer-run")
+        plan = await self.plan(exclude={dataset_id})
+        stmts = [
+            f"DELETE WHERE {{ GRAPH <{substrate.CONTROL_GRAPH_IRI}> {{ <{key}> ?p ?o }} }}",
+            f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{HUB_SIGNATURE_KEY}> ?p ?o }} }}",
+        ]
+        for g in names:
+            stmts.append(f"DROP SILENT GRAPH <{g}>")
+            stmts.append(f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{g}> ?p ?o }} }}")
+        await self.outer.sparql_update(" ;\n".join(stmts))
+        await self._cp("retire-2-after-flag")
+        # ③ 線・ハブ・ほかの引っ越しの案内の作り直し
+        spec = plan.smalls.get(substrate.ALIGNMENT_GRAPH)
+        if spec is not None:
+            await self._copy_small(spec, gate=False)
+        else:
+            await self.outer.sparql_update(
+                f"DROP SILENT GRAPH <{substrate.ALIGNMENT_GRAPH}> ;\n"
+                f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{substrate.ALIGNMENT_GRAPH}> ?p ?o }} }}"
+            )
+        for _g, sp in sorted(plan.smalls.items()):
+            if sp.kind == "moved":
+                await self._copy_small(sp, gate=False)
+        hub_plan = Plan()
+        out_ctl = await self._outer_control()
+        hub_plan.hubs = sorted(k for k in out_ctl if substrate.is_hub_graph(k))
+        await self._rebuild_hubs(hub_plan, SyncResult(), only=hub_plan.hubs, gate=False)
+        await self._cp("retire-3-after-rebuild")
+        # ④ いま引ける候補を、回から外す。作り直した線とハブ（と ontology）の ID を外側から読んで、メモリの
+        #    候補と突き合わせる（版の本体は旗が無く、ほかのデータセットの物は ① で除いてある）
+        ctl_after = await self._outer_control()
+        names_after = await self._outer_graph_names()
+        rebuilt = [
+            k
+            for k in ctl_after
+            if (substrate.is_hub_graph(k) or k == substrate.ALIGNMENT_GRAPH) and k in names_after
+        ]
+        still = (await self._ids_in(rebuilt)) & (held | pointed)
+        if still:
+            await job.drop_keys(run, still)
+            await self._copy_run(run)
+        await self._cp("retire-4-after-narrow")
+        return run
+
+    async def _retire_abort(
+        self, job: retired_ids.RetireJob, key: str, run: str | None
+    ) -> None:
+        """失敗した操作の片付け: 外側を元（内側の今の姿）へ戻す合わせ → 回を消す。戻せなければ、回は
+        書きかけのまま残る（503。偽の 410 にも、理由の分からない 404 にもならない）。"""
+        try:
+            async with self._lock:
+                await self._sync_locked(deep=False, full=False, defer_hub=False)
+        except Exception:
+            logger.warning("retire: outer restore failed (the run stays pending)", exc_info=True)
+            return
+        try:
+            idx = await job.index_get(key)
+            for g in {x for x in (run, idx) if x}:
+                await job.drop_run(g)
+                await self._drop_outer_run(g)
+            await job.index_drop(key)
+        except Exception:
+            logger.warning("retire: could not drop the run after restore", exc_info=True)
+
+    async def _retire_settle(self, job: retired_ids.RetireJob, dataset_id: str, run: str) -> None:
+        """⑤ 内側の正が書けたあと、回を成り立たせる（内側 → 外側）。版の本体の削除もここで試みる。"""
+        await job.set_state(run, retired_ids.STATE_SETTLED)
+        await self._cp("retire-5-after-inner-settled")
+        async with self._lock:
+            await self._copy_run(run)
+        await self._drop_bodies(dataset_id)
+        await self._release_pending()
+
+    async def rekind(
+        self, run: str, job: retired_ids.RetireJob, kind: str, at: str
+    ) -> None:
+        """取り下げ → 戻さずに削除: 回の種類と「いつ」を書き換える（回のノードだけ。内側 → 外側）。"""
+        await job.rewrite_kind(run, kind, at)
+        async with self._lock:
+            await self._copy_run(run)
+
+    @contextlib.asynccontextmanager
+    async def restoring(
+        self, dataset_id: str, job: retired_ids.RetireJob
+    ) -> AsyncIterator[None]:
+        """公開へ戻す。最初に回を書きかけへ戻し（503）、外側の旗が切り替わったあとで回を外す
+        （戻す途中に、内側が公開のまま 410 を返さない）。
+
+        失敗の片付けは、**内側の今の正**を読んで決める: 公開に戻っていれば、回は書きかけのまま残す（503。
+        成り立ったへ戻すと、公開なのに 410 になる）。外側の旗が切り替わったあとの合わせ・起動の片付けが外す。
+        取り下げのままなら、成り立ったへ戻す。回を書きかけにした直後からの全部が、片付けの範囲。"""
+        key = substrate.canonical_graph_iri(dataset_id)
+        run = await job.index_get(key)
+        self._restoring.add(key)
+        if run is not None:
+            self._active_runs.add(run)
+        try:
+            if run is not None:
+                await job.set_state(run, retired_ids.STATE_PENDING)
+                await self._cp("restore-1-after-pending")
+                async with self._lock:
+                    await self._copy_run(run)
+                await self._cp("restore-1-after-outer-pending")
+            yield
+            await self._cp("restore-gap-after-body")  # 錠の外。内側の旗を書いたあと
+            if run is not None:
+                await self.sync(deep=False)
+                if key not in await self._outer_control():
+                    raise OuterMirrorError("outer flag was not switched")
+                await self._cp("restore-2-after-flag")
+        except BaseException:
+            if run is not None:
+                with contextlib.suppress(Exception):
+                    if substrate.STATUS_PROMOTED not in (
+                        await retired_ids.dataset_status(self.inner, key)
+                    ):
+                        await job.set_state(run, retired_ids.STATE_SETTLED)
+                        async with self._lock:
+                            await self._copy_run(run)
+                    else:
+                        self._restore_left.add(key)  # 公開へ戻った事が分かる回（外側の旗が切り替わったら外す）
+            raise
+        finally:
+            self._restoring.discard(key)
+            if run is not None:
+                self._active_runs.discard(run)
+        if run is not None:
+            await job.drop_run(run)
+            await job.index_drop(key)
+            await self.sync(deep=False)
+
+    async def _settle_restored(self) -> None:
+        """公開へ戻ったデータセットの残った回（戻す途中の失敗で書きかけのまま残った物）を、外側の旗が
+        切り替わっていれば外す。合わせの最後に呼ぶ。"""
+        factory = self.retire_job_factory
+        if factory is None:
+            return
+        entries = await retired_ids.index_entries(self.inner)
+        if not entries:
+            return
+        out_ctl = await self._outer_control()
+        for key, run in entries.items():
+            if (
+                substrate.dataset_id_of_key(key) is None
+                or key not in out_ctl
+                or key in self._restoring
+                or key not in self._restore_left  # 戻すの操作が書きかけにした回だけ（取り下げ・削除の回は触らない）
+                or run in self._active_runs
+                or substrate.dataset_id_of_key(key) in self._retiring
+            ):
+                continue
+            if retired_ids.STATUS_PROMOTED_WORD not in await retired_ids.dataset_status(self.inner, key):
+                continue
+            job = factory(retired_ids.KIND_WITHDRAWN, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            if job is None:
+                return
+            await job.drop_run(run)
+            await job.index_drop(key)
+            await self._drop_outer_run(run)
+            self._restore_left.discard(key)
+
+    async def _sweep_pending(self) -> None:
+        """置き換え・取り外しの書きかけの回（落ちた操作・失敗した合わせが残した物）から、外側で今も引ける ID を
+        外し、残りが無ければ回を消し、残れば成り立たせる。進行中の操作の回と、索引に在る回（取り下げ・削除・
+        戻す・取り外しの途中。起動の片付けと操作そのものが決める）は触らない。"""
+        factory = self.retire_job_factory
+        if factory is None:
+            return
+        skip = set(self._active_runs) | {
+            run
+            for key, run in (await retired_ids.index_entries(self.inner)).items()
+            if substrate.dataset_id_of_key(key) is not None  # データセットの鍵の索引（取り下げ・削除・戻す）
+        }
+        if self._rep is not None and self._rep.run is not None:
+            skip.add(self._rep.run)  # 失敗した合わせの回は、次の合わせが同じ回へ足して成り立たせる
+        todo = [r.graph for r in await retired_ids.pending_runs(self.inner) if r.graph not in skip]
+        if not todo:
+            return
+        job = factory(retired_ids.KIND_REPLACED, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        if job is None:
+            return
+        hashes = {job.key_of(i) for i in await self.scope_ids()}
+        out = await retired_ids.refine_pending(self.inner, hashes, exclude=skip)
+        for g in out["dropped"]:
+            await self._drop_outer_run(g)
+        for g in out["settled"]:
+            await self._copy_run(g)
 
     async def _drop_bodies(self, dataset_id: str, *, timeout_s: float = 60.0) -> list[str]:
         """そのデータセットの版の本体（旗が無い物）を外側から消す。消し残った名前を返す。"""
@@ -1451,7 +2120,7 @@ class OuterMirror:
             ok = False
         if not ok:
             raise OuterWithdrawError(
-                "外側のストアに届きません（外す向きの操作は行いません）。外側が戻ってから、もう一度押してください"
+                "公開データに届きません（操作は行っていません）。届くようになってから、もう一度押してください"
             )
 
     async def apply_removal(self, update: str, graphs: Iterable[str] = ()) -> None:
@@ -1463,12 +2132,115 @@ class OuterMirror:
         for g in sorted(set(graphs)):
             stmts.append(f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{g}> ?p ?o }} }}")
         try:
-            async with self._lock:
+            async with self._locked_for_op():
                 await self.outer.sparql_update(" ;\n".join(stmts))
+        except OuterWithdrawError:
+            raise
         except Exception as exc:
             raise OuterWithdrawError(
-                f"外側のストアから外せませんでした（操作は行いません）: {type(exc).__name__}"
+                f"公開データから外せませんでした（操作は行っていません）: {type(exc).__name__}"
             ) from exc
+        await self._release_pending()
+
+    @contextlib.asynccontextmanager
+    async def detaching(self, update: str, graphs: Iterable[str] = ()) -> AsyncIterator[None]:
+        """線・ハブを外す操作（契約 §7.4・種類「取り外した」）。外側の消す更新を先に流し、消える ID の回を
+        残す。``async with`` の中で、呼び手が内側の更新を流す。
+
+        * 削除の回（``retiring``）の本体の中なら、同じ回へ入れる（回は 1 つ）
+        * そうでなければ、自分の回を作る（①〜⑤。書きかけ → 外側を外す → 絞る → 内側の正のあと成り立つ）
+        * 引けるグラフ（版・ハブ・線・ontology）に当たらない更新（共通の語彙・目録）は、回が 0 件"""
+        gs = sorted(set(graphs))
+        open_ = _OPEN_RUN.get()
+        factory = self.retire_job_factory
+        stmts = [update] + [
+            f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{g}> ?p ?o }} }}" for g in gs
+        ]
+        job = open_.job if open_ is not None else None
+        if job is None and factory is not None:
+            job = factory(
+                retired_ids.KIND_DETACHED, time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            )
+        if job is None:
+            if factory is not None and self.on_unrecorded is not None:
+                try:
+                    scope_now = set(await self._scope_graphs())
+                    if any(g in scope_now for g in gs):
+                        self.on_unrecorded()  # 秘密が使えず、控えなしで外す（回数を数える）
+                except Exception:
+                    logger.warning("outer: could not count an unrecorded removal", exc_info=True)
+            await self.apply_removal(update, gs)
+            yield
+            return
+        run: str | None = open_.run if open_ is not None else None
+        try:
+            async with self._locked_for_op():
+                scope = await self._scope_graphs()
+                old = [g for g in gs if g in scope]
+                if old and open_ is None:
+                    # 引ける物を外す操作だけ、差を取る前に外側を最新にする（共通の語彙・目録は 0 件なので要らない）
+                    await self._ensure_current_locked()
+                    scope = await self._scope_graphs()
+                    old = [g for g in gs if g in scope]
+                held: set[str] = set()
+                pointed: set[str] = set()
+                if old:
+                    held, pointed = await self._iris_of(old)
+                    if held or pointed:
+                        run = await job.write_run(held, pointed, graph=run)
+                        if open_ is None:
+                            await job.index_set(gs[0], run)
+                        await self._cp("detach-1-after-inner-run")
+                        await self._copy_run(run)
+                        await self._cp("detach-2-after-outer-run")
+                if open_ is None and old:
+                    self._detaching.update(gs)
+                await self.outer.sparql_update(" ;\n".join(stmts))
+                await self._cp("detach-3-after-outer-removal")
+                if run is not None and (held or pointed):
+                    still = await self._retrievable(held | pointed, await self._scope_graphs())
+                    if still:
+                        await job.drop_keys(run, still)
+                    await self._copy_run(run)
+                await self._cp("detach-4-after-narrow")
+        except BaseException as exc:
+            self._detaching.difference_update(gs)
+            if open_ is None and run is not None:
+                await self._retire_abort(job, gs[0], run)
+            if isinstance(exc, OuterWithdrawError) or not isinstance(exc, Exception):
+                raise
+            raise OuterWithdrawError(
+                f"公開データから外せませんでした（操作は行っていません）: {type(exc).__name__}"
+            ) from exc
+        if open_ is not None:
+            yield  # 削除の回の本体: 成り立たせるのは ``retiring`` の最後
+            await self._release_pending()
+            return
+        if run is not None:
+            self._active_runs.add(run)  # 内側の正を書き終えるまで、片付け・合わせが触らない
+        try:
+            await self._cp("detach-gap-before-inner-write")  # 錠の外。ほかの合わせが入りうる
+            yield
+        except BaseException:
+            self._detaching.difference_update(gs)
+            if run is not None:
+                try:
+                    await self._retire_abort(job, gs[0], run)
+                finally:
+                    self._active_runs.discard(run)
+            raise
+        self._detaching.difference_update(gs)
+        if run is not None:
+            self._active_runs.discard(run)
+            if await retired_ids.run_key_count(self.inner, run) == 0:
+                await job.drop_run(run)
+                await self._drop_outer_run(run)
+            else:
+                await job.set_state(run, retired_ids.STATE_SETTLED)
+                await self._cp("detach-5-after-inner-settled")
+                async with self._lock:
+                    await self._copy_run(run)
+            await job.index_drop(gs[0])
         await self._release_pending()
 
 

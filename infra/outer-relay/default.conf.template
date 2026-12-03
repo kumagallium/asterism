@@ -33,7 +33,7 @@ server {
         default_type application/json;
         add_header Retry-After 5 always;
         add_header X-Content-Type-Options nosniff always;
-        return 503 '{"detail":{"code":"outer_store.not_ready","message":"外側のストアは準備中です。出来てから、もう一度お試しください"}}';
+        return 503 '{"detail":{"code":"outer_store.not_ready","message":"公開データの準備中です。出来てから、もう一度お試しください"}}';
     }
 
     location / {

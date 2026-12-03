@@ -68,6 +68,7 @@ from asterism import flag_reconcile as flag_reconcile_mod
 from asterism import record_store as record_store_mod
 from asterism import record_ticket as record_ticket_mod
 from asterism import records as records_mod
+from asterism import retired_ids as retired_ids_mod
 from asterism.datasets import datasets_root, load_dataset
 from asterism.exposure import raw_sparql_enabled
 from asterism.kind_counts import kind_counts
@@ -178,13 +179,16 @@ from asterism_api import (
     staging,
     togomcp_sync,
 )
+from asterism_api import process_lock as process_lock_mod
 from asterism_api import read_keys as read_keys_mod
+from asterism_api import retired_secret as retired_secret_mod
 from asterism_api import usage as usage_ledger
 from asterism_api.appdata_cards_routes import register_appdata_cards
 from asterism_api.cards_routes import register_cards
 from asterism_api.class_schema_routes import register_class_schema
 from asterism_api.classes_routes import register_classes
 from asterism_api.converse_routes import register_converse
+from asterism_api.dataset_locks import BUSY_CODE, BUSY_MESSAGE, DatasetBusy, locks_of
 from asterism_api.dataset_summary_routes import register_dataset_summary
 from asterism_api.demo_relay import create_demo_relay
 from asterism_api.export_routes import register_export
@@ -3343,6 +3347,25 @@ class Settings:
         )
         appdata_raw = (e.get("ASTERISM_APPDATA_ROOT") or "").strip()
         self.appdata_root = Path(appdata_raw) if appdata_raw else None
+        # データの根のフォルダ（消えた ID の控えの秘密のファイルを置く所。ストアの中ではない）。
+        # 明示（ASTERISM_DATA_ROOT）→ 単一ユーザーはデータの置き場の 1 つ上
+        # → サーバは登録簿の 1 つ上（/data/sources＝compose のボリューム `asterism-data` の直下）。
+        data_root_raw = (e.get("ASTERISM_DATA_ROOT") or "").strip()
+        if data_root_raw:
+            self.data_root: Path | None = Path(data_root_raw)
+        elif self.single_user and self.appdata_root is not None:
+            self.data_root = self.appdata_root.parent
+        else:
+            self.data_root = self.registry_root.parent
+        # 秘密の環境変数での上書き（空の指定も「指定あり」として拒否側に倒すため、None と区別する）
+        self.retired_secret_env: str | None = e.get(retired_secret_mod.ENV_NAME)
+        # 外す操作が、外側の更新（大きい版の写し）を待つ上限の秒。超えたら操作を失敗にする
+        try:
+            self.outer_lock_wait_s: float = max(
+                1.0, float(e.get("ASTERISM_OUTER_LOCK_WAIT_S") or 120.0)
+            )
+        except ValueError:
+            self.outer_lock_wait_s = 120.0
         # The MCP endpoint this process actually serves, as the literal URL a
         # person registers in their AI client (ADR mcp-endpoint-on-the-app.md).
         # Only ``asterism-local`` sets it, because only it knows the port that
@@ -5014,13 +5037,38 @@ class AppendError(Exception):
     entry points enforce the same gate (promoted-only, rml:source match, …).
     """
 
-    def __init__(self, status: int, detail: str) -> None:
+    def __init__(self, status: int, detail: str, code: str | None = None) -> None:
         super().__init__(detail)
         self.status = status
         self.detail = detail
+        #: 機械の呼び手が見分ける印（``dataset.busy``＝別の操作が進んでいる・押し直せば通る）
+        self.code = code
+
+
+#: 追記が、同じデータセットの別の操作（追記どうし・取り下げ・公開）の終わりを待つ長さ（秒）。
+#: 画面の押下の待ち（既定 2 秒）より長い: 機械の追記（ファイルの監視）は、断られても人が押し直さない
+_APPEND_BUSY_WAIT_S = 30.0
 
 
 async def _append_batch_to_dataset(
+    registry_root: Path,
+    client: OxigraphClient,
+    dataset_id: str,
+    batch: list[tuple[str, bytes]],
+    *,
+    rebuilder: CrosswalkRebuilder | None = None,
+) -> dict[str, object]:
+    """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+    try:
+        async with locks_of(client).hold(dataset_id, wait_s=_APPEND_BUSY_WAIT_S):
+            return await _append_batch_to_dataset_locked(
+                registry_root, client, dataset_id, batch, rebuilder=rebuilder
+            )
+    except DatasetBusy as exc:
+        raise AppendError(409, BUSY_MESSAGE, BUSY_CODE) from exc
+
+
+async def _append_batch_to_dataset_locked(
     registry_root: Path,
     client: OxigraphClient,
     dataset_id: str,
@@ -5349,6 +5397,24 @@ async def _append_batch_to_dataset(
 
 
 async def _append_document_to_dataset(
+    registry_root: Path,
+    client: OxigraphClient,
+    dataset_id: str,
+    upload: UploadFile,
+    *,
+    docling_url: str | None = None,
+) -> dict[str, object]:
+    """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+    try:
+        async with locks_of(client).hold(dataset_id, wait_s=_APPEND_BUSY_WAIT_S):
+            return await _append_document_to_dataset_locked(
+                registry_root, client, dataset_id, upload, docling_url=docling_url
+            )
+    except DatasetBusy as exc:
+        raise AppendError(409, BUSY_MESSAGE, BUSY_CODE) from exc
+
+
+async def _append_document_to_dataset_locked(
     registry_root: Path,
     client: OxigraphClient,
     dataset_id: str,
@@ -6287,6 +6353,28 @@ def build_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        """サーバの形の本物の起動は、同じデータの根で 1 つのプロセスだけ（ADR §17.13）。
+        握れなければ起動を失敗にする。デスクトップ（単一ユーザー）は、製品の入口
+        （``asterism-local`` の ``main``）が同じ印を握るので、ここでは握らない
+        （二重に握ると自分で断る）。"""
+        plock = None
+        if (
+            oxigraph_client is None
+            and not cfg.single_user
+            and cfg.data_root is not None
+            # ``asterism-api`` の入口（``_main``）が起動の前に握っている（二重に握らない）。
+            and os.environ.get(process_lock_mod.HELD_BY_ENTRY_ENV) != str(os.getpid())
+        ):
+            plock = process_lock_mod.acquire(cfg.data_root)
+        try:
+            async with _lifespan_body(app):
+                yield
+        finally:
+            if plock is not None:
+                plock.release()
+
+    @asynccontextmanager
+    async def _lifespan_body(app: FastAPI) -> AsyncIterator[None]:
         startup_fixes.clear()
         # 本物の起動（URL からストアのクライアントを作る形）で、サーバの形なのに鍵が未設定なら、
         # 起動を失敗にする（P0 Step 4c・C16）。`asterism-api` を通らない起こし方
@@ -6330,6 +6418,10 @@ def build_app(
                 OuterIO(OuterStore.wrap(outer_reader_client), outer_writer),
                 hub_builder=_outer_hub_builder,
             )
+            # 消えた ID の控えの書き手（置き換え・取り外し）。秘密と内側の書き手を api が渡す
+            outer_mirror.retire_job_factory = lambda kind, at: _retire_job(kind, at)
+            outer_mirror.lock_wait_s = cfg.outer_lock_wait_s
+            outer_mirror.on_unrecorded = lambda: _note_unrecorded()
         # 記録（置いた記録）: 最初の写し。**どの札よりも先**に、前から在る線・用語・版・目録の
         # 項目の全部に「置かれた・pre-model」を足す（印が無いときだけ・途中で止めても続きから）。
         # 失敗しても起動は止めない（あとの写しが差を拾う）。
@@ -6491,8 +6583,55 @@ def build_app(
                 logger.warning("startup: settled %d stale write marks", len(stale_marks))
         except Exception:
             logger.warning("startup: settling write marks failed (continuing)", exc_info=True)
+        # 消えた ID の控えの秘密（順は、秘密 → 内側の控え → 孤児の片付け・掃除・外側の合わせ）。
+        # 控えが在るのにファイルが無ければ、新しい秘密を黙って作らず、
+        # この仕組みだけ止める（アプリは起きる）。
+        try:
+            app.state.retired_secret = await retired_secret_mod.resolve(
+                cfg.data_root,
+                {retired_secret_mod.ENV_NAME: cfg.retired_secret_env}
+                if cfg.retired_secret_env is not None
+                else {},
+                lambda: retired_ids_mod.runs_exist(client),
+            )
+        except Exception:
+            logger.warning("retired ids: secret resolution failed (feature stopped)", exc_info=True)
+            app.state.retired_secret = retired_secret_mod.SecretState(retired_secret_mod.INVALID)
+        app.state.retired_unrecorded = retired_secret_mod.load_unrecorded(cfg.data_root)
+        # 取り下げ済みの物に、控えを作る（内側に本体が在る。掃除・外側の合わせより前）
+        _sec = app.state.retired_secret
+        if _sec.usable and _sec.secret is not None:
+            try:
+                # 書きかけの回を内側の正と突き合わせる（公開のまま→消す・取り下げ済み→作り直す）
+                _fixed = await retired_ids_mod.resolve_pending(client)
+                if any(_fixed.values()):
+                    logger.warning(
+                        "retired ids: resolved leftover pending runs: %s",
+                        {k: len(v) for k, v in _fixed.items()},
+                    )
+            except Exception:
+                logger.warning("retired ids: pending-run cleanup failed", exc_info=True)
+            try:
+                _secret = _sec.secret
+                _made = await retired_ids_mod.migrate_withdrawn(
+                    client,
+                    lambda at: retired_ids_mod.RetireJob(
+                        client=client,
+                        key_of=lambda iri: retired_ids_mod.key_of(_secret, iri),
+                        fingerprint=retired_ids_mod.fingerprint_of(_secret),
+                        kind=retired_ids_mod.KIND_WITHDRAWN,
+                        at=at,
+                    ),
+                )
+                if _made:
+                    logger.info("retired ids: made runs for %d withdrawn datasets", len(_made))
+            except Exception:
+                logger.warning("retired ids: startup migration failed (continuing)", exc_info=True)
         if outer_mirror is not None:
             outer_marks.attach_mirror(client, outer_mirror)
+            # 書きかけの置き換え・取り外しの回の絞りは、合わせが成功するたびに写す役が行う
+            # （``OuterMirror._sweep_pending``。起動の合わせが失敗しても、次の成功で片付く。
+            # 失敗・ハブの誤り・遅れの在る半端な合わせでは絞らない＝書きかけのまま 503）
             # 外側の口は、この起動の最初の合わせが済むまで「準備中」（口を開く前に待ちにする。
             # 出来た印は落ちる前から立っているので、これが無いと落ちる前の途中の姿で答える）
             app.state.outer_door.expect_startup_sync()
@@ -6537,9 +6676,14 @@ def build_app(
                 name="asterism-append-watcher",
             )
         app.state.client = client
+        app.state.dataset_locks = locks_of(client)  # 同じデータセットを変える操作は同時に 1 つ
         app.state.inner = InnerStore.wrap(client)
         app.state.outer_writer = outer_writer
         app.state.outer_mirror = outer_mirror
+        # 消えた ID の控えを引く、外側の直の読み手（``/describe`` だけが使う。内側は読まない）
+        app.state.outer_direct_reader = (
+            OuterStore.wrap(outer_reader_client) if outer_reader_client is not None else None
+        )
         app.state.outer_guard = outer_guard
         app.state.outer_task = outer_task
         app.state.startup_fixes = startup_fixes
@@ -6643,6 +6787,15 @@ def build_app(
     if cfg.demo_relay_url:
         app.include_router(create_demo_relay(cfg.demo_relay_url, on_usage=_record_ask_usage))
         app.state.demo_relay_attached = True
+
+    @app.exception_handler(DatasetBusy)
+    async def _dataset_busy(request: Request, exc: Exception) -> JSONResponse:
+        """同じデータセットを変える別の操作が進んでいる。何も変えていない（409）。"""
+        return JSONResponse(
+            {"detail": {"code": BUSY_CODE, "message": BUSY_MESSAGE}},
+            status_code=409,
+            headers={"Retry-After": "5"},
+        )
 
     @app.exception_handler(OuterWithdrawError)
     async def _outer_withdraw_failed(request: Request, exc: Exception) -> JSONResponse:
@@ -6763,7 +6916,7 @@ def build_app(
     def _outer_mirror_or_404() -> OuterMirror:
         mirror: OuterMirror | None = getattr(app.state, "outer_mirror", None)
         if mirror is None:
-            raise HTTPException(404, "外側のストアが設定されていません")
+            raise HTTPException(404, "公開データが設定されていません")
         return mirror
 
     def _outer_unreachable(exc: Exception) -> HTTPException:
@@ -6773,9 +6926,31 @@ def build_app(
             503,
             {
                 "code": "outer_store.unreachable",
-                "message": "外側のストアに届きません。外側が戻ってから、もう一度お試しください",
+                "message": "公開データに届きません。届くようになってから、もう一度お試しください",
             },
         )
+
+    async def _retired_ids_detail() -> dict[str, Any]:
+        """鍵つきの check 用の内訳（回ごとの種類・状態・件数）。ID・ハッシュは出さない。"""
+        sec: retired_secret_mod.SecretState | None = getattr(app.state, "retired_secret", None)
+        fp = sec.fingerprint if sec is not None and sec.usable else None
+        runs = await retired_ids_mod.list_runs(app.state.client)
+        return {
+            "secret": sec.public() if sec is not None else None,
+            "runs": [
+                {
+                    "kind": r.kind,
+                    "state": r.state,
+                    "at": r.at,
+                    "held": r.held,
+                    "pointed": r.pointed,
+                    "fingerprint_matches": (r.fingerprint == fp) if fp is not None else None,
+                }
+                for r in runs
+            ],
+            "pending": sum(1 for r in runs if r.state == retired_ids_mod.STATE_PENDING),
+            "other_fingerprint": sum(1 for r in runs if fp is not None and r.fingerprint != fp),
+        }
 
     @app.get("/api/outer/check", dependencies=_write_auth)
     async def outer_check(deep: bool = True) -> JSONResponse:
@@ -6788,6 +6963,7 @@ def build_app(
         try:
             rep = await mirror.check(deep=deep)
             rep["sync_error_detail"] = mirror.last_error  # 鍵つきの口だけに出す詳しい文
+            rep["retired_ids"] = await _retired_ids_detail()
             rep["startup_sync"] = app.state.outer_door.startup_status()  # 試行の回数・次の試行
             guard: outer_netcheck.OuterNetGuard | None = getattr(app.state, "outer_guard", None)
             if guard is not None:
@@ -6829,6 +7005,31 @@ def build_app(
                 guard.reset()
         return JSONResponse(res.as_dict())
 
+    async def _retired_ids_health(inner_ok: bool) -> dict[str, Any]:
+        """消えた ID の控えの状態（欄の語と件数だけ。秘密・指紋・パス・ID は出さない）。"""
+        sec: retired_secret_mod.SecretState | None = getattr(app.state, "retired_secret", None)
+        out: dict[str, Any] = (
+            sec.public()
+            if sec is not None
+            else {"status": "unset", "stopped": True, "loose_permissions": False}
+        )
+        # 秘密が使えず、控えなしで外した操作の数（この起動のあいだ）。取り下げは秘密が戻った
+        # あとの起動で控えを作り直す。削除は二度と作れない
+        out["unrecorded_operations"] = getattr(app.state, "retired_unrecorded", 0)
+        out["pending_runs"] = None
+        out["other_fingerprint_runs"] = None
+        if inner_ok:
+            try:
+                c = await retired_ids_mod.counts(
+                    app.state.client, sec.fingerprint if sec is not None else None
+                )
+                out["pending_runs"] = c["pending"]
+                usable = sec is not None and sec.usable
+                out["other_fingerprint_runs"] = c["other_fingerprint"] if usable else None
+            except Exception:
+                logger.debug("health: retired ids counts failed", exc_info=True)
+        return out
+
     @app.get("/health")
     async def health() -> JSONResponse:
         client: OxigraphClient = app.state.client
@@ -6861,6 +7062,7 @@ def build_app(
             nxt = app.state.outer_door.startup_status()["next_retry_s"]
             if nxt is not None:
                 body["outer_sync_next_retry_s"] = nxt
+        body["retired_ids"] = await _retired_ids_health(ok)
         return JSONResponse(body, status_code=200 if ok else 503)
 
     # 外側の口（/describe・/api/sparql）は outer_routes.py（外側のストアを戸口と同じ読み手で読む）
@@ -11105,6 +11307,8 @@ def build_app(
                     "ended_at": datetime.now(UTC).isoformat(),
                 },
             )
+            if exc.code == BUSY_CODE:  # ほかの操作と同じ形（409・code・Retry-After）で返す
+                raise DatasetBusy from exc
             raise HTTPException(exc.status, exc.detail) from exc
         _log_job(
             cfg,
@@ -11610,6 +11814,8 @@ def build_app(
                     "ended_at": datetime.now(UTC).isoformat(),
                 },
             )
+            if exc.code == BUSY_CODE:  # ほかの操作と同じ形（409・code・Retry-After）で返す
+                raise DatasetBusy from exc
             raise HTTPException(exc.status, exc.detail) from exc
         # 記録: 人の追記のまとまり（確かめは作らない。行が足された事実だけ）
         await record_store_mod.try_record_batch(
@@ -11750,6 +11956,13 @@ def build_app(
             return await _promote_dataset_impl(dataset_id, ticket)
 
     async def _promote_dataset_impl(
+        dataset_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
+        """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+        async with locks_of(app.state.client).hold(dataset_id):
+            return await _promote_dataset_impl_locked(dataset_id, ticket)
+
+    async def _promote_dataset_impl_locked(
         dataset_id: str, ticket: record_ticket_mod.RecordTicket
     ) -> JSONResponse:
         """Phase 5 (#15 S4): human-gated promotion of a staged version graph to citable.
@@ -11946,6 +12159,13 @@ def build_app(
     async def _publish_dataset_names_impl(
         dataset_id: str, ticket: record_ticket_mod.RecordTicket
     ) -> dict[str, object]:
+        """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+        async with locks_of(app.state.client).hold(dataset_id):
+            return await _publish_dataset_names_impl_locked(dataset_id, ticket)
+
+    async def _publish_dataset_names_impl_locked(
+        dataset_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> dict[str, object]:
         data = registry.load_dataset(cfg.registry_root, dataset_id)
         if data is None:
             raise HTTPException(404, f"dataset {dataset_id!r} not found")
@@ -12028,7 +12248,37 @@ def build_app(
         async with _person_ticket(request, records_mod.ENTRY_TABLE) as ticket:
             return await _retract_dataset_impl(dataset_id, ticket)
 
+    def _note_unrecorded() -> None:
+        """秘密が使えず、控えなしで外した操作を数える（``/health``）。外側が無い形は数えない。"""
+        if outer_marks.mirror_of(app.state.client) is not None:
+            n = getattr(app.state, "retired_unrecorded", 0) + 1
+            app.state.retired_unrecorded = n
+            retired_secret_mod.save_unrecorded(cfg.data_root, n)  # 再起動で 0 に戻さない
+
+    def _retire_job(kind: str, at: str) -> retired_ids_mod.RetireJob | None:
+        """消えた ID の控えの書き手。外側が無い・秘密が使えない（止めている）ときは ``None``
+        （今までどおり、控えなしで外す）。"""
+        sec: retired_secret_mod.SecretState | None = getattr(app.state, "retired_secret", None)
+        mirror = outer_marks.mirror_of(app.state.client)
+        if mirror is None or sec is None or not sec.usable or sec.secret is None:
+            return None
+        secret = sec.secret
+        return retired_ids_mod.RetireJob(
+            client=app.state.client,
+            key_of=lambda iri: retired_ids_mod.key_of(secret, iri),
+            fingerprint=retired_ids_mod.fingerprint_of(secret),
+            kind=kind,
+            at=at,
+        )
+
     async def _retract_dataset_impl(
+        dataset_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
+        """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+        async with locks_of(app.state.client).hold(dataset_id):
+            return await _retract_dataset_impl_locked(dataset_id, ticket)
+
+    async def _retract_dataset_impl_locked(
         dataset_id: str, ticket: record_ticket_mod.RecordTicket
     ) -> JSONResponse:
         data = registry.load_dataset(cfg.registry_root, dataset_id)
@@ -12044,9 +12294,28 @@ def build_app(
         canonical_iri = substrate.canonical_graph_iri(dataset_id)
         client: OxigraphClient = app.state.client
         now = datetime.now(UTC).isoformat()
-        await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
-        await _decide_design(ticket, records_mod.VERB_RETRACT, dataset_id, data["meta"], now)
-        await substrate.retract_canonical(client, canonical_iri, invalidated_at=now, ticket=ticket)
+        job = _retire_job(retired_ids_mod.KIND_WITHDRAWN, now)
+        if job is None:
+            _note_unrecorded()
+            await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
+            await _decide_design(ticket, records_mod.VERB_RETRACT, dataset_id, data["meta"], now)
+            await substrate.retract_canonical(
+                client, canonical_iri, invalidated_at=now, ticket=ticket
+            )
+        else:
+            mirror = outer_marks.mirror_of(client)
+            try:
+                # 外側を外し、消える ID の控え（書きかけ）を置く → 内側の正を書く
+                # → 控えを成り立たせる
+                async with mirror.retiring(dataset_id, job):
+                    await _decide_design(
+                        ticket, records_mod.VERB_RETRACT, dataset_id, data["meta"], now
+                    )
+                    await substrate.retract_canonical(
+                        client, canonical_iri, invalidated_at=now, ticket=ticket
+                    )
+            except OuterWithdrawError as exc:
+                raise _coded_error(503, "outer_store.withdraw_failed", str(exc)) from exc
         _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
         meta = registry.mark_retracted(cfg.registry_root, dataset_id, retracted_at=now)
         # 引用対象から外れた分、共有の言葉の「答えるデータセット数」も減る。
@@ -12067,16 +12336,32 @@ def build_app(
     async def _reinstate_dataset_impl(
         dataset_id: str, ticket: record_ticket_mod.RecordTicket
     ) -> JSONResponse:
+        """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+        async with locks_of(app.state.client).hold(dataset_id):
+            return await _reinstate_dataset_impl_locked(dataset_id, ticket)
+
+    async def _reinstate_dataset_impl_locked(
+        dataset_id: str, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
         data = registry.load_dataset(cfg.registry_root, dataset_id)
         if data is None:
             raise HTTPException(404, f"dataset {dataset_id!r} not found")
         canonical_iri = substrate.canonical_graph_iri(dataset_id)
         client: OxigraphClient = app.state.client
         reinstated_at = datetime.now(UTC).isoformat()
-        await _decide_design(
-            ticket, records_mod.VERB_REINSTATE, dataset_id, data["meta"], reinstated_at
-        )
-        await substrate.reinstate_canonical(client, canonical_iri, ticket=ticket)
+        job = _retire_job(retired_ids_mod.KIND_WITHDRAWN, reinstated_at)
+        if job is None:
+            await _decide_design(
+                ticket, records_mod.VERB_REINSTATE, dataset_id, data["meta"], reinstated_at
+            )
+            await substrate.reinstate_canonical(client, canonical_iri, ticket=ticket)
+        else:
+            # 最初に控えを書きかけへ戻し、外側の旗が切り替わったあとで控えを外す
+            async with outer_marks.mirror_of(client).restoring(dataset_id, job):
+                await _decide_design(
+                    ticket, records_mod.VERB_REINSTATE, dataset_id, data["meta"], reinstated_at
+                )
+                await substrate.reinstate_canonical(client, canonical_iri, ticket=ticket)
         _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
         meta = registry.mark_reinstated(cfg.registry_root, dataset_id, reinstated_at=reinstated_at)
         await _refresh_wired(client)  # 引用対象に戻った分、数え直す
@@ -12109,7 +12394,10 @@ def build_app(
             raise HTTPException(400, "name must not be empty")
         if len(name) > 200:
             raise HTTPException(400, "name is too long (max 200 chars)")
-        meta = registry.rename_dataset(cfg.registry_root, dataset_id, name)
+        # 同じデータセットの別の操作（公開・取り下げ・削除…）が進んでいる間は断る（409）。
+        # 画面は「名前の変更 → 公開」の順に送るので、公開が断られる形でも名前だけは変わらない。
+        async with locks_of(app.state.client).hold(dataset_id):
+            meta = registry.rename_dataset(cfg.registry_root, dataset_id, name)
         return JSONResponse({"dataset_id": dataset_id, "dataset": meta})
 
     @app.delete("/api/datasets/{dataset_id}", dependencies=_write_auth)
@@ -12133,6 +12421,13 @@ def build_app(
             return await _delete_dataset_impl(dataset_id, force, ticket)
 
     async def _delete_dataset_impl(
+        dataset_id: str, force: bool, ticket: record_ticket_mod.RecordTicket
+    ) -> JSONResponse:
+        """同じデータセットを変える操作は同時に 1 つ（ADR §17.13）。錠を取ってから本体へ。"""
+        async with locks_of(app.state.client).hold(dataset_id):
+            return await _delete_dataset_impl_locked(dataset_id, force, ticket)
+
+    async def _delete_dataset_impl_locked(
         dataset_id: str, force: bool, ticket: record_ticket_mod.RecordTicket
     ) -> JSONResponse:
         data = registry.load_dataset(cfg.registry_root, dataset_id)
@@ -12162,32 +12457,91 @@ def build_app(
         # graph-name index (cheap), so delete stays complete without waiting for a
         # restart's reconciliation pass.
         deleted_at = datetime.now(UTC).isoformat()
-        if promoted:
-            await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
-        if promoted:  # 版の事実があるのは公開済みだけ
-            await _decide_design(
-                ticket, records_mod.VERB_RETRACT, dataset_id, meta, deleted_at, outcome="deleted"
+        # 秘密が使えない間は、公開したことのあるデータセットの削除を止める（控えを二度と作れず、
+        # 引用された ID が理由の分からない 404 になるため）。何も変えずに失敗。下書きは通す。
+        if outer_marks.mirror_of(client) is not None:
+            _published = promoted or (
+                retired_ids_mod.STATUS_RETRACTED_WORD
+                in await retired_ids_mod.dataset_status(client, dataset_key)
             )
-        to_drop.update(await substrate.all_version_graphs(client, dataset_id=dataset_id))
-        # 13a: 論文の文を指す根拠（prov:wasDerivedFrom）を関係から外す（関係は残す）。
-        # 版 graph が消える前に引く。外せなくても削除は止めない。
-        try:
-            await crosswalk_runtime.drop_evidence_in_graphs(client, sorted(to_drop), ticket=ticket)
-        except OuterWithdrawError:
-            raise  # 外側から外せなかった: 握らず、削除も失敗にする（内側はまだ変えていない）
-        except Exception:
-            logger.warning("delete dataset: could not drop paper evidence", exc_info=True)
-        for g in sorted(to_drop):
-            await substrate.mark_pending_drop(client, g)
-        if promoted:
-            # Replaces the live pointer with a deleted tombstone (one control write).
-            await substrate.tombstone_deleted(
-                client, dataset_key, deleted_at=deleted_at, ticket=ticket
-            )
+            _sec = getattr(app.state, "retired_secret", None)
+            if _published and (_sec is None or not _sec.usable or _sec.secret is None):
+                _word = _sec.public()["status"] if _sec is not None else "unset"
+                raise _coded_error(
+                    503,
+                    "retired_ids.delete_unavailable",
+                    f"いまは削除できません。管理する人に、この語を伝えてください: {_word}",
+                )
+
+        async def _delete_inner_truth() -> None:
+            """外側が外れたあとの、内側の正（版の事実・根拠の外し・旗＝墓標）。"""
+            if promoted:  # 版の事実があるのは公開済みだけ
+                await _decide_design(
+                    ticket,
+                    records_mod.VERB_RETRACT,
+                    dataset_id,
+                    meta,
+                    deleted_at,
+                    outcome="deleted",
+                )
+            to_drop.update(await substrate.all_version_graphs(client, dataset_id=dataset_id))
+            # 13a: 論文の文を指す根拠（prov:wasDerivedFrom）を関係から外す（関係は残す）。
+            # 版 graph が消える前に引く。外せなくても削除は止めない。
+            try:
+                await crosswalk_runtime.drop_evidence_in_graphs(
+                    client, sorted(to_drop), ticket=ticket
+                )
+            except OuterWithdrawError:
+                raise  # 外側から外せなかった: 握らず、削除も失敗にする（内側はまだ変えていない）
+            except Exception:
+                logger.warning("delete dataset: could not drop paper evidence", exc_info=True)
+            for g in sorted(to_drop):
+                await substrate.mark_pending_drop(client, g)
+            if promoted:
+                # Replaces the live pointer with a deleted tombstone (one control write).
+                await substrate.tombstone_deleted(
+                    client, dataset_key, deleted_at=deleted_at, ticket=ticket
+                )
+            else:
+                # Never citable — just drop its staged pointer (no tombstone needed).
+                await substrate.clear_staged_graph(client, dataset_key)
+            _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
+
+        job = _retire_job(retired_ids_mod.KIND_DELETED, deleted_at) if promoted else None
+        if job is None:
+            if promoted:
+                _note_unrecorded()
+                await _withdraw_from_outer(client, dataset_id)  # 外す向き: 外側が先
+            await _delete_inner_truth()
         else:
-            # Never citable — just drop its staged pointer (no tombstone needed).
-            await substrate.clear_staged_graph(client, dataset_key)
-        _flag_written(ticket)  # 旗を書いたあとの失敗は、確かめを書きかけで残す
+            mirror = outer_marks.mirror_of(client)
+            earlier = await job.index_get(dataset_key)
+            if earlier is not None and mirror.is_run_active(earlier):
+                # 錠を取っているので通常は起きない（念のため）。進行中の操作の回は、捨てずに断る
+                raise DatasetBusy
+            if earlier is not None:
+                # 書き換えは、取り下げ済みで回が今の版の物のときだけ。違えば古い回を捨てる
+                _live = await substrate.live_graph_of(client, dataset_key) or dataset_key
+                _retracted = retired_ids_mod.STATUS_RETRACTED_WORD in (
+                    await retired_ids_mod.dataset_status(client, dataset_key)
+                )
+                if not _retracted or await job.index_target(dataset_key) != job.target_hash(_live):
+                    await job.drop_run(earlier)
+                    await job.index_drop(dataset_key)
+                    earlier = None
+            try:
+                if earlier is None:
+                    # 外側を外し、消える ID の控え（書きかけ）→ 内側の正（墓標）
+                    # → 控えを成り立たせる
+                    async with mirror.retiring(dataset_id, job):
+                        await _delete_inner_truth()
+                else:
+                    # 取り下げ → 戻さずに削除: 種類を「削除した」、「いつ」を削除の時刻に書き換える
+                    await _withdraw_from_outer(client, dataset_id)
+                    await _delete_inner_truth()
+                    await mirror.rekind(earlier, job, retired_ids_mod.KIND_DELETED, deleted_at)
+            except OuterWithdrawError as exc:
+                raise _coded_error(503, "outer_store.withdraw_failed", str(exc)) from exc
         # ADR dataset-description-in-the-store.md §4: these two are small
         # control/enrichment graphs (a description, a projected TBox) — unlike
         # the (possibly huge) data graphs above, they are dropped directly
@@ -12909,8 +13263,18 @@ def build_app(
         if registry.load_dataset(cfg.registry_root, rid) is None:
             raise HTTPException(404, f"crosswalk perspective {pid!r} not found")
         client: OxigraphClient = app.state.client
-        await crosswalk_runtime.remove_hub(client, pid)
-        await asyncio.to_thread(registry.delete_dataset, cfg.registry_root, rid)
+        # ハブを外すと、参加しているデータセットの ID が引けなくなる事がある。関わる錠を
+        # 鍵の文字列の順に全部取る（取り下げ・削除の途中と重ならない）。ADR §17.13
+        try:
+            _hub_cfg = await asyncio.to_thread(
+                crosswalk_runtime.load_config, cfg.registry_root, pid
+            )
+        except Exception:
+            _hub_cfg = None  # 読めない設定でも、外す操作自体は止めない（参加者の錠は取れない）
+        _members = sorted(_hub_cfg.dataset_ids()) if _hub_cfg is not None else []
+        async with locks_of(client).hold(*_members):
+            await crosswalk_runtime.remove_hub(client, pid)
+            await asyncio.to_thread(registry.delete_dataset, cfg.registry_root, rid)
         return JSONResponse({"deleted": True, "perspective_id": pid, "dataset_id": rid})
 
     @app.post("/api/crosswalks/{perspective_id}/join", dependencies=_write_auth)
@@ -13125,13 +13489,33 @@ def _main(argv: list[str] | None = None) -> int:
     # bundles, *.ttl, jobs.jsonl — is made 0600 / dirs 0700, so a shared host or a
     # bind-mounted data volume does not expose unpublished research data.
     os.umask(0o077)
-    uvicorn.run(
-        "asterism_api.main:build_app",
-        host=args.host,
-        port=args.port,
-        log_level=args.log_level,
-        factory=True,
-    )
+    # 同じデータの根で、アプリのプロセスは 1 つだけ（ADR §17.13）。uvicorn を起こす前に握る:
+    # ``--workers`` で子が起動に失敗すると、親は 0 で終わり、起動失敗が外から分からない。
+    # ここで握れなければ、決まった文と終了コード 75 で終わる。uvicorn の factory を直に使う形は
+    # この入口を通らず、``lifespan`` が握る（終了コードは uvicorn が決める）。
+    plock = None
+    if not _boot.single_user and _boot.data_root is not None:
+        try:
+            plock = process_lock_mod.acquire(_boot.data_root, port=args.port)
+        except process_lock_mod.AlreadyRunning as exc:
+            print(f"asterism-api: {exc}", file=sys.stderr)
+            return process_lock_mod.EXIT_ALREADY_RUNNING
+        except process_lock_mod.LockUnavailable as exc:
+            print(f"asterism-api: {exc} ({exc.__cause__})", file=sys.stderr)
+            return 1
+        os.environ[process_lock_mod.HELD_BY_ENTRY_ENV] = str(os.getpid())
+    try:
+        uvicorn.run(
+            "asterism_api.main:build_app",
+            host=args.host,
+            port=args.port,
+            log_level=args.log_level,
+            factory=True,
+        )
+    finally:
+        os.environ.pop(process_lock_mod.HELD_BY_ENTRY_ENV, None)
+        if plock is not None:
+            plock.release()
     return 0
 
 

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 from pathlib import Path
 from typing import Any
 
@@ -290,6 +291,13 @@ class _DownMirror:
         from asterism.outer_mirror import OuterWithdrawError
 
         raise OuterWithdrawError("outer down")
+
+    @contextlib.asynccontextmanager
+    async def detaching(self, update: str, graphs: Any = ()) -> Any:
+        from asterism.outer_mirror import OuterWithdrawError
+
+        raise OuterWithdrawError("outer down")
+        yield
 
     async def sync_after(self, graphs: Any = (), *, hub: bool = False) -> None:
         return None

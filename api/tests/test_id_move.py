@@ -181,11 +181,12 @@ def test_chain_is_followed_through_a_dead_middle_hop(tmp_path: Path) -> None:
 
 
 def test_moved_but_unpublished_destination_is_not_a_plain_404(tmp_path: Path) -> None:
-    """行き先が未公開なら「引っ越したが、まだ公開されていない」と言う。"""
+    """行き先が未公開なら「引っ越したが、まだ公開されていない」と言う。
+    状態は 404（契約 §6.4 の 5・Step 5 で 200 から変えた。本文の文は今のまま）。"""
     oxi, _ = _mock_client(ledger={_GONE: [f"{_NS}sample/9-1"]}, published=set())
     with _app_client(tmp_path, oxi) as client:
         res = client.get("/describe", params={"iri": _GONE})
-    assert res.status_code == 200
+    assert res.status_code == 404
     assert "公開されていません" in res.text
 
 

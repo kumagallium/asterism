@@ -28,6 +28,8 @@ def _settings(tmp: Path, inner: Proc, outer: Proc | None) -> Settings:
         "CSV2RDF_ERROR_ROOT": str(tmp / "errors"),
         "CSV2RDF_JOBS_LOG": str(tmp / "jobs.jsonl"),
         "CSV2RDF_REGISTRY_ROOT": str(tmp / "registry"),
+        # 消えた ID の控えの秘密の置き場（検査の一時フォルダの中に閉じる）
+        "ASTERISM_DATA_ROOT": str(tmp / "data-root"),
         "CSV2RDF_OXIGRAPH_URL": inner.url,
         "CSV2RDF_SETTLE_S": "0.0",
         # サーバの形（ストアを URL から作る）の起動は鍵を要る（P0 Step 4c）。検査用の鍵

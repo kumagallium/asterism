@@ -94,3 +94,38 @@ export async function restartBackend(): Promise<number> {
   const { invoke } = await import('@tauri-apps/api/core')
   return await invoke<number>('restart_backend')
 }
+
+/**
+ * 殻（Rust）の `restart_backend` が、新しいバックエンドがデータの置き場を握れなかった
+ * （ほかの Asterism がまだ動いている）ときに返す文字列。殻の `ALREADY_RUNNING_CODE` と同じ。
+ */
+export const ALREADY_RUNNING_CODE = 'already_running'
+
+/** 再起動の失敗が「アプリがすでに動いている」ためか。Tauri の Err は文字列で届く（Error のこともある）。 */
+export function isAlreadyRunning(e: unknown): boolean {
+  const text = e instanceof Error ? e.message : String(e)
+  return text.trim() === ALREADY_RUNNING_CODE
+}
+
+/** 再起動に失敗したときに画面へ出す文の鍵（settings の名前空間）。 */
+export function restartFailureKey(e: unknown): 'backendDown.alreadyRunning' | 'backendDown.restartFailed' {
+  return isAlreadyRunning(e) ? 'backendDown.alreadyRunning' : 'backendDown.restartFailed'
+}
+
+/**
+ * 止まった知らせの帯に、何を出すか。
+ *
+ * 「すでに動いている」（ほかの Asterism が、同じデータの置き場を使っている）と分かったあとは、
+ * 「再起動すれば直ります」の文と再起動のボタンを出さない: 押しても直らないので、直す手（開いている
+ * Asterism を終了して、開き直す）だけを 1 つの文で出す。
+ */
+export function bannerView(error: { key: ReturnType<typeof restartFailureKey> } | null): {
+  messageKey: 'backendDown.message' | 'backendDown.alreadyRunning'
+  showRestart: boolean
+  errorKey: 'backendDown.restartFailed' | null
+} {
+  if (error?.key === 'backendDown.alreadyRunning') {
+    return { messageKey: 'backendDown.alreadyRunning', showRestart: false, errorKey: null }
+  }
+  return { messageKey: 'backendDown.message', showRestart: true, errorKey: error ? 'backendDown.restartFailed' : null }
+}

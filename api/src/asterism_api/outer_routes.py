@@ -17,7 +17,7 @@ import logging
 import re
 from typing import TYPE_CHECKING, Any
 
-from asterism import outer_errors, substrate
+from asterism import outer_errors, retired_ids, substrate
 from asterism.store_outer import OuterReadError, OuterStore
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -74,7 +74,13 @@ class _NosniffMiddleware:
         await self.app(scope, receive, wrapped)
 
 
-def html_page(markup: str, status_code: int = 200) -> HTMLResponse:
+#: 410・503（消えた ID・確かめ中）の返事は、覚えさせない
+NO_STORE = {**NOSNIFF, "Cache-Control": "no-store"}
+
+
+def html_page(
+    markup: str, status_code: int = 200, *, no_store: bool = False, retry_after: bool = False
+) -> HTMLResponse:
     """HTML の返事の**出口の 1 か所**。``markup`` は ``describe`` のテンプレートの関数が作った物
     （値は、テンプレートの側で必ず ``html.escape`` を通してから入っている）。種類と文字コードを宣言し、
     ``nosniff`` を付ける。"""
@@ -82,17 +88,21 @@ def html_page(markup: str, status_code: int = 200) -> HTMLResponse:
         markup,
         status_code=status_code,
         media_type="text/html",
-        headers=NOSNIFF,
+        headers=(
+            {**NO_STORE, "Retry-After": outer_errors.RETRY_AFTER_S}
+            if retry_after
+            else (NO_STORE if no_store else NOSNIFF)
+        ),
     )
 
 
-def turtle_page(body: str, status_code: int = 200) -> Response:
+def turtle_page(body: str, status_code: int = 200, *, no_store: bool = False) -> Response:
     """Turtle の返事の出口。種類と文字コードを宣言し、``nosniff`` を付ける。"""
     return Response(
         body,
         status_code=status_code,
         media_type="text/turtle; charset=utf-8",
-        headers=NOSNIFF,
+        headers=NO_STORE if no_store else NOSNIFF,
     )
 
 
@@ -198,25 +208,51 @@ def register_outer_routes(app: FastAPI, cfg: Settings, *, write_auth: list[Any])
                 503,
             )
         reader = reader_of(door)
+
+        async def _retired(target: str) -> retired_ids.Retired | None:
+            """消えた ID の控え（外側のストアを直に読む。内側は読まない）。秘密が使えなければ ``None``。"""
+            sec = getattr(app.state, "retired_secret", None)
+            direct = getattr(app.state, "outer_direct_reader", None)
+            if sec is None or not sec.usable or direct is None:
+                return None
+            return await retired_ids.lookup(direct, retired_ids.key_of(sec.secret, target))
+
+        def _checking_turtle() -> HTTPException:
+            return HTTPException(
+                503,
+                detail={
+                    "code": "retired_ids.checking",
+                    "message": describe_mod.CHECKING_SENTENCES["en"],
+                },
+                headers={"Cache-Control": "no-store", "Retry-After": outer_errors.RETRY_AFTER_S},
+            )
+
         try:
             if wants_turtle:
                 graphs = await describe_mod.describe_graphs(reader)
-                if not graphs:
-                    raise HTTPException(404, "no published data on this instance")
                 q_out, q_in = describe_mod.turtle_queries(iri, None)
-                turtle = await reader.sparql_construct(q_out)
-                inbound = await reader.sparql_construct(q_in)
+                turtle = await reader.sparql_construct(q_out) if graphs else ""
+                inbound = await reader.sparql_construct(q_in) if graphs else ""
                 if inbound.strip():
                     turtle = f"{turtle}\n{inbound}"
                 if not turtle.strip():
-                    # Nothing published under this id — but it may have MOVED
-                    # (ADR id-move-after-publish.md). Answering with the
-                    # forwarding is what lets a machine follow a stale citation
-                    # instead of recording a dead link.
-                    moved = await _resolve_id_move(reader, iri)
-                    if moved.targets:
-                        return turtle_page(describe_mod.moved_turtle(iri, list(moved.targets)))
-                    # 知らない ID（取り下げた ID の札は Step 5）
+                    # 返事の順（契約 §6.4）: データが在る → 引っ越し先が在る → 控えが成り立つ（410）
+                    # → 控えが書きかけ（503）→ 404。外側が空でも、控えは見る
+                    if graphs:
+                        moved = await _resolve_id_move(reader, iri)
+                        if moved.targets:
+                            return turtle_page(describe_mod.moved_turtle(iri, list(moved.targets)))
+                    ret = await _retired(iri)
+                    if ret is not None and ret.state == retired_ids.STATE_SETTLED:
+                        return turtle_page(
+                            describe_mod.retired_turtle(iri, ret.kind, ret.role, ret.at),
+                            410,
+                            no_store=True,
+                        )
+                    if ret is not None:
+                        raise _checking_turtle()
+                    if not graphs:
+                        raise HTTPException(404, "no published data on this instance")
                     raise HTTPException(404, "unknown IRI")
                 return turtle_page(turtle)
             data = await describe_mod.fetch_description(reader, iri)
@@ -239,10 +275,8 @@ def register_outer_routes(app: FastAPI, cfg: Settings, *, write_auth: list[Any])
             return html_page(describe_mod.render_upstream_error(lang=page_lang), 502)
         moved_from: str | None = None
         if data is None:
-            # The id is not published under this spelling. Before answering "not
-            # found", ask the forwarding ledger where it went: this is the whole
-            # point of letting a published design be re-counted (ADR
-            # id-move-after-publish.md).
+            # 返事の順（契約 §6.4）。1 データが在る（ここへ来ない）→ 2 引っ越し先が在る →
+            # 3 控えが成り立つ（410）→ 4 書きかけ（503）→ 5 404（台帳に在るが行き先が無い物を含む）
             try:
                 moved = await _resolve_id_move(reader, iri)
                 if len(moved.targets) == 1:
@@ -252,7 +286,7 @@ def register_outer_routes(app: FastAPI, cfg: Settings, *, write_auth: list[Any])
                     if data is not None:
                         moved_from, iri = iri, moved.targets[0]
                 if data is None:
-                    if moved.forwarded:
+                    if moved.targets:
                         return html_page(
                             describe_mod.render_moved(
                                 iri,
@@ -260,6 +294,27 @@ def register_outer_routes(app: FastAPI, cfg: Settings, *, write_auth: list[Any])
                                 lang=page_lang,
                                 truncated=moved.truncated,
                             )
+                        )
+                    ret = await _retired(iri)
+                    if ret is not None and ret.state == retired_ids.STATE_SETTLED:
+                        return html_page(
+                            describe_mod.render_retired(
+                                iri, ret.kind, ret.role, ret.at, lang=page_lang
+                            ),
+                            410,
+                            no_store=True,
+                        )
+                    if ret is not None:
+                        return html_page(
+                            describe_mod.render_checking(iri, lang=page_lang),
+                            503,
+                            no_store=True,
+                            retry_after=True,
+                        )
+                    if moved.forwarded:
+                        # 台帳に在るが、行き先が外側に無い（本文の文は今のまま・状態は 404 にそろえる）
+                        return html_page(
+                            describe_mod.render_moved(iri, [], lang=page_lang), 404
                         )
                     graphs = await substrate.canonical_graphs(reader)
                     return html_page(
