@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.79.1](https://github.com/kumagallium/asterism/compare/v0.79.0...v0.79.1) - 2026-12-03
+
+- docs(manual): ロードマップに v0.79.0 の節目を足す（manual の検査が main で落ちる） by @kumagallium in https://github.com/kumagallium/asterism/pull/905
+- fix(desktop): 殻の PID の使い回しを起動時刻で見分け、自分の子のゾンビを回収してから生死を見る by @kumagallium in https://github.com/kumagallium/asterism/pull/904
+- ci: api の検査を 2 段に（4 つ並べる段と、時間で判定する検査を単独で走らせる段） by @kumagallium in https://github.com/kumagallium/asterism/pull/906
+
 ## [v0.79.0](https://github.com/kumagallium/asterism/compare/v0.78.3...v0.79.0) - 2026-12-03
 
 - test: 検査のあとに溜まるスレッドを止める（戸口の読み・PDF の見張り）と、終了で残らない事の検査 by @kumagallium in https://github.com/kumagallium/asterism/pull/900
