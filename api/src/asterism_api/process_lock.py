@@ -113,14 +113,20 @@ class ProcessLock:
 
 
 def acquire(
-    data_root: Path, *, port: int | None = None, shell_pid: int | None = None
+    data_root: Path,
+    *,
+    port: int | None = None,
+    shell_pid: int | None = None,
+    shell_start: str | None = None,
 ) -> ProcessLock:
     """握る。ほかのプロセスが握っていれば :class:`AlreadyRunning`、置き場が使えない（権限など）なら
     :class:`LockUnavailable`。ファイルが残っていても、握っている物が無ければ握れる。
 
     ``port``: 待ち受けの場所。PID と一緒に書く（記録のため。殻は止めるかどうかを ``/health`` で決めない）。
     ``shell_pid``: このプロセスを起こした殻の PID（殻が環境変数 ``ASTERISM_SHELL_PID`` で渡す）。殻が死んでいる孤児を、殻が穏やかに止めるための手掛かり。
-    印の中身は 3 行（PID・ポート・殻の PID。無い欄は空行）。"""
+    ``shell_start``: その殻の起動時刻（殻が ``ASTERISM_SHELL_START`` で渡す・``ps`` の ``lstart``）。殻が落ちて PID が別のプロセスに
+    使い回されても、起動時刻が違うので、殻は孤児と見分けられる。
+    印の中身は 4 行（PID・ポート・殻の PID・殻の起動時刻。無い欄は空行）。"""
     try:
         data_root.mkdir(parents=True, exist_ok=True)
         fd = os.open(data_root / LOCK_FILE_NAME, os.O_RDWR | os.O_CREAT, 0o600)
@@ -146,11 +152,13 @@ def acquire(
     except BaseException:
         os.close(fd)
         raise
-    _write_pid(fd, port, shell_pid)
+    _write_pid(fd, port, shell_pid, shell_start)
     return ProcessLock(fd)
 
 
-def _write_pid(fd: int, port: int | None, shell_pid: int | None) -> None:
+def _write_pid(
+    fd: int, port: int | None, shell_pid: int | None, shell_start: str | None = None
+) -> None:
     """握ったあとに、自分の PID を印のファイルへ書く（殻が古いバックエンドを止める手掛かり）。
 
     Windows は ``msvcrt.locking`` が先頭 1 バイトを読み書き不可にするので書かない（殻の掃除は Unix のみ）。"""
@@ -159,7 +167,10 @@ def _write_pid(fd: int, port: int | None, shell_pid: int | None) -> None:
     with contextlib.suppress(OSError):
         os.ftruncate(fd, 0)
         os.lseek(fd, 0, os.SEEK_SET)
-        record = f"{os.getpid()}\n{port if port is not None else ''}\n{shell_pid if shell_pid else ''}\n"
+        record = (
+            f"{os.getpid()}\n{port if port is not None else ''}\n{shell_pid if shell_pid else ''}\n"
+            f"{shell_start or ''}\n"
+        )
         os.write(fd, record.encode("ascii"))
 
 
@@ -171,3 +182,15 @@ def shell_pid_from_env(env: dict[str, str] | os._Environ[str]) -> int | None:
     """殻の PID（正の整数だけ）。渡されなければ、手で起こした物として ``None``。"""
     raw = (env.get(SHELL_PID_ENV) or "").strip()
     return int(raw) if raw.isdigit() and int(raw) > 1 else None
+
+
+#: 殻が、自分の起動時刻を渡す環境変数（``ps -o lstart=`` の値・C ロケール・UTC）。
+SHELL_START_ENV: Final[str] = "ASTERISM_SHELL_START"
+
+
+def shell_start_from_env(env: dict[str, str] | os._Environ[str]) -> str | None:
+    """殻の起動時刻（1 行・印字できる ASCII・64 文字まで。空白は 1 つにまとめる）。それ以外は ``None``。"""
+    raw = " ".join((env.get(SHELL_START_ENV) or "").split())
+    if not raw or len(raw) > 64 or not all(" " <= c <= "~" for c in raw):
+        return None
+    return raw

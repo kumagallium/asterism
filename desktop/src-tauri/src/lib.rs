@@ -680,13 +680,15 @@ const LOCK_FILE_NAME: &str = "asterism-api.lock";
 const ALREADY_RUNNING_CODE: &str = "already_running";
 
 /// What the backend wrote into its mark file: its PID, the port it listens on, and
-/// the PID of the shell that started it (`ASTERISM_SHELL_PID`). The port and the
-/// shell PID are empty when unknown (a backend started by hand, an older one).
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+/// the PID of the shell that started it (`ASTERISM_SHELL_PID`), and that shell's
+/// start time (`ASTERISM_SHELL_START`, as `process_start` reads it). The port and
+/// the shell fields are empty when unknown (a backend started by hand, an older one).
+#[derive(Debug, PartialEq, Eq, Clone)]
 struct LockRecord {
     pid: i32,
     port: Option<u16>,
     shell_pid: Option<i32>,
+    shell_start: Option<String>,
 }
 
 /// A PID is a plain number above 1 (never signal 0 / 1 / a process group by mistake).
@@ -704,11 +706,18 @@ fn parse_lock_record(text: &str) -> Option<LockRecord> {
         .and_then(|l| l.trim().parse::<u16>().ok())
         .filter(|p| *p > 0);
     let shell_pid = lines.next().and_then(parse_pid);
+    let shell_start = lines.next().map(normalize_start).filter(|t| !t.is_empty());
     Some(LockRecord {
         pid,
         port,
         shell_pid,
+        shell_start,
     })
+}
+
+/// A process start time as compared: words joined by one space.
+fn normalize_start(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The program a command line RUNS, as the whole-word tokens `ps` shows: the first
@@ -802,6 +811,8 @@ struct Probes<'a> {
     opens: &'a dyn Fn(i32, &Path) -> bool,
     cmdline: &'a dyn Fn(i32) -> Option<String>,
     alive: &'a dyn Fn(i32) -> bool,
+    /// When did this process start (`None`: cannot tell)?
+    started: &'a dyn Fn(i32) -> Option<String>,
 }
 
 /// Is the mark at `root` held right now by `pid`, running an Asterism backend?
@@ -835,6 +846,15 @@ fn classify_holder(root: &Path, own_pid: i32, probes: &Probes) -> Holder {
         Some(sp) if sp == own_pid => Holder::OwnChild(record.pid),
         // only a shell PID that is really gone makes an orphan
         Some(sp) if !(probes.alive)(sp) => Holder::Orphan(record.pid),
+        // alive, but started at another time than the shell recorded: the PID was
+        // reused by something else after the shell died → an orphan as well
+        Some(sp)
+            if record.shell_start.as_ref().is_some_and(|want| {
+                (probes.started)(sp).is_some_and(|now| normalize_start(&now) != *want)
+            }) =>
+        {
+            Holder::Orphan(record.pid)
+        }
         // a living shell — or a PID now used by something else, or `ps` failing:
         // cannot be told, so it is left alone
         Some(_) => Holder::Owned(record.pid),
@@ -852,6 +872,33 @@ fn process_cmdline(pid: i32) -> Option<String> {
     }
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!text.is_empty()).then_some(text)
+}
+
+/// When `pid` started, as `ps` prints it (`lstart`, C locale, UTC: one fixed form
+/// on macOS and Linux). `None` when `ps` cannot say.
+#[cfg(unix)]
+fn process_start(pid: i32) -> Option<String> {
+    let out = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "lstart="])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = normalize_start(&String::from_utf8_lossy(&out.stdout));
+    (!text.is_empty()).then_some(text)
+}
+
+/// Collect `pid` if it is this process's own child that has ended (a zombie
+/// still answers `kill(pid, 0)`). For anything else it does nothing.
+#[cfg(unix)]
+fn reap_if_own_child(pid: i32) {
+    let mut status = 0;
+    unsafe {
+        libc::waitpid(pid, &mut status, libc::WNOHANG);
+    }
 }
 
 #[cfg(unix)]
@@ -966,6 +1013,12 @@ fn group_is_its_own(pid: i32) -> bool {
 /// is killed. Returns whether the process is gone.
 #[cfg(unix)]
 fn stop_pid(pid: i32, grace: Duration, cont: bool, still_ours: &dyn Fn() -> bool) -> bool {
+    // A child of this very shell that has ended stays a zombie (and answers
+    // `kill(pid, 0)`) until it is collected: collect it before each look.
+    let alive = |pid: i32| {
+        reap_if_own_child(pid);
+        pid_alive(pid)
+    };
     let target = if group_is_its_own(pid) { -pid } else { pid };
     unsafe {
         libc::kill(target, libc::SIGTERM);
@@ -974,10 +1027,10 @@ fn stop_pid(pid: i32, grace: Duration, cont: bool, still_ours: &dyn Fn() -> bool
         }
     }
     let deadline = Instant::now() + grace;
-    while Instant::now() < deadline && pid_alive(pid) {
+    while Instant::now() < deadline && alive(pid) {
         std::thread::sleep(Duration::from_millis(100));
     }
-    if pid_alive(pid) {
+    if alive(pid) {
         if !still_ours() {
             return false;
         }
@@ -986,11 +1039,11 @@ fn stop_pid(pid: i32, grace: Duration, cont: bool, still_ours: &dyn Fn() -> bool
             libc::kill(target, libc::SIGKILL);
         }
         let kill_deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < kill_deadline && pid_alive(pid) {
+        while Instant::now() < kill_deadline && alive(pid) {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    !pid_alive(pid)
+    !alive(pid)
 }
 
 /// The questions asked of the real OS.
@@ -1000,6 +1053,7 @@ const REAL_PROBES: Probes<'static> = Probes {
     opens: &file_opened_by,
     cmdline: &process_cmdline,
     alive: &pid_alive,
+    started: &process_start,
 };
 
 /// The holder of a data root, asked of the real OS.
@@ -2338,6 +2392,12 @@ fn spawn_backend_quiet(
     // Our PID, so the backend can write it into its mark: a healthy backend whose
     // shell is gone (an orphan) is then told apart from one with a living owner.
     command.env("ASTERISM_SHELL_PID", std::process::id().to_string());
+    // ...and when this shell started: if it dies and its PID is reused, the new
+    // process has another start time, so the backend is still seen as an orphan.
+    #[cfg(unix)]
+    if let Some(started) = process_start(std::process::id() as i32) {
+        command.env("ASTERISM_SHELL_START", started);
+    }
     // Tell the backend which build it belongs to: `/api/instance` relays it, so
     // the SPA shows the version (settings → About) and knows it is running
     // inside the desktop app — without any IPC beyond the updater grant above.
@@ -3283,6 +3343,7 @@ mod tests {
             pid,
             port,
             shell_pid,
+            shell_start: None,
         };
         assert_eq!(
             parse_lock_record("4242\n8765\n77\n"),
@@ -3299,6 +3360,18 @@ mod tests {
             Some(r(4242, None, Some(77)))
         );
         assert_eq!(parse_lock_record("  17 "), Some(r(17, None, None)));
+        // the shell's start time: the 4th line, spaces folded; empty is none
+        assert_eq!(
+            parse_lock_record("4242\n8765\n77\nMon Dec  1 00:00:00 2026\n"),
+            Some(LockRecord {
+                shell_start: Some("Mon Dec 1 00:00:00 2026".into()),
+                ..r(4242, Some(8765), Some(77))
+            })
+        );
+        assert_eq!(
+            parse_lock_record("4242\n8765\n77\n  \n"),
+            Some(r(4242, Some(8765), Some(77)))
+        );
         for bad in [
             "",
             "0",
@@ -3377,6 +3450,8 @@ mod tests {
 
     const BACKEND_CMD: &str = "python3 -m asterism_api.local --port 1";
     const SHELL_EXE: &str = "/A/Contents/MacOS/asterism-desktop";
+    /// When the living shell (PID 77) in these cases started.
+    const SHELL_START: &str = "Mon Dec 1 00:00:00 2026";
 
     /// Run `classify_holder` on a mark file with `text`, with every probe settable.
     /// `_answers` (does `/health` answer) is kept in each case to show it never
@@ -3401,6 +3476,7 @@ mod tests {
         let held = move |_: &Path| held;
         let opens = move |pid: i32, _: &Path| opens && pid == 4242;
         let alive = move |pid: i32| pid == 4242 || (pid == 77 && shell_alive);
+        let started = |pid: i32| (pid == 77).then(|| SHELL_START.to_string());
         classify_holder(
             dir.path(),
             9,
@@ -3409,8 +3485,88 @@ mod tests {
                 opens: &opens,
                 cmdline: &cmdline,
                 alive: &alive,
+                started: &started,
             },
         )
+    }
+
+    /// The holder of a mark whose shell (PID 77) is alive and started at `now`.
+    fn classify_by_start(text: &str, now: Option<&str>) -> Holder {
+        let dir = tempfile::tempdir().unwrap();
+        write_file(&dir.path().join(LOCK_FILE_NAME), text);
+        let cmdline = |pid: i32| (pid == 4242).then(|| BACKEND_CMD.to_string());
+        let held = |_: &Path| true;
+        let opens = |pid: i32, _: &Path| pid == 4242;
+        let alive = |pid: i32| pid == 4242 || pid == 77;
+        let started = |pid: i32| (pid == 77).then(|| now.map(str::to_string)).flatten();
+        classify_holder(
+            dir.path(),
+            9,
+            &Probes {
+                held: &held,
+                opens: &opens,
+                cmdline: &cmdline,
+                alive: &alive,
+                started: &started,
+            },
+        )
+    }
+
+    #[test]
+    fn a_reused_shell_pid_is_told_by_its_start_time() {
+        let rec = format!("4242\n8765\n77\n{SHELL_START}\n");
+        // the same start time: the very shell is alive → left alone
+        assert_eq!(
+            classify_by_start(&rec, Some(SHELL_START)),
+            Holder::Owned(4242)
+        );
+        // spaces as ps pads them do not matter
+        assert_eq!(
+            classify_by_start(&rec, Some("Mon Dec  1 00:00:00 2026")),
+            Holder::Owned(4242)
+        );
+        // another start time: the shell died and its PID went to something else
+        assert_eq!(
+            classify_by_start(&rec, Some("Tue Dec 2 09:00:00 2026")),
+            Holder::Orphan(4242)
+        );
+        // ps cannot say: cannot be told → left alone
+        assert_eq!(classify_by_start(&rec, None), Holder::Owned(4242));
+        // an older mark without a start time: alive is alive → left alone
+        assert_eq!(
+            classify_by_start("4242\n8765\n77\n", Some("Tue Dec 2 09:00:00 2026")),
+            Holder::Owned(4242)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_real_start_time_of_a_process_is_stable_and_differs_between_processes() {
+        let me = std::process::id() as i32;
+        let a = process_start(me).expect("ps answers for this process");
+        assert_eq!(process_start(me), Some(a.clone()));
+        assert!(process_start(i32::MAX - 7).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_own_child_that_already_ended_is_not_waited_out() {
+        // A child of this process that ended but was not collected is a zombie and
+        // answers kill(pid, 0): stopping it must not run the whole wait.
+        let child = Command::new("sleep").arg("300").spawn().unwrap();
+        let pid = child.id() as i32;
+        std::mem::forget(child); // nobody waits for it (like a child the shell lost)
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        assert!(stop_pid(pid, Duration::from_secs(8), true, &|| true));
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
@@ -3573,7 +3729,8 @@ mod tests {
                     held: &no,
                     opens: &no2,
                     cmdline: &no3,
-                    alive: &no5
+                    alive: &no5,
+                    started: &|_| None,
                 }
             ),
             Holder::None
