@@ -985,8 +985,9 @@ def test_local_runs_two_oxigraph_children_and_stops_both(tmp_path: Path) -> None
             pytest.fail(f"asterism-local did not become ready:\n{output}")
         body = httpx.get(f"http://127.0.0.1:{port}/health", timeout=3.0).json()
         assert body["oxigraph"] is True
-        # 2 つ目が起きて、アプリがつないでいる。出来た印が立つまでは building、この起動の最初の
-        # 合わせが済むまでは startup_sync、外へつなげないかの確かめの間は net_pending（どれも準備中）。
+        # 2 つ目が起きて、アプリがつないでいる。どれも準備中:
+        # 出来た印が立つまでは building、この起動の最初の合わせが済むまでは startup_sync、
+        # 外へつなげないかの確かめの間は net_pending。
         # 機械が混んでいると長くなるので、固定の時間でなく、準備中を抜けるのを上限つきで待つ
         deadline_ok = time.monotonic() + 60.0
         while body["outer_store"] != "ok" and time.monotonic() < deadline_ok:
