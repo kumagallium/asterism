@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.79.0](https://github.com/kumagallium/asterism/compare/v0.78.3...v0.79.0) - 2026-12-03
+
+- test: 検査のあとに溜まるスレッドを止める（戸口の読み・PDF の見張り）と、終了で残らない事の検査 by @kumagallium in https://github.com/kumagallium/asterism/pull/900
+- chore(deps-dev): bump cross-spawn from 7.0.6 to 7.1.2 in /ui in the ui-security group across 1 directory by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/890
+- feat(outer): 公開していた ID が消えたとき、/describe が「いつ・どの種類で消えたか」を 410 で答える（P0 Step 5） by @kumagallium in https://github.com/kumagallium/asterism/pull/901
+
 ## [v0.78.3](https://github.com/kumagallium/asterism/compare/v0.78.2...v0.78.3) - 2026-12-02
 
 - test(door): 時間の検査を、固定の秒数から、同じ検査の中で測った基準との比へ by @kumagallium in https://github.com/kumagallium/asterism/pull/896
