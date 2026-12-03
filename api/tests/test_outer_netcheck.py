@@ -393,6 +393,12 @@ def _boot(tmp: Path, inner: Proc, outer: Proc, policy: str | None) -> tuple[int,
         deadline = time.monotonic() + 30
         while app.state.outer_guard.verdict is None and time.monotonic() < deadline:
             time.sleep(0.1)
+        # この起動の最初の合わせが済むまでは startup_sync（準備中）。機械が混んでいると確かめより
+        # 遅れるので、準備中を抜けるのを上限つきで待つ（口の答えを準備中で読まない）
+        while c.get("/health").json().get("outer_store") in ("startup_sync", "building", "net_pending") and (
+            time.monotonic() < deadline
+        ):
+            time.sleep(0.1)
         status = _door_status(c)
         health = c.get("/health").json()
         check = c.get("/api/outer/check?deep=false", headers={"X-Asterism-Token": "tok"}).json()
