@@ -89,6 +89,9 @@ class FakeSpawn:
         self.hang_at: str | None = None
         self.procs: dict[str, FakeProc] = {}
         self.pip_writes: int = 0  # pip の段で partial に書くバイト数
+        # 検査が段を進める合図を握るとき: 最初の段（venv）を、合図が来るまで始めない
+        # （途中の段を時機で捕まえない。機械が混んでいても同じ順に見える）
+        self.hold_first: threading.Event | None = None
 
     def stage(self, argv: list[str]) -> str:
         if argv[1:3] == ["-m", "venv"]:
@@ -106,6 +109,8 @@ class FakeSpawn:
     def __call__(self, argv: list[str], env: dict[str, str], log: Path) -> FakeProc:
         stage = self.stage(argv)
         rt = self.box[0]
+        if self.hold_first is not None and not self.calls:
+            assert self.hold_first.wait(10), "検査が段を進める合図を出さなかった"
         self.calls.append(
             {"stage": stage, "argv": argv, "env": env, "phase": rt.status()["phase"]}
         )
@@ -216,9 +221,13 @@ def test_install_goes_through_phases_and_becomes_ready(tmp_path: Path, sidecar_d
     urls: list[str | None] = []
     rt, spawn = make_runtime(tmp_path, sidecar_dir, urls=urls)
     assert rt.status()["state"] == "absent"
+    # 最初の段を検査の合図まで止める: install() が返す状態と、途中の状態を時機に頼らず見る
+    spawn.hold_first = threading.Event()
 
     status = rt.install()
     assert status["state"] == "installing"
+    assert rt.status()["state"] == "installing"  # 合図を出すまで先へ進まない
+    spawn.hold_first.set()
     rt.join(10)
 
     status = rt.status()
