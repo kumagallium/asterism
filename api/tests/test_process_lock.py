@@ -209,16 +209,33 @@ def test_building_the_local_app_directly_does_not_take_the_mark(tmp_path: Path) 
 def test_the_mark_records_pid_port_and_the_shell_pid_and_is_emptied_on_a_normal_end(tmp_path: Path) -> None:
     import os
 
-    lock = process_lock.acquire(tmp_path, port=8765, shell_pid=4321)
+    lock = process_lock.acquire(
+        tmp_path, port=8765, shell_pid=4321, shell_start="Mon Dec 1 00:00:00 2026"
+    )
     mark = tmp_path / process_lock.LOCK_FILE_NAME
-    assert mark.read_text().split("\n") == [str(os.getpid()), "8765", "4321", ""]
+    assert mark.read_text().split("\n") == [
+        str(os.getpid()),
+        "8765",
+        "4321",
+        "Mon Dec 1 00:00:00 2026",
+        "",
+    ]
     lock.release()
     assert mark.read_text() == ""  # 古い PID を、殻が手掛かりにしない
     # 無い欄は空行（手で起こした・サーバの形）
     process_lock.acquire(tmp_path).release()
     lock = process_lock.acquire(tmp_path)
-    assert mark.read_text().split("\n") == [str(os.getpid()), "", "", ""]
+    assert mark.read_text().split("\n") == [str(os.getpid()), "", "", "", ""]
     lock.release()
+
+
+def test_the_shell_start_comes_only_from_one_printable_line() -> None:
+    f = process_lock.shell_start_from_env
+    assert f({process_lock.SHELL_START_ENV: "Mon Dec  1 00:00:00 2026"}) == "Mon Dec 1 00:00:00 2026"
+    assert f({process_lock.SHELL_START_ENV: "a\nb"}) == "a b"  # 改行は 1 行に畳む（行を足させない）
+    for bad in ("", "   ", "x" * 65, "Mon\x00Dec", "月曜"):
+        assert f({process_lock.SHELL_START_ENV: bad}) is None, bad
+    assert f({}) is None
 
 
 def test_the_shell_pid_comes_only_from_a_plain_number_in_the_environment() -> None:
@@ -241,12 +258,13 @@ def test_asterism_local_writes_its_port_and_the_shell_pid_it_was_given(
         raise RuntimeError("stop")
 
     monkeypatch.setenv(process_lock.SHELL_PID_ENV, "4321")
+    monkeypatch.setenv(process_lock.SHELL_START_ENV, "Mon Dec 1 00:00:00 2026")
     monkeypatch.setattr(local, "find_oxigraph_binary", _stop_here)
     monkeypatch.delenv("CSV2RDF_OXIGRAPH_URL", raising=False)
     monkeypatch.delenv("ASTERISM_INNER_STORE_URL", raising=False)
     with pytest.raises(RuntimeError):
         local.main(["--data-dir", str(tmp_path / "home"), "--port", "8123", "--no-browser"])
-    assert seen["mark"].split("\n")[1:3] == ["8123", "4321"]
+    assert seen["mark"].split("\n")[1:4] == ["8123", "4321", "Mon Dec 1 00:00:00 2026"]
     process_lock.acquire(tmp_path / "home").release()  # 例外で終わっても放している
 
 
