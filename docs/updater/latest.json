@@ -1,11 +1,11 @@
 {
-  "version": "0.79.1",
-  "notes": "<!-- Release notes generated using configuration in .github/release.yml at a9828a6910d72540d38abf90b14479600b16762d -->\n\n## What's Changed\n* docs(manual): ロードマップに v0.79.0 の節目を足す（manual の検査が main で落ちる） by @kumagallium in https://github.com/kumagallium/asterism/pull/905\n* fix(desktop): 殻の PID の使い回しを起動時刻で見分け、自分の子のゾンビを回収してから生死を見る by @kumagallium in https://github.com/kumagallium/asterism/pull/904\n* ci: api の検査を 2 段に（4 つ並べる段と、時間で判定する検査を単独で走らせる段） by @kumagallium in https://github.com/kumagallium/asterism/pull/906\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.79.0...v0.79.1",
-  "pub_date": "2026-12-03T08:14:49Z",
+  "version": "0.79.2",
+  "notes": "<!-- Release notes generated using configuration in .github/release.yml at ba2622610e4e462136a40d97803278d33d7c6773 -->\n\n## What's Changed\n* fix(outer): 公開データへ写す線の選び方の名前空間の取り違えを直す by @kumagallium in https://github.com/kumagallium/asterism/pull/909\n* test(pdf-runtime): 途中の段を時機で捕まえる検査の残り 2 つを、合図で段を進める形に by @kumagallium in https://github.com/kumagallium/asterism/pull/912\n* test(store-role): rdflib の作り物を、rdflib のどの版でも動く形に by @kumagallium in https://github.com/kumagallium/asterism/pull/910\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.79.1...v0.79.2",
+  "pub_date": "2026-12-04T13:52:56Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcVJNKy82SEswejcxRHhmdGEyQ1V4YUVHZ3dNU0tpWmVzd0FWa28reEk2UjZwbDQydzcyR29GNkw5OFpvYXUwZVJxTVh2YzdGSzlGK21vSlZ5OCtPbVFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2Mjg1Njg4CWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6CmY3RlhLUG9BQms1OFBUS3dPWVBGd0hBbFBpTTZaNWFEK3M5akJrYmdjajdlejVIS01UVmpUeU0rdFRjN2c1aTBobGxJVytIV1ExTEN0NHhvRHhqREFnPT0K",
-      "url": "https://github.com/kumagallium/asterism/releases/download/v0.79.1/Asterism_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcVc4ZUlqeEQwUUNJYXgrS214eHovOWVVeVVSRENJclV0TjZnaWlHUzU4Nm5ZcjNvYWdzeHdpaDNMZ1pjaWdQdU5nZUQwejA4Q0FoeURoZTcvak1GV3c0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzkyMzc1CWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6CjdYV0ZJbzFYSmowMzE1aWdZSThXNXpzRG9ieWV6YnBJcVF1NVFoRnV6YXdsaXlMTklmeEJ4WjUzQkVBeDFOR09Zd2gxZFpsZE81SGcyN2Vic3pjckF3PT0K",
+      "url": "https://github.com/kumagallium/asterism/releases/download/v0.79.2/Asterism_aarch64.app.tar.gz"
     }
   }
 }
