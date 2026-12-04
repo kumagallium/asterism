@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.79.2](https://github.com/kumagallium/asterism/compare/v0.79.1...v0.79.2) - 2026-12-04
+
+- fix(outer): 公開データへ写す線の選び方の名前空間の取り違えを直す by @kumagallium in https://github.com/kumagallium/asterism/pull/909
+- test(pdf-runtime): 途中の段を時機で捕まえる検査の残り 2 つを、合図で段を進める形に by @kumagallium in https://github.com/kumagallium/asterism/pull/912
+- test(store-role): rdflib の作り物を、rdflib のどの版でも動く形に by @kumagallium in https://github.com/kumagallium/asterism/pull/910
+
 ## [v0.79.1](https://github.com/kumagallium/asterism/compare/v0.79.0...v0.79.1) - 2026-12-03
 
 - docs(manual): ロードマップに v0.79.0 の節目を足す（manual の検査が main で落ちる） by @kumagallium in https://github.com/kumagallium/asterism/pull/905
