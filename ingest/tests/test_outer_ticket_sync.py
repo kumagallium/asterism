@@ -10,6 +10,7 @@ import pytest
 from conftest import _Proc
 from outer_world import (
     EX,
+    XW,
     Stores,
     graph_names,
     lit,
@@ -359,7 +360,7 @@ async def test_withdraw_drops_ontology_meta_moved_and_lines_before_any_sync(
     n = await build_world(st.inner_client)
     await st.mirror.rebuild()
     alg = substrate.ALIGNMENT_GRAPH
-    reasons = f"SELECT ?r WHERE {{ GRAPH <{alg}> {{ ?a <https://kumagallium.github.io/asterism/crosswalk/vocab#reason> ?r }} }}"
+    reasons = f"SELECT ?r WHERE {{ GRAPH <{alg}> {{ ?a <{XW}reason> ?r }} }}"
     before = {
         b["r"]["value"] for b in (await st.outer.sparql_select(reasons))["results"]["bindings"]
     }  # type: ignore[index]

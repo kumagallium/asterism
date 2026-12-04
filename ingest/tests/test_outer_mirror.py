@@ -12,6 +12,7 @@ from outer_world import (
     EX,
     RETIRED_TERMS,
     SV,
+    XW,
     Stores,
     build_world,
     graph_names,
@@ -109,14 +110,14 @@ async def test_alignment_keeps_only_lines_in_range(world: tuple[Stores, dict[str
     st, _ = world
     await st.mirror.rebuild()
     data = await st.outer.sparql_select(
-        f"SELECT ?r WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?a <https://kumagallium.github.io/asterism/crosswalk/vocab#reason> ?r }} }}"
+        f"SELECT ?r WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?a <{XW}reason> ?r }} }}"
     )
     kept = sorted(b["r"]["value"] for b in data["results"]["bindings"])  # type: ignore[index]
     # 取り下げ R・削除 D・未公開 U の語に掛かる線は載らない。標準の語・共通の語彙・公開中の語は載る
     assert kept == ["l_ok", "l_shared", "l_std"]
     # 内側には全部残っている
     d2 = await st.inner.sparql_select(
-        f"SELECT (COUNT(*) AS ?c) WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?a a <https://kumagallium.github.io/asterism/crosswalk/vocab#Alignment> }} }}"
+        f"SELECT (COUNT(*) AS ?c) WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?a a <{XW}Alignment> }} }}"
     )
     assert d2["results"]["bindings"][0]["c"]["value"] == "6"  # type: ignore[index]
 
@@ -133,7 +134,7 @@ async def test_alignment_term_also_in_published_dataset_is_kept(
     )
     await st.mirror.rebuild()
     data = await st.outer.sparql_select(
-        f"SELECT ?r WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?a <https://kumagallium.github.io/asterism/crosswalk/vocab#reason> ?r }} }}"
+        f"SELECT ?r WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?a <{XW}reason> ?r }} }}"
     )
     kept = sorted(b["r"]["value"] for b in data["results"]["bindings"])  # type: ignore[index]
     assert "l_retracted" in kept
