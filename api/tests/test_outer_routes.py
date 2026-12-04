@@ -49,7 +49,9 @@ def test_check_sync_rebuild_routes_need_the_key_and_report_leaks(
         assert "https://kumagallium.github.io/asterism/graph/records" in rep["probe_hits"]
         r = client.post("/api/outer/sync", headers=_AUTH)
         assert r.status_code == 200
-        assert client.get("/api/outer/check", headers=_AUTH).json()["mismatch"] == 0
+        _wait_verification_settled(client)  # 確かめのグラフは裏で作る。作り終えてから見る
+        _r = client.get("/api/outer/check", headers=_AUTH).json()
+        assert _r["mismatch"] == 0, [g for g in _r["graphs"] if g["state"] != "ok"]
         r = client.post("/api/outer/rebuild", headers=_AUTH)
         assert r.status_code == 200 and r.json()["copied"]
         assert vg in _promoted_in(outer)
@@ -61,6 +63,19 @@ def test_routes_are_404_without_an_outer_store(
     inner, _outer = real_pair
     with TestClient(_app(tmp_path, inner, None)) as client:
         assert client.get("/api/outer/check", headers=_AUTH).status_code == 404
+
+
+def _wait_verification_settled(client: TestClient, timeout: float = 60.0) -> None:
+    """``/health`` の確かめのグラフの状態が、作り終わり（ok・none）になるのを、上限つきで待つ。"""
+    import time
+
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        st = client.get("/health").json().get("outer_verification", {}).get("state")
+        if st in ("ok", "none"):
+            return
+        time.sleep(0.1)
+    raise AssertionError("the verification graph did not settle")
 
 
 def test_cli_check_sync_rebuild(

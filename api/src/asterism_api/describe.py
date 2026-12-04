@@ -37,13 +37,15 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from asterism import outer_errors, retired_ids, substrate
+from asterism import outer_errors, retired_ids, substrate, verification_graph
 
 __all__ = [
     "ID_MOVED_PREDICATE",
     "INBOUND_LIMIT",
     "OUTBOUND_LIMIT",
     "fetch_description",
+    "fetch_verification",
+    "fetch_verification_turtle",
     "moved_turtle",
     "pick_language",
     "render_bad_request",
@@ -57,6 +59,7 @@ __all__ = [
     "retired_turtle",
     "shared_terms_label",
     "turtle_queries",
+    "verification_sentence",
 ]
 
 # Bounded by design: a huge entity (a curve with thousands of points pointing
@@ -400,6 +403,109 @@ async def describe_graphs(client: Any) -> list[str]:
     )
 
 
+# ---------------------------------------------------------------------------
+# 確かめの種類（外側の確かめのグラフ。Step 6a）
+
+
+_RDFS_LABEL = "http://www.w3.org/2000/01/rdf-schema#label"
+_RDFS_COMMENT = "http://www.w3.org/2000/01/rdf-schema#comment"
+
+
+def verification_query(iri: str) -> str:
+    """引いた主語の、確かめのグラフの行（値の IRI には label を添える）。名前つきの範囲の中の 1 つのグラフだけ。"""
+    g = _ref(verification_graph.GRAPH)
+    return (
+        f"SELECT ?p ?o ?l WHERE {{ GRAPH {g} {{ {_ref(iri)} ?p ?o . "
+        f"OPTIONAL {{ ?o <{_RDFS_LABEL}> ?l }} }} }} LIMIT 50"
+    )
+
+
+def verification_turtle_query(iri: str) -> str:
+    """Turtle に添える行。主語の行と、値の IRI の label・comment（語を外から読めるように）。"""
+    g = _ref(verification_graph.GRAPH)
+    return (
+        f"CONSTRUCT {{ {_ref(iri)} ?p ?o . ?o <{_RDFS_LABEL}> ?l . ?o <{_RDFS_COMMENT}> ?c }} "
+        f"WHERE {{ GRAPH {g} {{ {_ref(iri)} ?p ?o . "
+        f"OPTIONAL {{ ?o <{_RDFS_LABEL}> ?l }} OPTIONAL {{ ?o <{_RDFS_COMMENT}> ?c }} }} }} LIMIT 50"
+    )
+
+
+async def fetch_verification(client: Any, iri: str) -> dict[str, Any] | None:
+    """引いた主語に添えられた確かめ（種類・内訳・時刻と、値の label）。確かめのグラフに無ければ ``None``。
+
+    返事を壊さない: 確かめのグラフが読めなくても（準備中・範囲に無い）、描き添えないだけにする。"""
+    try:
+        rows = _rows(await client.sparql_select(verification_query(iri)))
+    except Exception:
+        return None
+    if not rows:
+        return None
+    out: dict[str, Any] = {"labels": {}}
+    try:  # どの記録の時点で作ったか（遅れを外から読めるように。読めなくても文は出す）
+        g = _ref(verification_graph.GRAPH)
+        for r in _rows(
+            await client.sparql_select(
+                f"SELECT ?t WHERE {{ GRAPH {g} {{ {g} <{verification_graph.AS_OF}> ?t }} }} LIMIT 1"
+            )
+        ):
+            out["as_of"] = r["t"]["value"]
+    except Exception:
+        pass
+    for r in rows:
+        p, o = r["p"]["value"], r["o"]
+        key = p.removeprefix(verification_graph.NS)
+        if p == _RDFS_LABEL or key == p:
+            continue
+        out[key] = o["value"].removeprefix(verification_graph.NS) if o["type"] == "uri" else o["value"]
+        if o["type"] == "uri" and "l" in r:
+            out["labels"].setdefault(out[key], []).append(
+                {"value": r["l"]["value"], "lang": r["l"].get("xml:lang", "") or ""}
+            )
+    return out if "kind" in out else None
+
+
+async def fetch_verification_turtle(client: Any, iri: str) -> str:
+    """Turtle に添える確かめのグラフの行。無ければ空。読めないときも空（返事を壊さない）。"""
+    try:
+        out = (await client.sparql_construct(verification_turtle_query(iri))).strip()
+        # どの記録の時点で作ったか（グラフ自身の 1 行。遅れを機械にも読めるように）
+        g = _ref(verification_graph.GRAPH)
+        meta = (
+            await client.sparql_construct(
+                f"CONSTRUCT {{ {g} <{verification_graph.AS_OF}> ?t . "
+                f"{g} <{verification_graph.RECORD_GENERATION}> ?n }} "
+                f"WHERE {{ GRAPH {g} {{ {g} <{verification_graph.AS_OF}> ?t . "
+                f"OPTIONAL {{ {g} <{verification_graph.RECORD_GENERATION}> ?n }} }} }}"
+            )
+        ).strip()
+        return f"{out}\n{meta}" if out and meta else out
+    except Exception:
+        return ""
+
+
+def verification_sentence(v: dict[str, Any], lang: str = "ja") -> str:
+    """確かめの 1 行の文（文は値の label を使う）。例「人が見て確かめた（2026-12-01）」「確かめなし（機械が足した）」。"""
+
+    def label(name: str) -> str:
+        entries = v.get("labels", {}).get(name)
+        return (_pick_label(entries, lang) if entries else None) or verification_graph.value_label(
+            name, lang
+        )
+
+    inner: list[str] = []
+    if v.get("basis"):
+        inner.append(label(v["basis"]))
+    if v.get("at"):
+        inner.append(v["at"][:10])
+    head = label(v["kind"])
+    as_of = str(v.get("as_of") or "")[:16].replace("T", " ")
+    if lang == "ja":
+        text = f"{head}（{'・'.join(inner)}）" if inner else head
+        return f"{text}／{as_of}（UTC）の時点の記録から" if as_of else text
+    text = f"{head} ({', '.join(inner)})" if inner else head
+    return f"{text} / from the records as of {as_of} (UTC)" if as_of else text
+
+
 async def fetch_description(
     client: Any, iri: str
 ) -> dict[str, Any] | None:
@@ -723,6 +829,7 @@ def render_html(
     graph_info: dict[str, dict[str, str]] | None = None,
     iri_base: str | None = None,
     moved_from: str | None = None,
+    verification: dict[str, Any] | None = None,
 ) -> str:
     """The human view: what is known about this ID, in the かんたん vocabulary.
 
@@ -770,6 +877,11 @@ def render_html(
         for term, name in zip(data["types"], type_names, strict=True)
     )
     chips_html = f"<p>{chips}</p>" if chips else ""
+    # 確かめの種類（外側の確かめのグラフに在るときだけ。1 行の文）
+    if verification:
+        chips_html += (
+            f'<p class="meta verification">{html.escape(verification_sentence(verification, lang))}</p>'
+        )
 
     show_source = any(
         (ctx.graph_info.get(r["g"]["value"]) or {}).get("name")

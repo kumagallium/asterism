@@ -249,7 +249,10 @@ def build_server(
             "Return the PROV chain behind a starrydata entity IRI (curve, "
             "sample, or paper): curve -> sample -> paper -> digitization -> "
             "ingestion. Use this to show where a cited number came from "
-            "(which figure was digitized, from which paper, when ingested)."
+            "(which figure was digitized, from which paper, when ingested). "
+            "A step may carry a `verification` field (kind, basis, role, at, via) "
+            "saying how that item was confirmed; a step without it simply has no "
+            "verification copy (it may still be being built, or be out of scope)."
         ),
     )
     async def _provenance_of(iri: str) -> dict[str, object]:

@@ -619,8 +619,46 @@ async def provenance_of(
     order = {"digitization": 0, "ingestion": 1, "activity": 2}
     acts.sort(key=lambda a: order.get(a["step"], 3))
     chain.extend(acts)
+    await _attach_verification(client, chain)
 
     return {"iri": iri, "found": True, "chain": chain}
+
+
+async def _attach_verification(client: ReadableStore, chain: list[dict[str, Any]]) -> None:
+    """鎖の各段の主語が外側の確かめのグラフに在れば、その段に ``verification`` を足す。
+
+    足すだけの欄。``verification`` は ``{kind, basis?, role?, at?, via?}``。``kind``・``basis``・
+    ``role`` は値の短い名前（例 ``seenByPerson``・``unreviewedSource``・``person``）。
+    確かめのグラフが無い・読めない（範囲に入っていない配備など）ときは何も足さず、今までの返事のまま。
+    """
+    from asterism import verification_graph as vg
+
+    iris = sorted({str(step["iri"]) for step in chain if step.get("iri")})
+    iris = [
+        i for i in iris if i.startswith(("http://", "https://")) and "<" not in i and ">" not in i
+    ]
+    if not iris:
+        return
+    values = " ".join(f"<{i}>" for i in iris)
+    try:
+        raw = await client.sparql_select(
+            f"SELECT ?s ?p ?o WHERE {{ VALUES ?s {{ {values} }} "
+            f"GRAPH <{vg.GRAPH}> {{ ?s ?p ?o }} }}"
+        )
+    except Exception:
+        return
+    found: dict[str, dict[str, str]] = {}
+    for r in _bindings(raw):
+        p = _cell(r, "p") or ""
+        if not p.startswith(vg.NS):
+            continue
+        o = _cell(r, "o") or ""
+        short = o.removeprefix(vg.NS) if p != vg.VIA and p != vg.AT else o
+        found.setdefault(_cell(r, "s") or "", {})[p.removeprefix(vg.NS)] = short
+    for step in chain:
+        v = found.get(str(step.get("iri")))
+        if v and "kind" in v:
+            step["verification"] = v
 
 
 # ============================================================================

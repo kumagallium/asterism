@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Final
 
@@ -556,6 +556,13 @@ class ConfirmationRecord:
     id: str = ""
     #: ``unconfirm`` の相手が事実のとき真（``rec:aboutFact``）。
     on_fact: bool = False
+    #: 足すだけの欄（外側へ添える確かめの種類のため。畳み方は読まない）。種類 ``rec:kind``・内訳
+    #: ``rec:basis``・時期の印 ``rec:era``・誰がの種類（``rec:by`` の ``rec:agentKind``）。
+    #: 読めなければ空。
+    kind: str = ""
+    basis: str = ""
+    era: str = ""
+    by_kind: str = ""
 
 
 @dataclass(frozen=True)
@@ -627,6 +634,9 @@ class Folded:
     #: 置かれているが確かめが無い（origin つき）。台帳の組は含めない（結び先の線が数える）。
     placed_not_checked: Mapping[str, str]
     bridges: frozenset[str]  # 台帳の組の事実（橋）
+    #: 支えている提案の ID → その提案が効かせている事実（提案の事実と、台帳の組なら結び先の線）。
+    #: 足すだけの欄（「どの確かめで効いているか」を引く :func:`effective_verifications` が読む）。
+    targets_of: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def answerable(self) -> frozenset[str]:
@@ -870,4 +880,185 @@ def fold(
         checked_unplaceable=checked_unplaceable,
         placed_not_checked=placed_not_checked,
         bridges=bridges,
+        targets_of={pid: tuple(targets(by_id[pid])) for pid in sorted(supporting)},
     )
+
+
+# ---------------------------------------------------------------------------
+# 物ごとの「いま効いている 1 つ」の確かめ（外側へ添える種類。Step 6a）
+
+#: 外へ出す種類の値（camelCase）。記録の ``rec:kind`` の値との対応。``unverified`` は確かめなし。
+VERIFICATION_KIND_OF: Final[Mapping[str, str]] = {
+    KIND_SEEN_BY_PERSON: "seenByPerson",
+    KIND_DECIDED_BY_PERSON: "decidedByPerson",
+    KIND_PASSED_BY_RULE: "passedByRule",
+    KIND_FROM_HOME: "fromHome",
+}
+V_UNVERIFIED: Final[str] = "unverified"
+#: 外へ出す内訳の値。記録の ``rec:basis`` の値との対応。
+#: 前提としてだけ効く物の内訳は ``asPrerequisite``。
+VERIFICATION_BASIS_OF: Final[Mapping[str, str]] = {
+    BASIS_NO_FINGERPRINT: "noFingerprint",
+    BASIS_COLLAPSED: "collapsed",
+    BASIS_UNNAMED: "unnamed",
+    BASIS_SWEPT_BY_OTHER_TURN: "sweptByOtherTurn",
+    BASIS_NO_SCREEN: "noScreen",
+    BASIS_PRE_MODEL: "preModel",
+}
+V_AS_PREREQUISITE: Final[str] = "asPrerequisite"
+#: 確かめなしの内訳。置いた記録の ``rec:origin``（見立てが在れば見立て）から 4 つへ。
+#: ほかは ``unknown``。
+VERIFICATION_ORIGIN_OF: Final[Mapping[str, str]] = {
+    ORIGIN_MACHINE_ADDED: "machineAdded",
+    ORIGIN_UNREVIEWED_SOURCE: "unreviewedSource",
+    ORIGIN_BUILT_IN: "builtIn",
+}
+V_UNKNOWN: Final[str] = "unknown"
+V_ROLE_PERSON: Final[str] = "person"
+VERIFICATION_KIND_VALUES: Final[tuple[str, ...]] = (
+    "seenByPerson",
+    "decidedByPerson",
+    "passedByRule",
+    "fromHome",
+    V_UNVERIFIED,
+)
+VERIFICATION_BASIS_VALUES: Final[tuple[str, ...]] = (
+    "noFingerprint",
+    "collapsed",
+    "unnamed",
+    "sweptByOtherTurn",
+    "noScreen",
+    "preModel",
+    V_AS_PREREQUISITE,
+    "machineAdded",
+    "unreviewedSource",
+    "builtIn",
+    V_UNKNOWN,
+)
+VERIFICATION_ROLE_VALUES: Final[tuple[str, ...]] = (V_ROLE_PERSON, V_UNKNOWN)
+
+
+@dataclass(frozen=True)
+class Verification:
+    """物 1 つに添える、いま効いている 1 つの確かめ。値は外へ出す短い名前（camelCase）。
+
+    ``at`` は確かめた時刻（正規化済み）。分からなければ ``None``（欄ごと無し）。
+    ``role`` は確かめなしでは ``None``。``via_facts`` は、前提としてだけ効いている物
+    （内訳 ``asPrerequisite``）の、その前提を求めた事実の ID（外側に在る物を決められるよう、
+    候補を並べる）。
+    AI の名前・人の名前は持たない。
+    """
+
+    kind: str
+    basis: str | None = None
+    role: str | None = None
+    at: str | None = None
+    via_facts: tuple[str, ...] = ()
+
+
+def _verification_of(c: ConfirmationRecord) -> Verification:
+    at = normalize_time(c.confirmed_at)
+    role = V_ROLE_PERSON if c.by_kind == AGENT_PERSON else V_UNKNOWN
+    if c.era == ERA_PRE_MODEL:
+        # 型の前の物は、種類の欄が何であっても「人が決めた＋型の前」（人が見たと読めない）
+        kind, basis = "decidedByPerson", "preModel"
+    else:
+        kind = VERIFICATION_KIND_OF.get(c.kind, "decidedByPerson")
+        basis = None
+        if kind == "decidedByPerson":
+            basis = VERIFICATION_BASIS_OF.get(c.basis, V_UNKNOWN)
+    return Verification(
+        kind=kind, basis=basis, role=role, at=None if at == UNKNOWN_TIME else at
+    )
+
+
+def effective_verifications(
+    proposals: Iterable[ProposalRecord],
+    confirmations: Iterable[ConfirmationRecord],
+    placements: Iterable[PlacementRecord] = (),
+    resolutions: Iterable[ResolutionRecord] = (),
+    readings: Iterable[ReadingRecord] = (),
+    *,
+    folded: Folded | None = None,
+) -> dict[str, Verification]:
+    """事実の ID → 「いま効いている 1 つ」の確かめ（純粋な関数）。
+
+    確かめが効いている物と、置かれているが効いていない物だけを返す（どちらでもない物は含めない）。
+
+    * 自分の確かめで効いている: 支えている提案への確かめのうち、確かめた時刻が最後の物（同じ時刻は
+      ``_order_key`` の順）。種類・内訳・時刻。時期の印が ``pre-model`` なら「人が決めた＋型の前」
+    * 前提としてだけ効いている（``premise_only``）: 「人が決めた＋``asPrerequisite``」・時刻なし。
+      ``via_facts`` は、その前提を求めた事実（前提にしている確認済みの事実のうち、効いている確かめが
+      最後の物）。``role`` はその確かめの誰が
+    * 効いていないが置かれている・取り消した: ``unverified``。内訳は置いた記録の出どころ
+      （見立てが在れば見立て）を 4 つへ
+    * 時刻が分からない確かめ: ``at`` を ``None`` にする（写した時刻を代わりに入れない）
+    """
+    proposal_list = list(proposals)
+    confirmation_list = list(confirmations)
+    fd = folded or fold(proposal_list, confirmation_list, placements, resolutions, readings)
+    by_id = {p.id: p for p in proposal_list}
+    # 支えている提案ごとの、最後の確かめ（その提案が今支えているのは、この確かめ）
+    last: dict[str, ConfirmationRecord] = {}
+    for c in confirmation_list:
+        if (
+            c.state != STATE_SETTLED
+            or c.verb != VERB_CONFIRM
+            or c.on_fact
+            or c.target not in fd.targets_of
+        ):
+            continue
+        prev = last.get(c.target)
+        if prev is None or _order_key(c) > _order_key(prev):
+            last[c.target] = c
+
+    def latest(pids: Iterable[str]) -> str | None:
+        best: tuple[_OrderKey, str] | None = None
+        for pid in pids:
+            c = last.get(pid)
+            if c is None:
+                continue
+            key = _order_key(c)
+            if best is None or key > best[0]:
+                best = (key, pid)
+        return None if best is None else best[1]
+
+    # 事実 → 効かせている提案、前提の事実 → それを前提にして効いている提案（1 回の走査で引く表）。
+    # ``via`` の候補は、自分の確かめが効いている物（``own``＝取り下げた・置き換えられた・
+    # 確かめ直しが要る物を含まない）だけ。そういう物しか無い前提は ``via`` を持たない。
+    own = fd.checked - fd.premise_only
+    active = fd.confirmed - fd.needs_recheck
+    by_fact: dict[str, list[str]] = {}
+    by_premise: dict[str, list[str]] = {}
+    by_premise_own: dict[str, list[str]] = {}
+    for pid, tg in fd.targets_of.items():
+        for t in tg:
+            by_fact.setdefault(t, []).append(pid)
+        if any(t in active for t in tg):
+            for pre in by_id[pid].presupposes:
+                by_premise.setdefault(pre, []).append(pid)
+                if any(t in own for t in tg):
+                    by_premise_own.setdefault(pre, []).append(pid)
+
+    out: dict[str, Verification] = {}
+    for f in own:
+        pid = latest(by_fact.get(f, ()))
+        if pid is not None:
+            out[f] = _verification_of(last[pid])
+    for f in fd.premise_only:
+        pid = latest(by_premise_own.get(f, ())) or latest(by_premise.get(f, ()))
+        if pid is None:
+            continue
+        base = _verification_of(last[pid])
+        out[f] = Verification(
+            kind="decidedByPerson",
+            basis=V_AS_PREREQUISITE,
+            role=base.role,
+            at=None,
+            via_facts=tuple(t for t in fd.targets_of[pid] if t in own),
+        )
+    for f, origin in fd.placed_not_checked.items():
+        out[f] = Verification(
+            kind=V_UNVERIFIED, basis=VERIFICATION_ORIGIN_OF.get(origin, V_UNKNOWN)
+        )
+    return out

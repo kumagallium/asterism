@@ -254,6 +254,10 @@ def register_outer_routes(app: FastAPI, cfg: Settings, *, write_auth: list[Any])
                     if not graphs:
                         raise HTTPException(404, "no published data on this instance")
                     raise HTTPException(404, "unknown IRI")
+                # 確かめの種類（外側の確かめのグラフ）の行を添える。返事の順（上）は変えない
+                verification_ttl = await describe_mod.fetch_verification_turtle(reader, iri)
+                if verification_ttl:
+                    turtle = f"{turtle}\n{verification_ttl}"
                 return turtle_page(turtle)
             data = await describe_mod.fetch_description(reader, iri)
         except HTTPException:
@@ -324,6 +328,7 @@ def register_outer_routes(app: FastAPI, cfg: Settings, *, write_auth: list[Any])
                 if exc.not_ready:
                     return html_page(describe_mod.render_not_ready(lang=page_lang), 503)
                 return html_page(describe_mod.render_upstream_error(lang=page_lang), 502)
+        verification = await describe_mod.fetch_verification(reader, iri)
         return html_page(
             describe_mod.render_html(
                 iri,
@@ -332,6 +337,7 @@ def register_outer_routes(app: FastAPI, cfg: Settings, *, write_auth: list[Any])
                 graph_info=_graph_display(list(data["graphs"]), page_lang),
                 iri_base=cfg.iri_base,
                 moved_from=moved_from,
+                verification=verification,
             )
         )
 
