@@ -751,9 +751,13 @@ def test_api_install_and_delete_go_through_the_write_gate(
         assert spawn.calls == []
 
         headers = {"X-Asterism-Token": _TOKEN}
+        # 途中の段（installing）を時機で捕まえず、検査が合図を出すまで最初の段で止める
+        spawn.hold_first = threading.Event()
         res = client.post("/api/pdf-runtime/install", headers=headers)
         assert res.status_code == 200
         assert res.json()["state"] == "installing"
+        assert client.get("/api/pdf-runtime", headers=_KEY).json()["state"] == "installing"
+        spawn.hold_first.set()
         rt.join(10)
         assert client.get("/api/pdf-runtime", headers=_KEY).json()["state"] == "ready"
 
@@ -963,6 +967,8 @@ def test_install_during_startup_cleanup_waits_instead_of_being_dropped(
         real(self)
 
     monkeypatch.setattr(PdfRuntime, "_remove_partial_quiet", slow)
+    # 途中の段（installing）を時機で捕まえず、検査が合図を出すまで最初の段で止める
+    spawn.hold_first = threading.Event()
     rt.startup()
     results: list[dict[str, Any]] = []
     t = threading.Thread(target=lambda: results.append(rt.install()))
@@ -972,8 +978,10 @@ def test_install_during_startup_cleanup_waits_instead_of_being_dropped(
     assert spawn.calls == []
     gate.set()
     t.join(10)
-    rt.join(10)
     assert results[0]["state"] == "installing"
+    assert rt.status()["state"] == "installing"  # 合図を出すまで先へ進まない
+    spawn.hold_first.set()
+    rt.join(10)
     assert rt.status()["state"] == "ready"
     assert "venv" in spawn.stages()
 
