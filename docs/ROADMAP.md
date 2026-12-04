@@ -105,6 +105,7 @@
 
 ## 更新 log
 
+- 2026-12-04: **検査の rdflib の作り物を、rdflib のどの版でも動く形に（検査だけ・patch・branch `fix/rdflib-default-graph-test`）**。rdflib 7.3.0 から `Dataset().update("INSERT DATA { 三つ組 }")` が ValueError になる（上流の不具合 RDFLib/rdflib#2019・直しの PR #3755 は未リリース）。`test_store_role.py` の作り物は、更新の間だけ既定のグラフを Dataset の既定のグラフにする。製品のコードは rdflib の Dataset へ既定のグラフで書かない（mcp の `agent_cli` が TriG を読むだけ）。上限は付けない（製品が使い CI が試している版を変えない）。**名前を付けた差**: デスクトップの束ね（`desktop/scripts/bundle-backend.sh`）は lock なしの `uv pip install` で、出す時点の最新の依存が入る。上流の版で動きが変わると、試していない組み合わせが配られうる（扱いは未定）。
 - 2026-12-03: **api の CI の検査を 2 段に（並べる段と、時間で判定する検査を単独で走らせる段）**（branch `ci/api-tests-parallel`・patch）。1 本で 73 分（#901）かかり、ジョブの上限 75 分に迫っていた。1 段目は pytest-xdist で 4 並び（ファイル単位）、2 段目は印 `timing` の 114 件を並べずに。手元で 47 分 → 12.4 分＋2.0 分（CPU を混ませた形で 16.8 分＋2.6 分）。
 - 2026-12-03: **殻が止める物の判定の残り 2 つ（patch・branch `fix/shell-start-time`）**。印に殻の起動時刻を書き、殻の PID が使い回されても孤児と見分ける。自分の子のゾンビは `waitpid` で回収してから生死を見る。ADR §17.13・§17.14 #32。
 - 2026-12-03: **検査のあとに溜まるスレッドを直した（検査の後始末・patch・branch `fix/close-reader-threads`）**。api の 6 ファイルを流したあとに `outer-door-parse-*` が 36 本・`pdf-runtime-watch` が 11 本残っていた。**製品は閉じている**（本物の `asterism-api`／`asterism-local` を起こして問いを投げ、SIGTERM／SIGINT で終えると、読み専用の子は残らず、終わり切るまでの時間も問いを投げない場合の約 1.5 倍＝0.2 秒台）。残していたのは検査だけ: `test_outer_door.py` が、アプリ（lifespan）で戸口を閉じない `FastAPI` を組んでいた（`make_app` ほか 3 か所）・`test_pdf_runtime.py` の替え玉のサイドカーを止めていなかった。どちらも検査の終わりで止める形に直し、`test_outer_door_close.py` で「組んで終えたあと、スレッドと子が 0」「本物のアプリを SIGTERM で終えると子が残らず、基準との比で速い」を固定した。
