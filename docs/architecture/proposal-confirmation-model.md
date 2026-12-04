@@ -787,6 +787,10 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 検査: `api/tests/test_outer_startup_gate.py`（再試行: 人の操作なしで開く・間隔が伸びて上限で止まり試行が重くならない・手の合わせで止まる・終了で残らない。ハブを外す途中・公開し直しの途中で落とした姿から作り直し、起動の直後から `/describe` を見続け、合わせが終わるまでの答えが 503 か正しい値＝偽の 404・古い 200 が 0 回。窓を見えるようにするため起動の合わせを 0.8 秒遅らせる）。
 
+### 13.12 線の写しの名前空間の取り違えを直した（v0.78.0 から入っていた不具合）
+
+`outer_mirror.XW` が `…/crosswalk/vocab#`（実際の線の語は `…/crosswalk/ontology#`・`crosswalk.XW`）だったため、`alignment_where` の「端点が除く語か」の条件が一度も当たらず、端点が取り下げ・未公開・削除のデータセットの語である線でも、線のノードの来歴の行（`xw:reason`・`xw:batch`・`xw:draftedBy`・`xw:alignRelation`・`prov:endedAtTime`・端点の種類など。目的語が除く語でない行）が外側へ写っていた（線の三つ組と、端点を目的語に持つ行は元々載らなかった）。`XW` を `crosswalk.XW` から引く 1 か所にし、既に漏れた行は、起動（`ensure_built` の深い合わせ）か次の合わせで自動に外れる（検査: `ingest/tests/test_outer_alignment_namespace.py`）。
+
 ## 14. 外側の口を、外側のストアへ付け替える（Step 4b）
 
 外側の口（`/outer/query`・`POST /api/sparql`・`GET /describe`・アプリ内 `/mcp` の読む道具・持ち帰りの束・togomcp の配り物・単体の MCP）は、**外側のストアだけを、読むだけの戸口越しに**読む。内側へは読みに行かない。実装は `api/src/asterism_api/outer_door.py`（戸口）・`outer_routes.py`（`/api/sparql`・`/describe`）・`inbox_routes.py`（提案を届ける口）。

@@ -43,7 +43,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
 
-from asterism import outer_marks, records, retired_ids, substrate
+from asterism import crosswalk, outer_marks, records, retired_ids, substrate
 from asterism import record_ticket as _rt
 from asterism.store_copy import OuterStoreWriter
 from asterism.store_outer import OuterStore
@@ -77,7 +77,8 @@ DEFAULT_GRAPH_NAME: Final[str] = "(default graph)"
 DEFAULT_CHUNK: Final[int] = 50_000
 #: 小さいグラフの上限（これを超えるグラフは「小さい」扱いにしない＝仮経由で写さない）。
 KN_REVIEW_STATE: Final[str] = "https://kumagallium.github.io/asterism/vocab/knowledge#reviewState"
-XW: Final[str] = "https://kumagallium.github.io/asterism/crosswalk/vocab#"
+#: 線の語の名前空間。実際に書かれる語（``crosswalk.XW``）と同じ物を 1 か所から引く（二重に持たない）。
+XW: Final[str] = crosswalk.XW
 
 _BNODE_SAFE = re.compile(r"[^A-Za-z0-9]")
 #: 旗のグラフの主語のうち、ハブの鍵（``canonical/crosswalk`` と ``canonical/crosswalk/<視点>``）を除く条件。
