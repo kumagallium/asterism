@@ -37,7 +37,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from asterism import outer_errors, retired_ids, substrate, verification_graph
+from asterism import crosswalk, outer_errors, retired_ids, substrate, verification_graph
 
 __all__ = [
     "ID_MOVED_PREDICATE",
@@ -60,6 +60,7 @@ __all__ = [
     "shared_terms_label",
     "turtle_queries",
     "verification_sentence",
+    "verification_sentence_html",
 ]
 
 # Bounded by design: a huge entity (a curve with thousands of points pointing
@@ -461,7 +462,43 @@ async def fetch_verification(client: Any, iri: str) -> dict[str, Any] | None:
             out["labels"].setdefault(out[key], []).append(
                 {"value": r["l"]["value"], "lang": r["l"].get("xml:lang", "") or ""}
             )
-    return out if "kind" in out else None
+    if "kind" not in out:
+        return None
+    via = out.pop("via", None)
+    if via:
+        link = await _via_names(client, via)
+        if link:
+            out["via_link"] = {"iri": via, "names": link}
+    return out
+
+
+async def _via_names(client: Any, via: str) -> dict[str, dict[str, list[dict[str, str]]]] | None:
+    """前提を求めた物の名前の元（線なら線自身と両端の label。線でなければその物の label）。"""
+    if not valid_iri(via):
+        return None
+    g_align = _ref(substrate.ALIGNMENT_GRAPH)
+    try:
+        ends = _rows(
+            await client.sparql_select(
+                f"SELECT ?s ?t WHERE {{ GRAPH {g_align} {{ OPTIONAL {{ {_ref(via)} <{_XW_SOURCE}> ?s }} "
+                f"OPTIONAL {{ {_ref(via)} <{_XW_TARGET}> ?t }} }} }} LIMIT 1"
+            )
+        )
+        terms = [via]
+        e = ends[0] if ends else {}
+        end_iris = [e[k]["value"] for k in ("s", "t") if k in e and e[k]["type"] == "uri"]
+        end_iris = [x for x in end_iris if valid_iri(x)]
+        terms += end_iris
+        scoped = getattr(client, "scoped", False) is True
+        graphs = None if scoped else [*await describe_graphs(client), substrate.ALIGNMENT_GRAPH]
+        labels: dict[str, list[dict[str, str]]] = {}
+        for row in _rows(await client.sparql_select(label_query(terms, graphs))):
+            labels.setdefault(row["t"]["value"], []).append(
+                {"value": row["l"]["value"], "lang": row["l"].get("xml:lang", "") or ""}
+            )
+    except Exception:
+        return None
+    return {"labels": labels, "ends": end_iris if len(end_iris) == 2 else []}  # type: ignore[dict-item]
 
 
 async def fetch_verification_turtle(client: Any, iri: str) -> str:
@@ -483,7 +520,45 @@ async def fetch_verification_turtle(client: Any, iri: str) -> str:
         return ""
 
 
-def verification_sentence(v: dict[str, Any], lang: str = "ja") -> str:
+_XW_SOURCE = crosswalk.XW + "alignSource"
+_XW_TARGET = crosswalk.XW + "alignTarget"
+
+
+def _via_phrase(v: dict[str, Any], lang: str) -> tuple[str, str] | None:
+    """前提を求めた物の（名前, リンク先の IRI）。名前が引けなければ ``None``（IRI・ハッシュは文に出さない）。
+
+    線は表示名（label）があればそれ。無ければ両端の名前で「〈端〉と〈端〉の線」。線でない主語はその物の表示名。"""
+    link = v.get("via_link")
+    if not link:
+        return None
+    labels = link["names"]["labels"]
+    iri = link["iri"]
+    own = _pick_label(labels.get(iri), lang)
+    if own:
+        name = own
+    else:
+        ends = link["names"]["ends"]
+        names = [_pick_label(labels.get(x), lang) for x in ends]
+        if len(names) != 2 or not all(names):
+            return None
+        name = f"{names[0]} と {names[1]} の線" if lang == "ja" else f"line between {names[0]} and {names[1]}"
+    return name, iri
+
+
+def verification_sentence_html(v: dict[str, Any], lang: str = "ja") -> str:
+    """``verification_sentence`` の HTML 版。前提を求めた物の名前を、その物の ``/describe`` へのリンクにする。"""
+    phrase = _via_phrase(v, lang)
+    if not phrase:
+        return html.escape(verification_sentence(v, lang))
+    name, via_iri = phrase
+    href = html.escape(_urlquote(via_iri), quote=True)
+    a = f'<a href="/describe?iri={href}&amp;lang={html.escape(canon_lang(lang), quote=True)}">{html.escape(name)}</a>'
+    marker = "\x00"
+    text = html.escape(verification_sentence(v, lang, _via_marker=marker))
+    return text.replace(html.escape(marker), a)
+
+
+def verification_sentence(v: dict[str, Any], lang: str = "ja", *, _via_marker: str | None = None) -> str:
     """確かめの 1 行の文（文は値の label を使う）。例「人が見て確かめた（2026-12-01）」「確かめなし（機械が足した）」。"""
 
     def label(name: str) -> str:
@@ -497,6 +572,12 @@ def verification_sentence(v: dict[str, Any], lang: str = "ja") -> str:
         inner.append(label(v["basis"]))
     if v.get("at"):
         inner.append(v["at"][:10])
+    if _via_marker is not None:
+        phrase = _via_phrase(v, lang)
+        if phrase:
+            inner.append(f"{_via_marker}の前提として" if lang == "ja" else f"as a prerequisite of {_via_marker}")
+    elif (phrase := _via_phrase(v, lang)) is not None:
+        inner.append(f"{phrase[0]}の前提として" if lang == "ja" else f"as a prerequisite of {phrase[0]}")
     head = label(v["kind"])
     as_of = str(v.get("as_of") or "")[:16].replace("T", " ")
     if lang == "ja":
@@ -880,7 +961,7 @@ def render_html(
     # 確かめの種類（外側の確かめのグラフに在るときだけ。1 行の文）
     if verification:
         chips_html += (
-            f'<p class="meta verification">{html.escape(verification_sentence(verification, lang))}</p>'
+            f'<p class="meta verification">{verification_sentence_html(verification, lang)}</p>'
         )
 
     show_source = any(
