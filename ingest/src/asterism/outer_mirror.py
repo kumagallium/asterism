@@ -43,7 +43,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any, Final, Protocol
 
-from asterism import outer_marks, records, retired_ids, substrate
+from asterism import outer_marks, records, retired_ids, substrate, verification_graph
 from asterism import record_ticket as _rt
 from asterism.store_copy import OuterStoreWriter
 from asterism.store_outer import OuterStore
@@ -78,6 +78,7 @@ DEFAULT_CHUNK: Final[int] = 50_000
 #: 小さいグラフの上限（これを超えるグラフは「小さい」扱いにしない＝仮経由で写さない）。
 KN_REVIEW_STATE: Final[str] = "https://kumagallium.github.io/asterism/vocab/knowledge#reviewState"
 XW: Final[str] = "https://kumagallium.github.io/asterism/crosswalk/vocab#"
+_RDF_TYPE: Final[str] = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
 
 _BNODE_SAFE = re.compile(r"[^A-Za-z0-9]")
 #: 旗のグラフの主語のうち、ハブの鍵（``canonical/crosswalk`` と ``canonical/crosswalk/<視点>``）を除く条件。
@@ -265,6 +266,37 @@ class DropUnconfirmed(RowSelector):
         )
 
 
+def _as_of_of(rows: list[Row]) -> str | None:
+    """作った行から、グラフ自身の ``asOf`` の値を取り出す（外側へ書いた値を控えるため）。"""
+    subj, pred = f"<{verification_graph.GRAPH}>", f"<{verification_graph.AS_OF}>"
+    for s_, p_, o_ in rows:
+        if s_ == subj and p_ == pred:
+            return o_.split('"')[1] if o_.startswith('"') else None
+    return None
+
+
+def _parse_generation(text: str) -> dict[str, int]:
+    """記録の世代（``種類=行数,…``）を辞書にする。読めない部分は飛ばす。"""
+    out: dict[str, int] = {}
+    for part in text.split(","):
+        k, _, v = part.partition("=")
+        if k and v.isdigit():
+            out[k] = int(v)
+    return out
+
+
+def _unreviewed_subjects_query(graphs: list[str], *, ask: bool = False) -> str | None:
+    """版に在る ``kn:reviewState`` が ``verified`` でない主語（IRI）を読む問い。版が無ければ ``None``。"""
+    if not graphs:
+        return None
+    vals = " ".join(f"<{g}>" for g in graphs)
+    body = (
+        f"VALUES ?g {{ {vals} }} GRAPH ?g {{ ?s <{KN_REVIEW_STATE}> ?rs }} "
+        'FILTER(isIRI(?s) && STR(?rs) != "verified")'
+    )
+    return f"ASK {{ {body} }}" if ask else f"SELECT DISTINCT ?s WHERE {{ {body} }}"
+
+
 def w2_query(graphs: Iterable[str]) -> str | None:
     """外側に在る未確認の行（知っている違反 W2）を数える問い。版が無ければ ``None``。"""
     gs = list(graphs)
@@ -304,9 +336,16 @@ class Plan:
     hubs: list[str] = field(default_factory=list)
     smalls: dict[str, SmallSpec] = field(default_factory=dict)
     published_ids: list[str] = field(default_factory=list)
+    #: 確かめの種類を添えるグラフ（Step 6a）。ハブと同じ「遅れてよい物」で、合わせの中では作らず、
+    #: 裏の仕事（:meth:`OuterMirror.schedule_verification`）で作る。``smalls`` には入れない。
+    verification: SmallSpec | None = None
+    #: その在るべき姿を作る元の記録の署名（記録の世代）
+    verification_generation: str = ""
 
     def expected_graphs(self) -> set[str]:
         out = set(self.versions) | set(self.smalls) | set(self.hubs)
+        if self.verification is not None:
+            out.add(self.verification.graph)
         out |= {
             substrate.CONTROL_GRAPH_IRI,
             STORE_ROLE_GRAPH,
@@ -511,6 +550,31 @@ class OuterMirror:
         #: 全部を作る試みが失敗したら、次の試みまで空ける秒（試験で変えられる）
         self.build_retry_s = 60.0
         self._build_failed_at: float | None = None
+        #: 確かめのグラフを作ったとき、関係の目録で向きが分からず確かめを添えられなかった線の数（直近）
+        self.verification_skipped_lines = 0
+        #: 確かめのグラフの裏の仕事（寄せる: 走っている間の要求は 1 回にまとめる）
+        self._verif_task: asyncio.Task[None] | None = None
+        self._verif_again = False
+        #: まだ反映していない最初の要求の時刻（``time.monotonic``）。反映できたら ``None``
+        self._verif_requested_at: float | None = None
+        self._verif_failed_at: float | None = None
+        #: 直近の失敗の区分（型の名前だけ）。``/health`` に出す
+        self.verification_error: str | None = None
+        #: 失敗したあと、書き込みをきっかけにした作り直しを間引く秒（深い合わせは間引かない）
+        self.verif_retry_s = 5.0
+        #: 失敗が続くとき、間を倍々に空ける上限（秒）。成功で戻す
+        self.verif_retry_max_s = 600.0
+        self._verif_failures = 0
+        #: ``/health`` が外側・内側へ打つ読みの上限（秒）
+        self.health_read_timeout_s = 1.0
+        #: 外側の確かめのグラフの as-of・世代（裏の仕事が書いたときに控える。``/health`` は外側を読まない）
+        self._verif_built: tuple[str | None, dict[str, int]] | None = None
+        self._verif_probed = False
+        #: 外す向きが確かめのグラフを触るたびに進める数（世代）。裏の仕事は、読む前と書く直前の数が
+        #: 違えば、古い読みで外した主語の行を戻さないよう、書かずにやり直す
+        self._verif_gen = 0
+        #: 間引いた要求を、間引きが明けたあとに 1 回拾う呼び出し
+        self._verif_timer: asyncio.TimerHandle | None = None
         self.last_error: str | None = None
         self.last_sync: dict[str, Any] | None = None
         #: 消えた ID の控えの書き手（api が、秘密と内側の書き手を持って渡す。写す役そのものは内側へ書かない）。
@@ -643,6 +707,8 @@ class OuterMirror:
                 p.smalls[mv] = SmallSpec(
                     mv, "moved", self._moved_fetch(mv, set(p.versions)), moved_scope
                 )
+        # 確かめの種類を添える小さいグラフ（内側の記録から作る。内側には別に置かない）
+        await self._plan_verification(p, align_scope, marks)
         # 消えた ID の控え（内側が正・外側はその写し。回ごとのグラフを、そのまま在るべき姿に載せる）
         for rg in await _graph_names_with_prefix(inner, retired_ids.RETIRED_RUN_BASE):
             if await _has_triples(inner, rg):
@@ -654,6 +720,175 @@ class OuterMirror:
             if g in p.hubs:
                 p.hubs.remove(g)
         return p
+
+    # -- 確かめの種類を添えるグラフ（Step 6a） -----------------------------------------------
+
+    async def _records_signature(self) -> str | None:
+        """記録のグラフの署名（種類ごとの行の数）。記録が無ければ ``None``。
+
+        記録は外側へ写す物ではなく、印（``outer-marks``）も持たない。確かめの写しが記録の変化に遅れを
+        見分けられるよう、記録の姿の署名を ``SmallSpec.scope`` に入れる。記録は足すだけ（書きかけ
+        ``pending`` を確定するときは確定の数が増える）なので、数で変化が分かる。全行の走査はしない
+        （述語・値を決めた範囲の読みだけ。記録が 10 万件でも軽い）。型の行が 1 つも無ければ
+        （型の無い行だけの物は）記録でない。"""
+        R = records.rec
+        rdf_t = f"<{_RDF_TYPE}>"
+        groups = (
+            ("proposal", f"?x {rdf_t} <{R(records.CLASS_PROPOSAL)}>"),
+            ("confirmation", f"?x {rdf_t} <{R(records.CLASS_CONFIRMATION)}>"),
+            ("placement", f"?x {rdf_t} <{R(records.CLASS_PLACEMENT)}>"),
+            ("resolution", f"?x {rdf_t} <{R(records.CLASS_RESOLUTION)}>"),
+            ("reading", f"?x {rdf_t} <{R(records.CLASS_ORIGIN_READING)}>"),
+            ("settled", f'?x <{R("state")}> "{records.STATE_SETTLED}"'),
+        )
+        union = " UNION ".join(f'{{ {pat} BIND("{k}" AS ?k) }}' for k, pat in groups)
+        data = await self.inner.sparql_select(
+            f"SELECT ?k (COUNT(*) AS ?n) WHERE {{ GRAPH <{records.RECORDS_GRAPH}> {{ {union} }} }} "
+            "GROUP BY ?k"
+        )
+        counts = {b["k"]["value"]: int(b["n"]["value"]) for b in _bindings(data)}
+        if not any(counts.get(k, 0) for k, _ in groups[:5]):
+            return None
+        return ",".join(f"{k}={counts.get(k, 0)}" for k, _ in groups)
+
+    async def _plan_verification(self, p: Plan, align_scope: str, marks: dict[str, str]) -> None:
+        """確かめのグラフを在るべき姿に載せる。記録が無く、確認済みでない束の行も無ければ載せない。
+
+        在るべき行は、ほかのグラフの姿（外側に在る線・版・用語）にも依るので、署名に入れて遅れを見分ける。
+        """
+        inner = self.inner
+        sig = await self._records_signature()
+        versions = dict(p.versions)
+        unrev_q = _unreviewed_subjects_query(sorted(versions), ask=True)
+        has_unreviewed = bool(unrev_q) and await _ask(inner, unrev_q or "")
+        if sig is None and not has_unreviewed:
+            return
+        scope = _sha(
+            [
+                "rec:" + (sig or ""),
+                "align:" + align_scope,
+                *[
+                    f"m:{g}:{marks.get(g, '')}"
+                    for g in (
+                        substrate.SHARED_VOCAB_GRAPH,
+                        substrate.RELATION_CATALOG_GRAPH,
+                        substrate.ALIGNMENT_GRAPH,
+                    )
+                ],
+                *[f"v:{g}:{versions[g]}:{marks.get(g, '')}" for g in sorted(versions)],
+            ]
+        )
+
+        async def _fetch() -> list[Row]:
+            return await self._verification_rows(versions, sig or "")
+
+        p.verification = SmallSpec(verification_graph.GRAPH, "verification", _fetch, scope)
+        p.verification_generation = sig or ""
+
+    def _verification_full_scope(
+        self,
+        plan: Plan,
+        synced: dict[str, dict[str, str]],
+        ctl: dict[str, str | None],
+    ) -> str:
+        """確かめのグラフの署名。内側の姿（``plan.verification.scope``）に、外側に写した線・版・語彙・
+        目録の控えを足す。作りは「いま外側に在る物」から読むので、外側が追いついたら署名が変わり、
+        作り直しが頼まれる（順を、写す役が先・確かめが後で保つ）。"""
+        from asterism import relation_catalog
+
+        assert plan.verification is not None
+        # 外側の旗（公開と言う版の一覧）と、関係の目録の世代（人が足した関係の読み込みで、線に行が付くか
+        # が変わる）も入れる
+        parts = [
+            plan.verification.scope,
+            "ctl:" + ",".join(f"{k}>{v or ''}" for k, v in sorted(ctl.items())),
+            f"relgen:{relation_catalog.generation()}",
+        ]
+        for g in (
+            substrate.ALIGNMENT_GRAPH,
+            substrate.SHARED_VOCAB_GRAPH,
+            substrate.RELATION_CATALOG_GRAPH,
+            *sorted(plan.versions),
+        ):
+            parts.append(g + "=" + ",".join(f"{k}:{v}" for k, v in sorted(synced.get(g, {}).items())))
+        return _sha(parts)
+
+    async def _verification_lag(self, plan: Plan) -> bool:
+        """確かめのグラフが遅れているか（外側に無い・控えが無い・署名が違う）。"""
+        if plan.verification is None:
+            return False
+        g = plan.verification.graph
+        synced = await self._synced()
+        rec_v = synced.get(g, {})
+        return (
+            g not in await self._outer_graph_names()
+            or not rec_v
+            or rec_v.get(SYNCED_SCOPE, "")
+            != self._verification_full_scope(plan, synced, await self._outer_control())
+        )
+
+    async def _verification_rows(self, versions: dict[str, str], generation: str) -> list[Row]:
+        """確かめのグラフの在るべき行。記録から「いま効いている 1 つ」を決め、外側に在る主語（線のノード・
+        用語・版・関係の目録の項目）へ付ける。知識の束の写しの確認済みでない行は「確かめなし」。
+
+        **外側へは何も書かない**（確かめのグラフ以外を書くのは合わせの役）。いま外側に在る線・版・用語から作り、
+        あとで外側が変われば署名（``_verification_full_scope``）が変わって作り直しが頼まれる。
+
+        線のノードは、**外側の線のグラフ**から読む（外側に在る線だけに添える。線のグラフを先に写すので、
+        合わせの中で外側は先に揃う）。内側の線のグラフを範囲の絞り込みつきで読むと、語の数 × 内側全体の
+        走査になり遅い（``alignment_where``）ので使わない。"""
+        from asterism import record_store, relation_catalog
+
+        inner = self.inner
+        verifications, as_of = await record_store.load_verifications(inner)
+        subject_of: dict[str, str] = {}
+        # 線のノード: 端点・関係から、記録の線の事実の ID を作る（関係の目録の向きで）
+        rows = await _select_rows(
+            self.outer,
+            f"SELECT ?s ?p ?o WHERE {{ GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?s ?p ?o "
+            f"FILTER(?p IN (<{XW}alignSource>, <{XW}alignTarget>, <{XW}alignRelation>)) }} }}",
+        )
+        ends: dict[str, dict[str, str]] = {}
+        for s_, p_, o_ in rows:
+            ends.setdefault(s_.strip("<>"), {})[p_.strip("<>")] = o_.strip("<>").strip('"')
+        known = relation_catalog.align_relations()
+        symmetric = relation_catalog.symmetric_predicates()
+        skipped = 0
+        for node, d in ends.items():
+            src, tgt, rel = d.get(XW + "alignSource"), d.get(XW + "alignTarget"), d.get(XW + "alignRelation")
+            if not (src and tgt and rel):
+                skipped += 1
+                continue
+            if rel not in known:  # 関係の目録で向きが分からない線は、添えずに数える
+                skipped += 1
+                continue
+            fid = records.line_fact_id(src, rel, tgt, directionless=rel in symmetric)
+            subject_of[fid] = node
+        self.verification_skipped_lines = skipped
+        if skipped:
+            logger.info("outer mirror: %d lines without a known direction got no verification", skipped)
+        # 用語（共通の語彙）・関係の目録の項目
+        # （外側に在る物から読む。裏の仕事は外側へ何も書かず、いま外側に在る物から作る）
+        for kind in (_rt.KIND_TERMS, _rt.KIND_CATALOG):
+            for fid, ref in (await record_store.read_store_facts(self.outer, kind)).items():
+                subject_of[fid] = ref.parts[0]
+        # 版の名前（記録の版の事実は、データセットと版のグラフ）。外側に在る版だけ
+        # （旗が外側で公開と言い、本体も外側に在る版だけ。外す向きが外した版を、ここで戻さない）
+        outer_names = await self._outer_graph_names()
+        live = {lg or key for key, lg in (await self._outer_control()).items()}
+        versions = {g: k for g, k in versions.items() if g in outer_names and g in live}
+        for vg, key in versions.items():
+            did = substrate.dataset_id_of_key(key)
+            if did is not None:
+                subject_of[_rt.design_fact(did, vg).id] = vg
+        # 知識の束の写し: 確認済みでない（``verified`` でない）行の主語
+        q = _unreviewed_subjects_query(sorted(versions))
+        unreviewed: list[str] = []
+        if q:
+            unreviewed = [b["s"]["value"] for b in _bindings(await self.outer.sparql_select(q))]
+        return verification_graph.build_rows(
+            verifications, subject_of, unreviewed, as_of=as_of, generation=generation
+        )
 
     def _whole(self, graph: str, kind: str) -> SmallSpec:
         inner = self.inner
@@ -721,12 +956,17 @@ class OuterMirror:
 
     # -- 食い違いと遅れ -------------------------------------------------------------------
 
-    async def check(self, *, deep: bool = True, plan: Plan | None = None) -> dict[str, Any]:
+    async def check(
+        self, *, deep: bool = True, plan: Plan | None = None, verification_deep: bool | None = None
+    ) -> dict[str, Any]:
         """グラフごとに、在るべきか・在るか・文の数（内側と外側）・印の差を返す。
 
         * 食い違い（0 でなければならない）: 在るべきでないグラフが外側に在る／在るべきグラフが
           （控えが在るのに）無い／印が同じなのに文の数が違う
         * 遅れ（数えて見せる）: 印が違う・指紋が違う・まだ写していない
+
+        確かめのグラフは、深い検査では作るはずの行と外側の行の指紋を比べる（``verification_deep``
+        で切り替え。合わせの内側の検査は、強い要求で裏が作り直すので比べない）。
         """
         plan = plan or await self.plan()
         names = await self._outer_graph_names()
@@ -787,6 +1027,38 @@ class OuterMirror:
                 add(g, spec.kind, "ok" if want == have else "lag", present=True)
             else:
                 add(g, spec.kind, "ok", present=True)
+        # 確かめのグラフ: 「遅れてよい物」（ハブと同じ）。作るのは裏の仕事で、ここでは遅れを数えるだけ。
+        # 全部を作り直す重い読みはしない（署名の違いで見る）
+        if plan.verification is not None:
+            vg_ = plan.verification.graph
+            rec_v = synced.get(vg_, {})
+            present_v = vg_ in names
+            lag_v = (
+                not present_v
+                or not rec_v
+                or rec_v.get(SYNCED_SCOPE, "")
+                != self._verification_full_scope(plan, synced, await self._outer_control())
+            )
+            state_v = "lag" if lag_v else "ok"
+            if (deep if verification_deep is None else verification_deep) and not lag_v:
+                # 署名が同じでも、外側の行が壊れていれば見つける（作るはずの行と外側の行の指紋）
+                want_v = fingerprint(await plan.verification.fetch())
+                have_v = fingerprint(
+                    await _select_rows(
+                        self.outer, f"SELECT ?s ?p ?o WHERE {{ GRAPH <{vg_}> {{ ?s ?p ?o }} }}"
+                    )
+                )
+                if want_v != have_v:
+                    if self._verif_task is not None and not self._verif_task.done():
+                        state_v = "lag"  # 裏で作っている最中の違いは、食い違いでなく遅れ
+                    else:
+                        state_v = "mismatch"
+                        mismatch += 1
+            # 遅れは ``lag`` の数に入れない（作っている最中は遅れて見える。遅れは ``verification_lag``
+            # と ``/health`` の ``outer_verification`` が言う）。食い違いは数える
+            rows.append(
+                {"graph": vg_, "kind": "verification", "state": state_v, "present": present_v}
+            )
         # 旗
         out_ctl = await self._outer_control()
         # 新しい版がまだ外側に写せていない間は、旗は外側の前の版を指して残る（遅れは、その新しい版の行で数える）
@@ -845,6 +1117,10 @@ class OuterMirror:
             "skipped": [r for r in rows if r["state"] == "skipped"],
             "mismatch": mismatch,
             "lag": lag,
+            #: 確かめのグラフの遅れ（裏で作る「遅れてよい物」。``lag`` には入れない）
+            "verification_lag": any(
+                r["kind"] == "verification" and r["state"] == "lag" for r in rows
+            ),
             "leaks": leaks,
             #: 消し残り: 旗が無いのに外側に残っている版の本体（読み範囲には入らない・次の合わせが消す）
             "leftover_bodies": sorted(
@@ -1049,9 +1325,255 @@ class OuterMirror:
                 await self._release_pending()
                 return
 
+    # -- 確かめのグラフを裏で作る（Step 6a） ---------------------------------------------------
+
+    def _verification_prune_update(
+        self, *, dataset_id: str | None = None, remaining_versions: list[str] | None = None
+    ) -> str:
+        """外す向き（外側が先）の更新に添える、確かめの行を外す文。外した主語に確かめの行を残さない
+        （外側に無い物の確かめを、作り直しまで見せない）。外側の他のグラフを探る問いは、明示した
+        グラフだけ（主語を決めた小さい問い）。``dataset_id`` が在れば、その版の名前の行も外す。
+        ``remaining_versions`` が在れば、確認済みでない束の行のうち、残る版に無い主語の行も外す。"""
+        from asterism import relation_store, shared_vocab
+
+        v = verification_graph.GRAPH
+        align_res = "https://kumagallium.github.io/asterism/crosswalk/resource/alignment/"
+
+        def gone(prefix: str, exists: str) -> str:
+            return (
+                f"DELETE {{ GRAPH <{v}> {{ ?s ?p ?o }} }} WHERE {{ GRAPH <{v}> {{ ?s ?p ?o }} "
+                f'FILTER(STRSTARTS(STR(?s), "{prefix}")) FILTER NOT EXISTS {{ {exists} }} }}'
+            )
+
+        stmts = [
+            gone(align_res, f"GRAPH <{substrate.ALIGNMENT_GRAPH}> {{ ?s a <{XW}Alignment> }}"),
+            gone(shared_vocab.SV, f"GRAPH <{substrate.SHARED_VOCAB_GRAPH}> {{ ?s ?p2 ?o2 }}"),
+            gone(
+                str(relation_store.CATALOG_NS),
+                f"GRAPH <{substrate.RELATION_CATALOG_GRAPH}> {{ ?s ?p2 ?o2 }}",
+            ),
+        ]
+        if dataset_id is not None:
+            key = substrate.canonical_graph_iri(dataset_id)
+            stmts.append(
+                f"DELETE {{ GRAPH <{v}> {{ ?s ?p ?o }} }} WHERE {{ GRAPH <{v}> {{ ?s ?p ?o }} "
+                f'FILTER(?s = <{key}> || STRSTARTS(STR(?s), "{key}/")) }}'
+            )
+        if remaining_versions is not None:
+            vals = " ".join(f"<{g}>" for g in remaining_versions)
+            in_remaining = (
+                f"VALUES ?vg_ {{ {vals} }} GRAPH ?vg_ {{ ?s <{KN_REVIEW_STATE}> ?rs_ }}"
+                if vals
+                else "FILTER(false)"
+            )
+            stmts.append(
+                f"DELETE {{ GRAPH <{v}> {{ ?s ?p ?o }} }} WHERE {{ GRAPH <{v}> {{ ?s ?p ?o }} "
+                f"FILTER(?s != <{v}> && !STRSTARTS(STR(?s), \"{verification_graph.NS}\") "
+                f'&& !STRSTARTS(STR(?s), "{align_res}") '
+                f'&& !STRSTARTS(STR(?s), "{shared_vocab.SV}") '
+                f'&& !STRSTARTS(STR(?s), "{relation_store.CATALOG_NS}") '
+                f'&& !STRSTARTS(STR(?s), "{substrate.CANONICAL_GRAPH_BASE}")) '
+                f"FILTER NOT EXISTS {{ {in_remaining} }} }}"
+            )
+        # 前提を求めた物（via）が外れていたら、その行も外す（via の先は、自分の確かめの行を持つ線）
+        stmts.append(
+            f"DELETE {{ GRAPH <{v}> {{ ?s <{verification_graph.VIA}> ?x }} }} "
+            f"WHERE {{ GRAPH <{v}> {{ ?s <{verification_graph.VIA}> ?x }} "
+            f"FILTER NOT EXISTS {{ GRAPH <{v}> {{ ?x <{verification_graph.KIND}> ?k }} }} }}"
+        )
+        return " ;\n".join(stmts)
+
+    def schedule_verification(self, *, force: bool = False) -> None:
+        """確かめのグラフを、裏で作り直す。呼び手を待たせない。
+
+        走っている間に来た要求は 1 回にまとめ、終わったら最後の 1 回だけ作り直す（溜めない）。失敗した
+        直後は、書き込みをきっかけにした要求を間引く（``force`` か深い合わせは間引かない）。"""
+        if self._verif_requested_at is None:
+            self._verif_requested_at = time.monotonic()
+        if self._verif_task is not None and not self._verif_task.done():
+            self._verif_again = True
+            return
+        if (
+            not force
+            and self._verif_failed_at is not None
+            and time.monotonic() - self._verif_failed_at < self._verif_backoff_s()
+        ):
+            # 間引く。ただし要求は覚え、間引きが明けたあとに 1 回拾う（誰も拾わない道を残さない）
+            if self._verif_timer is None:
+                wait = self._verif_backoff_s() - (time.monotonic() - self._verif_failed_at)
+                self._verif_timer = asyncio.get_running_loop().call_later(
+                    max(wait, 0.0), self._verif_wake
+                )
+            return
+        if self._verif_timer is not None:
+            self._verif_timer.cancel()
+            self._verif_timer = None
+        self._verif_task = asyncio.create_task(
+            self._verification_job(), name="asterism-outer-verification"
+        )
+
+    def _verif_backoff_s(self) -> float:
+        """失敗の直後に要求を間引く秒。失敗が続くほど倍々（上限 ``verif_retry_max_s``）。"""
+        n = max(self._verif_failures, 1)
+        return min(self.verif_retry_s * (2 ** (n - 1)), self.verif_retry_max_s)
+
+    def _verif_wake(self) -> None:
+        """間引きが明けたあと、覚えていた要求を 1 回だけ拾う。"""
+        self._verif_timer = None
+        if self._verif_requested_at is not None:
+            self.schedule_verification()
+
+    async def _verification_job(self) -> None:
+        """確かめのグラフを作る。**確かめのグラフ（と、その控え）以外は一切書かない**。外側を内側に追い
+        つかせるのは合わせ（``sync``）の役で、ここは「いま外側に在る線・版・用語」から作る（外す向きが
+        外した物を、ここが外側へ戻さない）。線・版があとで写れば署名が変わり、作り直しが頼まれる。"""
+        while True:
+            self._verif_again = False
+            try:
+                gen0 = self._verif_gen
+                plan = await self.plan()
+                spec = plan.verification
+                requested = self._verif_requested_at
+                stale = False
+                if spec is None:
+                    async with self._lock:  # 記録が無くなった（確かめのグラフは在るべきでない）
+                        g = verification_graph.GRAPH
+                        await self.outer.sparql_update(
+                            f"DROP SILENT GRAPH <{g}> ;\n"
+                            f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{g}> ?p ?o }} }}"
+                        )
+                else:
+                    # 署名は読む前の外側の姿で決める（読んでいる間に外側が変われば、あとで遅れに見える）
+                    scope = self._verification_full_scope(
+                        plan, await self._synced(), await self._outer_control()
+                    )
+                    rows = await spec.fetch()  # 重い読み。錠の外（ほかの操作を待たせない）
+
+                    async def _ready(rows: list[Row] = rows) -> list[Row]:
+                        return rows
+
+                    async with self._lock:
+                        if self._verif_gen != gen0:
+                            # 読んだあとに、外す向きが確かめのグラフを触った。古い読みで戻さず、やり直す
+                            stale = True
+                            self._verif_again = True
+                        else:
+                            await self._copy_small(
+                                SmallSpec(spec.graph, spec.kind, _ready, scope), gate=False
+                            )
+                            # 外側へ書いた as-of・世代を控える（``/health`` が外側を読まなくて済む）
+                            self._verif_built = (
+                                _as_of_of(rows),
+                                _parse_generation(plan.verification_generation),
+                            )
+                if spec is None and not stale:
+                    self._verif_built = (None, {})
+                if not stale:
+                    self.verification_error = None
+                    self._verif_failed_at = None
+                    self._verif_failures = 0
+                    if not self._verif_again and self._verif_requested_at == requested:
+                        self._verif_requested_at = None
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.verification_error = type(exc).__name__
+                self._verif_failed_at = time.monotonic()
+                self._verif_failures += 1
+                logger.warning("outer verification build failed (will be retried)", exc_info=True)
+                # 覚えた要求を、間引きが明けたあとに拾う（間は倍々）
+                if self._verif_timer is None and self._verif_requested_at is not None:
+                    self._verif_timer = asyncio.get_running_loop().call_later(
+                        self._verif_backoff_s(), self._verif_wake
+                    )
+                with contextlib.suppress(Exception):
+                    await self._release_pending()  # 錠を放した道のあとの、飛ばした合わせも拾う
+                return
+            if not self._verif_again:
+                await self._release_pending()
+                return
+
+    async def verification_status(self) -> dict[str, Any]:
+        """``/health`` に出す、確かめのグラフの遅れ。数と語だけ（URL・例外の文字列は出さない）。
+
+        外側へは素の読みを打たない: 外側の as-of・世代は、裏の仕事が書いたときに控えた値を使う。再起動
+        直後で控えが無いときだけ、上限つき（``health_read_timeout_s``）で 1 回読み、読めなければ
+        「分からない」（``None``）と言う。内側の数えも上限つき。
+
+        ``generation_gap`` は、今の記録の世代（種類ごとの行の数）と、グラフを作った時点の世代の差の合計
+        （分からなければ ``None``）。``lag_seconds`` は、まだ反映していない最初の要求からの秒（要求が
+        無く、遅れが在るとき・分からないときは ``None``）。"""
+        t = self.health_read_timeout_s
+        try:
+            sig = await asyncio.wait_for(self._records_signature(), t)
+            sig_known = True
+        except Exception:
+            sig, sig_known = None, False
+        if self._verif_built is None and not self._verif_probed:
+            self._verif_probed = True  # 控えが無いときの 1 回だけ（読めなくても繰り返さない）
+            try:
+                self._verif_built = await asyncio.wait_for(self._read_built_verification(), t)
+            except Exception:
+                self._verif_built = None
+        built = self._verif_built
+        as_of = built[0] if built else None
+        gap: int | None = None
+        if sig_known and built is not None:
+            now = _parse_generation(sig or "")
+            gap = sum(abs(now.get(k, 0) - built[1].get(k, 0)) for k in set(now) | set(built[1]))
+        running = self._verif_task is not None and not self._verif_task.done()
+        pending = self._verif_requested_at
+        if self.verification_error:
+            state = "failed"
+        elif sig_known and sig is None and (built is None or not built[1]):
+            state = "none"
+        elif running:
+            state = "building"
+        elif gap is None:
+            state = "unknown"
+        elif gap or pending is not None:
+            state = "lag"
+        else:
+            state = "ok"
+        if pending is not None:
+            lag_s: int | None = int(time.monotonic() - pending)
+        else:
+            lag_s = 0 if gap == 0 else None  # 要求が無いのに遅れが在る・分からないときは分からない
+        return {
+            "state": state,
+            "generation_gap": gap,
+            "lag_seconds": lag_s,
+            "as_of": as_of,
+            "error": self.verification_error,
+        }
+
+    async def _read_built_verification(self) -> tuple[str | None, dict[str, int]] | None:
+        """外側の確かめのグラフの as-of・世代を読む（外側に無ければ ``None``）。"""
+        g = verification_graph.GRAPH
+        data = await self.outer.sparql_select(
+            f"SELECT ?p ?o WHERE {{ GRAPH <{g}> {{ <{g}> ?p ?o }} }}"
+        )
+        built: dict[str, int] = {}
+        as_of: str | None = None
+        found = False
+        for b in _bindings(data):
+            found = True
+            if b["p"]["value"] == verification_graph.RECORD_GENERATION:
+                built = _parse_generation(b["o"]["value"])
+            elif b["p"]["value"] == verification_graph.AS_OF:
+                as_of = b["o"]["value"]
+        return (as_of, built) if found else (None, {})
+
     async def aclose(self) -> None:
         """裏の仕事（ハブ・追い付き・遅れて作る全部）を止めて待つ。クライアントを閉じる前に呼ぶ。"""
-        tasks = [t for t in [self._hub_task, *self._bg_tasks] if t is not None and not t.done()]
+        if self._verif_timer is not None:
+            self._verif_timer.cancel()
+            self._verif_timer = None
+        tasks = [
+            t
+            for t in [self._hub_task, self._verif_task, *self._bg_tasks]
+            if t is not None and not t.done()
+        ]
         for t in tasks:
             t.cancel()
         if tasks:
@@ -1061,7 +1583,11 @@ class OuterMirror:
     async def drain(self) -> None:
         """裏の仕事（ハブの作り直し・飛ばした合わせの消化）が終わるのを待つ（試験・停止のため）。"""
         for _ in range(5):
-            tasks = [t for t in [self._hub_task, *self._bg_tasks] if t is not None and not t.done()]
+            tasks = [
+                t
+                for t in [self._hub_task, self._verif_task, *self._bg_tasks]
+                if t is not None and not t.done()
+            ]
             if not tasks:
                 return
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -1072,9 +1598,9 @@ class OuterMirror:
         if await self.built_info() is not None:
             self._known_built = True
             return
-        rep = await self.check(deep=True)
+        rep = await self.check(deep=True, verification_deep=False)
         if rep["mismatch"] == 0 and not any(
-            r["state"] == "lag" and r["kind"] != "hub" for r in rep["graphs"]
+            r["state"] == "lag" and r["kind"] not in ("hub", "verification") for r in rep["graphs"]
         ):
             await self._set_built(by)
 
@@ -1106,7 +1632,7 @@ class OuterMirror:
         self._plan_guard = plan
         self._sync_at = None
         self._unrec_counted = False
-        report = await self.check(deep=deep, plan=plan)
+        report = await self.check(deep=deep, plan=plan, verification_deep=False)
         todo = {r["graph"] for r in report["graphs"] if r["state"] in ("lag", "mismatch")}
         names = await self._outer_graph_names()
         uncopied: set[str] = set()  # 写そうとして写せなかった版（旗を向けない）
@@ -1152,6 +1678,13 @@ class OuterMirror:
             if full or g in todo or any(c in res.copied for c in plan.versions):
                 await self._copy_small(spec)
                 res.copied.append(g)
+        # 4b. 確かめのグラフ: 線・版・用語が外側に揃ったあとに、裏の仕事で作る（ここでは待たない）
+        if plan.verification is not None and (
+            deep or full or await self._verification_lag(plan)
+        ):
+            # 深い合わせ・作り直し（起動・``rebuild``）は、署名が同じでも必ず作り直す（外側の行が壊れて
+            # いても戻す）。強い要求なので間引かない
+            self.schedule_verification(force=deep or full)
         # 5. ハブ（外側に在る物だけから作る）
         synced = await self._synced()
         sig = await self._hub_signature(plan, synced)
@@ -1439,6 +1972,8 @@ class OuterMirror:
     async def _prune_synced(self, plan: Plan) -> None:
         """在るべきでなくなったグラフの控えを消す。"""
         keep = set(plan.versions) | set(plan.smalls) | {HUB_SIGNATURE_KEY}
+        if plan.verification is not None:
+            keep.add(plan.verification.graph)
         synced = await self._synced()
         stale = [g for g in synced if g not in keep]
         if stale:
@@ -1509,6 +2044,13 @@ class OuterMirror:
                         f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ "
                         f"<{substrate.ALIGNMENT_GRAPH}> ?p ?o }} }}"
                     )
+                # 外した版・線を主語にする確かめの行も一緒に外す（外す側＝待たせてよい小さい更新）
+                await self.outer.sparql_update(
+                    self._verification_prune_update(
+                        dataset_id=dataset_id, remaining_versions=sorted(plan.versions)
+                    )
+                )
+                self._verif_gen += 1  # 外した更新のあとに上げる
                 hub_plan = Plan()
                 out_ctl = await self._outer_control()
                 hub_plan.hubs = sorted(k for k in out_ctl if substrate.is_hub_graph(k))
@@ -1517,6 +2059,7 @@ class OuterMirror:
             raise OuterWithdrawError(
                 f"公開データから外せませんでした（操作は行っていません）: {type(exc).__name__}"
             ) from exc
+        self.schedule_verification()  # 外した分を反映して作り直す（裏）
         # 旗を外した直後に、版の本体の削除まで試みる（旗が無いので読み範囲には入らない）。失敗・時間切れは
         # 「消し残り」として数え（check・/health）、次の合わせが消す。操作は失敗にしない。
         await self._drop_bodies(dataset_id)
@@ -1920,6 +2463,14 @@ class OuterMirror:
                 f"DROP SILENT GRAPH <{substrate.ALIGNMENT_GRAPH}> ;\n"
                 f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{substrate.ALIGNMENT_GRAPH}> ?p ?o }} }}"
             )
+        # 外した版・線を主語にする確かめの行も一緒に外し、作り直しを頼む（withdraw_dataset と同じ）
+        await self.outer.sparql_update(
+            self._verification_prune_update(
+                dataset_id=dataset_id, remaining_versions=sorted(plan.versions)
+            )
+        )
+        self._verif_gen += 1  # 外した更新のあとに上げる
+        self.schedule_verification()
         for _g, sp in sorted(plan.smalls.items()):
             if sp.kind == "moved":
                 await self._copy_small(sp, gate=False)
@@ -2131,15 +2682,18 @@ class OuterMirror:
         stmts = [update]
         for g in sorted(set(graphs)):
             stmts.append(f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{g}> ?p ?o }} }}")
+        stmts.append(self._verification_prune_update())  # 外した線・用語・項目の確かめの行も外す
         try:
             async with self._locked_for_op():
                 await self.outer.sparql_update(" ;\n".join(stmts))
+                self._verif_gen += 1  # 外した更新のあとに上げる（外す更新が失敗したら上げない）
         except OuterWithdrawError:
             raise
         except Exception as exc:
             raise OuterWithdrawError(
                 f"公開データから外せませんでした（操作は行っていません）: {type(exc).__name__}"
             ) from exc
+        self.schedule_verification()
         await self._release_pending()
 
     @contextlib.asynccontextmanager
@@ -2156,6 +2710,7 @@ class OuterMirror:
         stmts = [update] + [
             f"DELETE WHERE {{ GRAPH <{OUTER_SYNCED_GRAPH}> {{ <{g}> ?p ?o }} }}" for g in gs
         ]
+        stmts.append(self._verification_prune_update())  # 外した線・用語の確かめの行も外す
         job = open_.job if open_ is not None else None
         if job is None and factory is not None:
             job = factory(
@@ -2196,7 +2751,9 @@ class OuterMirror:
                 if open_ is None and old:
                     self._detaching.update(gs)
                 await self.outer.sparql_update(" ;\n".join(stmts))
+                self._verif_gen += 1
                 await self._cp("detach-3-after-outer-removal")
+                self.schedule_verification()
                 if run is not None and (held or pointed):
                     still = await self._retrievable(held | pointed, await self._scope_graphs())
                     if still:

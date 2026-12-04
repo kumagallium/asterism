@@ -804,6 +804,10 @@ async def _close(client: Any, ticket: rt.RecordTicket, *, ok: bool) -> None:
         await outer_marks.after_write(
             client, (), hub=outer_marks.MIRROR_HUB in ticket.mirror_touched
         )
+    # 確かめの記録を書いた札は、置く・外すを伴わなくても、外側の確かめのグラフの作り直しを頼む
+    # （裏の仕事・待たない）
+    if ticket.written_confirmations:
+        outer_marks.after_records(client)
 
 
 async def _close_shielded(client: Any, ticket: rt.RecordTicket, *, ok: bool) -> None:
@@ -899,22 +903,53 @@ async def adopt_or_open(
 
 
 async def load_for_fold(
-    client: Any,
+    client: Any, *, lean: bool = False
 ) -> tuple[
     list[rec.ProposalRecord],
     list[rec.ConfirmationRecord],
     list[rec.PlacementRecord],
     list[rec.ResolutionRecord],
 ]:
-    """記録の全部を ``fold`` の入力にする。"""
+    """記録の全部を ``fold`` の入力にする。
+
+    4 つの問い（提案・確かめ・置いた記録・結び）は並べて流す。``lean`` は、畳み方と外側へ添える
+    確かめが読まない欄（置いた記録の ``rec:by``・``rec:reason``）を引かない（大きい記録の読みを
+    軽くする。``PlacementRecord.by``・``reason`` は空になる）。"""
     R = rec.rec
-    # 提案
-    prop_rows = await _rows(
-        client,
+    placement_cols = "?pl ?f ?o ?at ?og" if lean else "?pl ?f ?o ?at ?by ?re ?og"
+    placement_required = (
+        "" if lean else f"<{R('by')}> ?by ; <{R('reason')}> ?re ; "
+    )
+    prop_q = (
         f"SELECT ?p ?f ?k ?pre ?rep WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
         f"?p a <{R('Proposal')}> ; <{R('fact')}> ?f . ?f <{R('factKind')}> ?k . "
         f"OPTIONAL {{ ?p <{R('presupposes')}> ?pre }} "
-        f"OPTIONAL {{ ?p <{R('replaces')}> ?rep }} }} }}",
+        f"OPTIONAL {{ ?p <{R('replaces')}> ?rep }} }} }}"
+    )
+    conf_q = (
+        f"SELECT ?c ?v ?of ?af ?ab ?at ?st ?kd ?bs ?era ?byk "
+        f"WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?c a <{R('Confirmation')}> ; <{R('verb')}> ?v ; <{R('confirmedAt')}> ?at ; "
+        f"<{R('state')}> ?st . OPTIONAL {{ ?c <{R('of')}> ?of }} "
+        f"OPTIONAL {{ ?c <{R('aboutFact')}> ?af }} OPTIONAL {{ ?c <{R('aboutBatch')}> ?ab }} "
+        # 足すだけの欄（外側へ添える確かめの種類）。畳み方は読まない
+        f"OPTIONAL {{ ?c <{R('kind')}> ?kd }} OPTIONAL {{ ?c <{R('basis')}> ?bs }} "
+        f"OPTIONAL {{ ?c <{R('era')}> ?era }} "
+        f"OPTIONAL {{ ?c <{R('by')}> ?cby . ?cby <{R('agentKind')}> ?byk }} }} }}"
+    )
+    place_q = (
+        f"SELECT {placement_cols} WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?pl a <{R('Placement')}> ; <{R('fact')}> ?f ; <{R('outcome')}> ?o ; "
+        f"{placement_required}<{_PROV}atTime> ?at . "
+        f"OPTIONAL {{ ?pl <{R('origin')}> ?og }} }} }}"
+    )
+    res_q = (
+        f"SELECT ?r ?pa ?li ?at WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
+        f"?r a <{R('Resolution')}> ; <{R('pair')}> ?pa ; <{R('line')}> ?li ; "
+        f"<{_PROV}atTime> ?at }} }}"
+    )
+    prop_rows, c_rows, p_rows, r_rows = await asyncio.gather(
+        _rows(client, prop_q), _rows(client, conf_q), _rows(client, place_q), _rows(client, res_q)
     )
     acc: dict[str, dict[str, Any]] = {}
     for b in prop_rows:
@@ -937,14 +972,6 @@ async def load_for_fold(
         )
         for pid, d in sorted(acc.items())
     ]
-    # 確かめ
-    c_rows = await _rows(
-        client,
-        f"SELECT ?c ?v ?of ?af ?ab ?at ?st WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
-        f"?c a <{R('Confirmation')}> ; <{R('verb')}> ?v ; <{R('confirmedAt')}> ?at ; "
-        f"<{R('state')}> ?st . OPTIONAL {{ ?c <{R('of')}> ?of }} "
-        f"OPTIONAL {{ ?c <{R('aboutFact')}> ?af }} OPTIONAL {{ ?c <{R('aboutBatch')}> ?ab }} }} }}",
-    )
     confirmations: list[rec.ConfirmationRecord] = []
     for b in c_rows:
         cid = _v(b, "c").rsplit("/", 1)[-1]
@@ -962,16 +989,12 @@ async def load_for_fold(
                 state=_v(b, "st"),
                 id=cid,
                 on_fact=on_fact,
+                kind=_v(b, "kd"),
+                basis=_v(b, "bs"),
+                era=_v(b, "era"),
+                by_kind=_v(b, "byk"),
             )
         )
-    # 置いた記録
-    p_rows = await _rows(
-        client,
-        f"SELECT ?pl ?f ?o ?at ?by ?re ?og WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
-        f"?pl a <{R('Placement')}> ; <{R('fact')}> ?f ; <{R('outcome')}> ?o ; "
-        f"<{_PROV}atTime> ?at ; <{R('by')}> ?by ; <{R('reason')}> ?re . "
-        f"OPTIONAL {{ ?pl <{R('origin')}> ?og }} }} }}",
-    )
     placements = [
         rec.PlacementRecord(
             fact=_v(b, "f").rsplit("/", 1)[-1],
@@ -984,12 +1007,6 @@ async def load_for_fold(
         )
         for b in p_rows
     ]
-    r_rows = await _rows(
-        client,
-        f"SELECT ?r ?pa ?li ?at WHERE {{ GRAPH <{rec.RECORDS_GRAPH}> {{ "
-        f"?r a <{R('Resolution')}> ; <{R('pair')}> ?pa ; <{R('line')}> ?li ; "
-        f"<{_PROV}atTime> ?at }} }}",
-    )
     resolutions = [
         rec.ResolutionRecord(
             pair=_v(b, "pa").rsplit("/", 1)[-1],
@@ -1017,6 +1034,25 @@ async def load_readings(client: Any) -> list[rec.ReadingRecord]:
         )
         for b in rows
     ]
+
+
+async def load_verifications(client: Any) -> tuple[dict[str, rec.Verification], str | None]:
+    """事実の ID → いま効いている 1 つの確かめ（``records.effective_verifications``）と、
+    どの記録の時点か（読んだ記録の最も新しい時刻。記録から決まる値）。記録の全部を読んで畳む
+    （外側へ添える確かめの種類の元）。"""
+    (proposals, confirmations, placements, resolutions), readings = await asyncio.gather(
+        load_for_fold(client, lean=True), load_readings(client)
+    )
+    times = [
+        rec.normalize_time(c.confirmed_at) for c in confirmations if c.state == rec.STATE_SETTLED
+    ]
+    times += [rec.normalize_time(p.at) for p in placements]
+    times += [rec.normalize_time(r.at) for r in resolutions]
+    known = [t for t in times if t != rec.UNKNOWN_TIME]
+    verifications = rec.effective_verifications(
+        proposals, confirmations, placements, resolutions, readings
+    )
+    return verifications, (max(known) if known else None)
 
 
 async def _fact_index(client: Any) -> dict[str, dict[str, Any]]:

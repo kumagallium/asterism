@@ -330,6 +330,21 @@ async def require_outer(client: Any) -> None:
         await mirror.ensure_reachable()
 
 
+def after_records(client: Any) -> None:
+    """確かめの記録を書いて閉じたあと、外側の確かめのグラフの作り直しを頼む（裏の仕事・待たない）。
+
+    置く・外すを伴わない確かめ（確認だけ・取り消し・違う・取り下げ）でも、記録は変わる。写す役の
+    合わせ（:func:`after_write`）は物が動いたときしか呼ばれないので、記録だけが変わった分は、
+    ここで頼む。内側のクライアントに写す役が付いていなければ何もしない。"""
+    mirror = mirror_of(client)
+    if mirror is None:
+        return
+    try:
+        mirror.schedule_verification()
+    except Exception:
+        logger.warning("outer mirror: could not schedule the verification build", exc_info=True)
+
+
 async def after_write(client: Any, graphs: Iterable[str] = (), *, hub: bool = False) -> None:
     """足す向きの書き込みのあと、外側を合わせる。失敗しても書き込みは成功のまま
     （遅れとして残り、次の合わせ・起動時・手の同期が追いつく）。"""

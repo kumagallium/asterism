@@ -7062,6 +7062,11 @@ def build_app(
             nxt = app.state.outer_door.startup_status()["next_retry_s"]
             if nxt is not None:
                 body["outer_sync_next_retry_s"] = nxt
+            # 確かめのグラフの遅れ（裏で作る物）: 状態の語・世代の差・遅れの秒だけ
+            try:
+                body["outer_verification"] = await mirror.verification_status()
+            except Exception:
+                body["outer_verification"] = {"state": "unknown"}
         body["retired_ids"] = await _retired_ids_health(ok)
         return JSONResponse(body, status_code=200 if ok else 503)
 

@@ -42,6 +42,7 @@ def _machine(st: Stores):  # type: ignore[no-untyped-def]
 
 
 async def _clean(st: Stores) -> None:
+    await st.mirror.drain()  # 裏の仕事（確かめのグラフ・ハブ・追い付き）が済むのを待ってから見る
     rep = await st.mirror.check()
     bad = [r for r in rep["graphs"] if r["state"] != "ok"]
     assert rep["mismatch"] == 0 and rep["lag"] == 0, bad
@@ -81,6 +82,7 @@ async def test_retract_withdraws_first_then_ticket_close_removes_body(st: Stores
         await substrate.reinstate_canonical(
             st.inner_client, substrate.canonical_graph_iri("ds-x"), ticket=t
         )
+    await st.mirror.drain()  # 裏の仕事が錠を握っていた間の合わせは、裏で追い付く
     assert vg in await substrate.canonical_graphs(st.outer)
     await _clean(st)
 

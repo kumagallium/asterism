@@ -315,6 +315,7 @@ async def test_row_selector_can_drop_unconfirmed(world: tuple[Stores, dict[str, 
     assert (await st.mirror.check())["w2_unconfirmed_subjects"] == 2
     st.mirror.selector = DropUnconfirmed()
     await st.mirror.rebuild()
+    await st.mirror.drain()  # 確かめのグラフは裏で作る
     rep = await st.mirror.check()
     assert rep["w2_unconfirmed_subjects"] == 0
     assert rep["mismatch"] == 0

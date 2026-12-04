@@ -45,7 +45,7 @@ from typing import Any, Final, Protocol
 from urllib.parse import parse_qs
 
 import httpx
-from asterism import substrate
+from asterism import substrate, verification_graph
 from asterism.outer_errors import refusal_for, retry_after, set_retry_after
 from asterism.sparql_canon import (
     DEFAULT_MAX_DEPTH,
@@ -688,6 +688,8 @@ _FIXED_NAMED: Final[tuple[str, ...]] = (
     substrate.RELATION_CATALOG_GRAPH,
     substrate.OPERATION_CATALOG_GRAPH,
     substrate.SOURCE_CATALOG_GRAPH,
+    # 確かめの種類を添えるグラフ（Step 6a）。名前つきの範囲だけ（既定のグラフには入れない）
+    verification_graph.GRAPH,
 )
 
 
