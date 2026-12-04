@@ -12,10 +12,10 @@ import asyncio
 import time
 from pathlib import Path
 
+from asterism import crosswalk, substrate
 from asterism import crosswalk_runtime as cw
 from asterism import record_ticket as rt
 from asterism import records as rec
-from asterism import substrate
 from asterism import verification_graph as vg
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
 from asterism.records_testing import RecordBuilder
@@ -28,7 +28,7 @@ from tests.test_outer_startup import _seed, _settings, _ticket, _wait_outer_buil
 EX = "https://example.org/t/"
 KN = "https://kumagallium.github.io/asterism/knowledge/"
 KN_REVIEW_STATE = "https://kumagallium.github.io/asterism/vocab/knowledge#reviewState"
-XW = "https://kumagallium.github.io/asterism/crosswalk/vocab#"
+XW = crosswalk.XW  # 実際に書かれる線の語（1 か所から引く）
 A, B = "https://standard.example/qk/A", "https://standard.example/qk/B"
 
 

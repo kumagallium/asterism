@@ -15,16 +15,16 @@ import pytest
 from conftest import _Proc
 from outer_world import EX, SV, Stores, build_world, lit, make_stores, put, toy_hub_builder
 
+from asterism import crosswalk, relation_store, substrate
 from asterism import crosswalk_runtime as cw
 from asterism import record_ticket as rt
 from asterism import records as rec
-from asterism import relation_store, substrate
 from asterism import verification_graph as vg
 from asterism.outer_mirror import KN_REVIEW_STATE
 from asterism.records_testing import RecordBuilder
 
 KN = "https://kumagallium.github.io/asterism/knowledge/"
-XW = "https://kumagallium.github.io/asterism/crosswalk/vocab#"
+XW = crosswalk.XW  # 実際に書かれる線の語（1 か所から引く）
 A, B = f"{EX}term/a", f"{EX}term/b"
 V = vg.NS
 
