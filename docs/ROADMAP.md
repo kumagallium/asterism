@@ -105,6 +105,7 @@
 
 ## 更新 log
 
+- 2026-12-04: **検査の rdflib の作り物を、rdflib のどの版でも動く形に（検査だけ・patch・branch `fix/rdflib-default-graph-test`）**。rdflib 7.3.0 から `Dataset().update("INSERT DATA { 三つ組 }")` が ValueError になる（上流の不具合 RDFLib/rdflib#2019・直しの PR #3755 は未リリース）。`test_store_role.py` の作り物は、更新の間だけ既定のグラフを Dataset の既定のグラフにする。製品のコードは rdflib の Dataset へ既定のグラフで書かない（mcp の `agent_cli` が TriG を読むだけ）。上限は付けない（製品が使い CI が試している版を変えない）。**名前を付けた差**: デスクトップの束ね（`desktop/scripts/bundle-backend.sh`）は lock なしの `uv pip install` で、出す時点の最新の依存が入る。上流の版で動きが変わると、試していない組み合わせが配られうる（扱いは未定）。
 - 2026-12-04: **外側へ写す線の選び方の名前空間の取り違えを直した（v0.78.0 から・patch・branch `fix/outer-alignment-namespace`）**。`outer_mirror.XW` が `crosswalk/vocab#` で実際の `crosswalk/ontology#` と違い、端点が取り下げ・未公開・削除の語の線でも来歴の行（理由・batch・draftedBy など）が外側へ写っていた。`crosswalk.XW` から引くようにし、漏れた行は起動の合わせで外れる。ADR §13.12。
 - 2026-12-03: **api の CI の検査を 2 段に（並べる段と、時間で判定する検査を単独で走らせる段）**（branch `ci/api-tests-parallel`・patch）。1 本で 73 分（#901）かかり、ジョブの上限 75 分に迫っていた。1 段目は pytest-xdist で 4 並び（ファイル単位）、2 段目は印 `timing` の 114 件を並べずに。手元で 47 分 → 12.4 分＋2.0 分（CPU を混ませた形で 16.8 分＋2.6 分）。
 - 2026-12-03: **殻が止める物の判定の残り 2 つ（patch・branch `fix/shell-start-time`）**。印に殻の起動時刻を書き、殻の PID が使い回されても孤児と見分ける。自分の子のゾンビは `waitpid` で回収してから生死を見る。ADR §17.13・§17.14 #32。

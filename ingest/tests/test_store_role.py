@@ -28,6 +28,7 @@ from pathlib import Path
 import httpx
 import pytest
 import rdflib
+import rdflib.plugins.sparql
 
 from asterism import substrate
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
@@ -77,7 +78,17 @@ class _RdflibClient:
     async def sparql_update(self, update: str) -> None:
         await asyncio.sleep(0)
         self.updates.append(update)
-        self.ds.update(update)
+        # rdflib 7.3.0 から、既定のグラフを「全部の和」と見る設定（既定で真）のまま
+        # ``INSERT DATA { 三つ組 }`` を流すと、Dataset が三つ組を四つ組として受けて ValueError に
+        # なる（上流の不具合 RDFLib/rdflib#2019・直しの PR RDFLib/rdflib#3755・未リリース）。
+        # 更新の間だけ、既定のグラフを Dataset の既定のグラフそのものにする（どの版でも動く）。
+        # 問い（SELECT）の見え方は変えない。この作り物は 1 つのスレッドで使う（設定は全体の物）。
+        prev = rdflib.plugins.sparql.SPARQL_DEFAULT_GRAPH_UNION
+        rdflib.plugins.sparql.SPARQL_DEFAULT_GRAPH_UNION = False
+        try:
+            self.ds.update(update)
+        finally:
+            rdflib.plugins.sparql.SPARQL_DEFAULT_GRAPH_UNION = prev
 
 
 class _Barrier:
