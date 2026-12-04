@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from asterism import outer_marks, records, substrate
+from asterism import crosswalk, outer_marks, records, substrate
 from asterism import record_ticket as rt
 from asterism.outer_mirror import OuterIO, OuterMirror
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
@@ -19,7 +19,7 @@ from asterism.store_inner import InnerStore
 from asterism.store_outer import OuterStore
 
 EX = "https://example.org/t/"
-XW = "https://kumagallium.github.io/asterism/crosswalk/vocab#"
+XW = crosswalk.XW  # 本物の線の語（二重に持たない）
 SV = "https://kumagallium.github.io/asterism/shared/"
 
 
