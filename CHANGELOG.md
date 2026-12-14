@@ -1,5 +1,14 @@
 # Changelog
 
+## [v0.79.3](https://github.com/kumagallium/asterism/compare/v0.79.2...v0.79.3) - 2026-12-14
+
+- chore(deps): bump dompurify from 3.4.18 to 3.5.1 in /ui in the ui-security group across 1 directory by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/914
+- fix(deps): bump cookie to 0.18.3 and url to 2.5.9 in desktop by @kumagallium in https://github.com/kumagallium/asterism/pull/903
+- chore(deps): bump filelock from 4.2.12 to 4.3.0 in /api/src/asterism_api/pdf_runtime in the python-security group across 1 directory by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/913
+- chore(deps): bump the actions group with 2 updates by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/915
+- fix(deps): bump minimatch to 11.0.12 in ui by @kumagallium in https://github.com/kumagallium/asterism/pull/916
+- ci: pin togomcp to v2.36.0 in the smoke test by @kumagallium in https://github.com/kumagallium/asterism/pull/918
+
 ## [v0.79.2](https://github.com/kumagallium/asterism/compare/v0.79.1...v0.79.2) - 2026-12-04
 
 - fix(outer): 公開データへ写す線の選び方の名前空間の取り違えを直す by @kumagallium in https://github.com/kumagallium/asterism/pull/909
