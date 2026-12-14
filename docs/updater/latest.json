@@ -1,11 +1,11 @@
 {
-  "version": "0.79.2",
-  "notes": "<!-- Release notes generated using configuration in .github/release.yml at ba2622610e4e462136a40d97803278d33d7c6773 -->\n\n## What's Changed\n* fix(outer): 公開データへ写す線の選び方の名前空間の取り違えを直す by @kumagallium in https://github.com/kumagallium/asterism/pull/909\n* test(pdf-runtime): 途中の段を時機で捕まえる検査の残り 2 つを、合図で段を進める形に by @kumagallium in https://github.com/kumagallium/asterism/pull/912\n* test(store-role): rdflib の作り物を、rdflib のどの版でも動く形に by @kumagallium in https://github.com/kumagallium/asterism/pull/910\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.79.1...v0.79.2",
-  "pub_date": "2026-12-04T13:52:56Z",
+  "version": "0.79.3",
+  "notes": "<!-- Release notes generated using configuration in .github/release.yml at b9add3d8de274dddb964d743ab2d686e7c4534c3 -->\n\n## What's Changed\n* chore(deps): bump dompurify from 3.4.18 to 3.5.1 in /ui in the ui-security group across 1 directory by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/914\n* fix(deps): bump cookie to 0.18.3 and url to 2.5.9 in desktop by @kumagallium in https://github.com/kumagallium/asterism/pull/903\n* chore(deps): bump filelock from 4.2.12 to 4.3.0 in /api/src/asterism_api/pdf_runtime in the python-security group across 1 directory by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/913\n* chore(deps): bump the actions group with 2 updates by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/915\n* fix(deps): bump minimatch to 11.0.12 in ui by @kumagallium in https://github.com/kumagallium/asterism/pull/916\n* ci: pin togomcp to v2.36.0 in the smoke test by @kumagallium in https://github.com/kumagallium/asterism/pull/918\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.79.2...v0.79.3",
+  "pub_date": "2026-12-14T14:45:50Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcVc4ZUlqeEQwUUNJYXgrS214eHovOWVVeVVSRENJclV0TjZnaWlHUzU4Nm5ZcjNvYWdzeHdpaDNMZ1pjaWdQdU5nZUQwejA4Q0FoeURoZTcvak1GV3c0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MzkyMzc1CWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6CjdYV0ZJbzFYSmowMzE1aWdZSThXNXpzRG9ieWV6YnBJcVF1NVFoRnV6YXdsaXlMTklmeEJ4WjUzQkVBeDFOR09Zd2gxZFpsZE81SGcyN2Vic3pjckF3PT0K",
-      "url": "https://github.com/kumagallium/asterism/releases/download/v0.79.2/Asterism_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcWRCVExCSS9nVE9VTjdTVnFuV29Ycml6NjU1bHNSdTArcEdxR0cyZzBMZDRrZHBLbDJhazZkL2dMaGY4ckRvVG5SVWVUYndCS0lna3JPNWh6Z3p3cEE4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk3MjU5NTUwCWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6CldvUlZXWS92emhsSW1VWkxGN2NOVHhtcmc0QTBSbGRGMXdJWCtuTTNhTUl4QkdMT2k2YlhQVjlQdUN1dklPQ09HcE9KWXJOcHBVdm1FcVVjMmRZUUJnPT0K",
+      "url": "https://github.com/kumagallium/asterism/releases/download/v0.79.3/Asterism_aarch64.app.tar.gz"
     }
   }
 }
