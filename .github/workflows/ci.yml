@@ -362,9 +362,11 @@ jobs:
       - name: Install ingest package + togomcp + fastmcp
         working-directory: experiments/phase1-smoke-test
         run: |
+          # togomcp は SHA で固定する（v2.36.0）。2.37.0 でデータベースの登録方式が変わり、
+          # togomcp-data の starrydata が認識されなくなった。上げるときは登録方式も合わせる。
           uv venv .venv --python 3.11
           uv pip install \
-            'git+https://github.com/dbcls/togomcp.git' \
+            'git+https://github.com/dbcls/togomcp.git@74348636ce87dbeda29acfc1b8c6f4a65097669f' \
             rdflib \
             fastmcp \
             -e ../../ingest
