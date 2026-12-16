@@ -1,5 +1,9 @@
 # Changelog
 
+## [v0.79.4](https://github.com/kumagallium/asterism/compare/v0.79.3...v0.79.4) - 2026-12-16
+
+- test(netcheck): accept both wordings for a connection the sink closed by @kumagallium in https://github.com/kumagallium/asterism/pull/920
+
 ## [v0.79.3](https://github.com/kumagallium/asterism/compare/v0.79.2...v0.79.3) - 2026-12-14
 
 - chore(deps): bump dompurify from 3.4.18 to 3.5.1 in /ui in the ui-security group across 1 directory by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/914
