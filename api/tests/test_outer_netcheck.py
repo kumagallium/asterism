@@ -337,9 +337,13 @@ def test_probe_replies_of_the_official_build_match_the_fixed_values(real_pair: t
     v = asyncio.run(nc.run_probe(outer.url))
     assert v.load_reply.status == OFFICIAL_LOAD.status == 500
     assert v.service_reply.status == OFFICIAL_SERVICE.status == 500
-    # 受け口（つながれて何も返さずに閉じる）につないだ返事は、接続が切られた文
+    # 受け口（つながれて何も返さずに閉じる）につないだ返事は、接続が切られた文。
+    # 閉じる時機で文が 2 通りに分かれる: 要求を送り切る前なら RST で "Connection reset by peer"、
+    # 送り切った後なら返事の無いまま閉じた "Empty HTTP request"（CI で両方を見た）。どちらも同じ種類。
     assert v.sink_hits >= 1
-    assert "reset" in v.load_reply.body.lower() and "reset" in v.service_reply.body.lower()
+    for reply in (v.load_reply, v.service_reply):
+        body = reply.body.lower()
+        assert "reset" in body or "empty http request" in body, reply
 
 
 def test_probe_when_the_store_is_not_reachable_is_unknown() -> None:
