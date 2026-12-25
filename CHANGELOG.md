@@ -1,5 +1,11 @@
 # Changelog
 
+## [v0.79.4](https://github.com/kumagallium/asterism/compare/v0.79.3...v0.79.4) - 2026-12-25
+
+- test(netcheck): accept both wordings for a connection the sink closed by @kumagallium in https://github.com/kumagallium/asterism/pull/920
+- fix(deps): cap pyoxigraph below 0.4 in ingest by @kumagallium in https://github.com/kumagallium/asterism/pull/926
+- fix(test): 壊れた読み手の代役が parse_string を受けず、予備の手が必ず落ちる by @kumagallium in https://github.com/kumagallium/asterism/pull/927
+
 ## [v0.79.3](https://github.com/kumagallium/asterism/compare/v0.79.2...v0.79.3) - 2026-12-14
 
 - chore(deps): bump dompurify from 3.4.18 to 3.5.1 in /ui in the ui-security group across 1 directory by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/914
