@@ -1,18 +1,22 @@
-// 「取り込み」の場所の中央（PR 14d-1・14d-2b）。窓口 2 枚（Graphium とつなぐ・ファイルを置く）→ 進み →
-// 結果の 1 枚 → 取り込んだものの一覧。状態の動きは importPlace/importJob.ts、部品は importPlace/ImportViews.tsx。
+// 「取り込み」の場所の中央（PR 14d-1・14d-2b）。窓口 2 枚（Graphium とつなぐ・ファイルを置く。まだつないで
+// いなくて、アプリが見つからないときは逆の順＝importPlace/cardOrder.ts）→ 進み → 結果の 1 枚 → 取り込んだものの
+// 一覧。状態の動きは importPlace/importJob.ts、部品は importPlace/ImportViews.tsx。
 import { useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
-import { isAppSettingsServerMode } from '../appSettings'
+import { bootstrapAppSettings, isAppSettingsLoaded, isAppSettingsServerMode } from '../appSettings'
 import type { LlmCredentials } from '../settings/store'
 import type { SkyDataset } from '../sky/skyApi'
 import { SourcePicker } from './SourcePicker'
 import { ATTACH_EXTS } from './sourcePickerUtil'
 import { importRows, type ImportRow } from './importRows'
+import { isFolded, useCardOrder } from './importPlace/cardOrder'
 import { isRegistered, prepareGraphium, rerunnableServers, type ConnectFailure } from './importPlace/graphiumConnect'
+import { lastLocation, searchGraphium, type GraphiumLocation } from './importPlace/graphiumSearch'
 import { GraphiumCard, ImportListNotice, ImportNotice, ImportProgress, ImportResultCard, ImportSources } from './importPlace/ImportViews'
 import { importStore, isBusy, useImportStore } from './importPlace/importStore'
 import { startMcpImport } from './importPlace/knowledgeImportApi'
-import { GRAPHIUM_PRESET, locatePreset } from '../settings/mcpPresets'
+import { GRAPHIUM_PRESET } from '../settings/mcpPresets'
 import './importPlace/importPlace.css'
 
 /** 走っている作業が一覧にあるとき、読み直す間隔（ms）。 */
@@ -55,15 +59,29 @@ export function ImportPlace(p: ImportPlaceProps) {
   const fileInput = useRef<HTMLInputElement>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [form, setForm] = useState<{ script: string | null; root: string | null }>({ script: null, root: null })
-  const [userHome, setUserHome] = useState('')
-  // 起動ファイル・vault を機械で探した結果（undefined=探している最中・null=探せなかった）
-  const [loc, setLoc] = useState<{ script: string | null; root: string | null } | null | undefined>(undefined)
+  // 起動ファイル・vault を機械で探した結果（undefined=探している最中・null=探せなかった）。前に探した結果があれば、それで描き始める
+  const [loc, setLoc] = useState<GraphiumLocation | null | undefined>(lastLocation)
+  const [searched, setSearched] = useState(false)
+  const userHome = loc?.userHome ?? ''
   const [editing, setEditing] = useState(false)
+  // 畳んだ札を開いた（この場所を離れるまで、また畳まない）
+  const [opened, setOpened] = useState(false)
+  const cards = useRef<HTMLDivElement>(null)
   const [confirming, setConfirming] = useState<string | null>(null)
   const st = useImportStore()
   const onOpenSettings = p.onOpenSettings ?? noop
   const registered = isRegistered()
   const serverMode = isAppSettingsServerMode()
+  // 設定を読み終えたか（URL で直に開いたときは、読み終える前に描かれる）
+  const [ready, setReady] = useState(isAppSettingsLoaded)
+  useEffect(() => {
+    if (ready) return
+    let live = true
+    void bootstrapAppSettings().then(() => live && setReady(true))
+    return () => {
+      live = false
+    }
+  }, [ready])
 
   // 取り込みの置き場は部品の外にある。ここでは「最後に渡された関数」を渡し、一覧を読み、走っている間は読み直すだけ。
   useEffect(() => {
@@ -84,13 +102,11 @@ export function ImportPlace(p: ImportPlaceProps) {
   useEffect(() => {
     if (registered || !serverMode) return
     let live = true
-    locatePreset(GRAPHIUM_PRESET)
-      .then((r) => {
-        if (!live) return
-        setUserHome(r.userHome)
-        setLoc({ script: r.script, root: r.root })
-      })
-      .catch(() => live && setLoc(null))
+    void searchGraphium().then((r) => {
+      if (!live) return
+      setLoc((prev) => r ?? prev ?? null)
+      setSearched(true)
+    })
     return () => {
       live = false
     }
@@ -105,9 +121,12 @@ export function ImportPlace(p: ImportPlaceProps) {
   const scriptShown = form.script ?? loc?.script ?? ''
   const rootShown = form.root ?? loc?.root ?? (userHome ? GRAPHIUM_PRESET.defaultRoot(userHome) : '')
   const searching = !registered && loc === undefined && serverMode
-  const foundBoth = !!loc?.script && !!loc?.root
-  const showScript = editing || !loc?.script
-  const showRoot = editing || !loc?.root
+  // 手で入れた欄は、あとから見つかっても出したままにする（画面に出ている場所でつなぐ）
+  const showScript = editing || !loc?.script || form.script !== null
+  const showRoot = editing || !loc?.root || form.root !== null
+  const asFound = !showScript && !showRoot
+  const order = useCardOrder({ ready, single: serverMode, registered, noKey: p.noKey, located: loc, searched })
+  const folded = isFolded({ order, registered, noKey: p.noKey, located: loc, opened, failed: st.startError !== null })
 
   /** 準備（設定・道具の確認）→ POST。失敗は理由（画面が文にする）。 */
   const begin = (server: string) => async () => {
@@ -116,6 +135,11 @@ export function ImportPlace(p: ImportPlaceProps) {
     return { ok: true as const, jobId: await startMcpImport(server, p.lang, p.getCreds?.() ?? null) }
   }
   const startGraphium = (server: string) => void importStore.start(server, begin(server))
+  /** 畳んだ札を開いて、最初の欄へ入力の位置を移す（押したボタンは無くなる）。 */
+  const openForm = () => {
+    flushSync(() => setOpened(true))
+    cards.current?.querySelector<HTMLInputElement>('.imp-form input')?.focus()
+  }
 
   const failureText = (f: ConnectFailure): string => (f.code === 'http' ? f.detail : t(`graphium.fail.${f.code}`, { tool: f.tool ?? '' }))
   const errorLine = st.startError ? failureText(st.startError) : null
@@ -126,72 +150,84 @@ export function ImportPlace(p: ImportPlaceProps) {
   const result = job.phase === 'done' ? job.result : null
   const empty = sources.length === 0 && rows.length === 0
 
+  const graphiumCard = serverMode && (
+    <GraphiumCard
+      key="graphium"
+      connected={registered}
+      busy={busy}
+      error={errorLine}
+      searching={searching}
+      folded={folded}
+      onOpen={openForm}
+      form={registered || asFound ? null : { script: scriptShown, root: rootShown }}
+      showScript={showScript}
+      showRoot={showRoot}
+      scriptMissing={!loc?.script}
+      found={asFound ? { script: loc?.script ?? '', root: loc?.root ?? '' } : null}
+      onEdit={() => setEditing(true)}
+      onForm={(patch) => setForm((f) => ({ ...f, ...patch }))}
+      onGo={() => {
+        setOpened(true) // やり直しで前の理由が消えても、つないでいる間に畳まない
+        startGraphium(GRAPHIUM_PRESET.serverName)
+      }}
+      onOpenSettings={onOpenSettings}
+    />
+  )
+  const attachCard = (
+    <section key="attach" className="imp-card" data-testid="import-attach">
+      <h2 className="imp-card-title">{t('attach.title')}</h2>
+      {p.noKey ? (
+        <p className="chat-note-line" data-testid="import-nokey">
+          {tc('list.noKey')}
+        </p>
+      ) : (
+        <>
+          <p className="imp-card-body">{t('attach.body')}</p>
+          <div className="import-entry-actions">
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              hidden
+              data-testid="import-attach-input"
+              accept={ATTACH_EXTS.join(',')}
+              onChange={(e) => {
+                const files = Array.from(e.target.files ?? [])
+                e.target.value = ''
+                if (files.length > 0) p.onAttach(files)
+              }}
+            />
+            {/* 主役の色は窓口に 1 つ: Graphium の札を畳んでいる間はこちら */}
+            <button type="button" className={folded ? 'btn btn--sm' : 'btn btn--sm btn--ghost'} data-testid="import-attach-local" disabled={p.busy} onClick={() => fileInput.current?.click()}>
+              {tc('compose.attachLocal')}
+            </button>
+            {p.sourceHome && (
+              <button type="button" className="btn btn--sm btn--ghost" data-testid="import-attach-source" disabled={p.busy} onClick={() => setPickerOpen(true)}>
+                {t('attach.from', { name: p.sourceHome === GRAPHIUM_PRESET.serverName ? 'Graphium' : p.sourceHome })}
+              </button>
+            )}
+            {p.busy && (
+              <span className="chat-note-line" role="status" data-testid="import-reading">
+                {tc('attach.reading')}
+              </span>
+            )}
+          </div>
+          {pickerOpen && p.sourceHome && (
+            <SourcePicker server={p.sourceHome} onAttach={p.onAttachFromSource} onClose={() => setPickerOpen(false)} />
+          )}
+        </>
+      )}
+    </section>
+  )
+
   return (
     <div className="import-place" data-testid="import-place">
       <h1 className="import-title">{t('title')}</h1>
       <p className="import-lead">{t('lead')}</p>
 
-      <div className="imp-cards">
-        {isAppSettingsServerMode() && (
-          <GraphiumCard
-            connected={registered}
-            busy={busy}
-            error={errorLine}
-            searching={searching}
-            form={registered || (!editing && foundBoth) ? null : { script: scriptShown, root: rootShown }}
-            showScript={showScript}
-            showRoot={showRoot}
-            scriptMissing={!loc?.script}
-            found={!editing && foundBoth ? { script: loc?.script ?? '', root: loc?.root ?? '' } : null}
-            onEdit={() => setEditing(true)}
-            onForm={(patch) => setForm((f) => ({ ...f, ...patch }))}
-            onGo={() => startGraphium(GRAPHIUM_PRESET.serverName)}
-            onOpenSettings={onOpenSettings}
-          />
-        )}
-        <section className="imp-card" data-testid="import-attach">
-          <h2 className="imp-card-title">{t('attach.title')}</h2>
-          {p.noKey ? (
-            <p className="chat-note-line" data-testid="import-nokey">
-              {tc('list.noKey')}
-            </p>
-          ) : (
-            <>
-              <p className="imp-card-body">{t('attach.body')}</p>
-              <div className="import-entry-actions">
-                <input
-                  ref={fileInput}
-                  type="file"
-                  multiple
-                  hidden
-                  data-testid="import-attach-input"
-                  accept={ATTACH_EXTS.join(',')}
-                  onChange={(e) => {
-                    const files = Array.from(e.target.files ?? [])
-                    e.target.value = ''
-                    if (files.length > 0) p.onAttach(files)
-                  }}
-                />
-                <button type="button" className="btn btn--sm btn--ghost" data-testid="import-attach-local" disabled={p.busy} onClick={() => fileInput.current?.click()}>
-                  {tc('compose.attachLocal')}
-                </button>
-                {p.sourceHome && (
-                  <button type="button" className="btn btn--sm btn--ghost" data-testid="import-attach-source" disabled={p.busy} onClick={() => setPickerOpen(true)}>
-                    {t('attach.from', { name: p.sourceHome === GRAPHIUM_PRESET.serverName ? 'Graphium' : p.sourceHome })}
-                  </button>
-                )}
-                {p.busy && (
-                  <span className="chat-note-line" role="status" data-testid="import-reading">
-                    {tc('attach.reading')}
-                  </span>
-                )}
-              </div>
-              {pickerOpen && p.sourceHome && (
-                <SourcePicker server={p.sourceHome} onAttach={p.onAttachFromSource} onClose={() => setPickerOpen(false)} />
-              )}
-            </>
-          )}
-        </section>
+      {/* 見た目だけでなく DOM の順を入れ替える（Tab と読み上げの順を、見た目に合わせる） */}
+      <div ref={cards} className={order === null ? 'imp-cards is-waiting' : 'imp-cards'}>
+        {order === 'files' ? [attachCard, graphiumCard] : [graphiumCard, attachCard]}
       </div>
 
       {shownJob && <ImportProgress job={shownJob} canCancel={st.jobId !== null} aiSet={!!p.getCreds?.()} onCancel={importStore.cancel} />}
