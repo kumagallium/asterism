@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
+from urllib.parse import urlencode
 
 import httpx
 
@@ -195,6 +197,40 @@ class OxigraphClient:
         )
         r.raise_for_status()
         # mypy: ``r.json()`` is typed as Any; explicit cast keeps callers honest.
+        return r.json()  # type: ignore[no-any-return]
+
+    async def sparql_select_scoped(
+        self,
+        query: str,
+        *,
+        default_graphs: Sequence[str],
+        named_graphs: Sequence[str],
+    ) -> dict[str, object]:
+        """Run a SELECT/ASK whose RDF dataset is fixed by the caller, not by the query.
+
+        The graphs travel as SPARQL-protocol parameters (``default-graph-uri`` /
+        ``named-graph-uri``) in a form body. Oxigraph gives them precedence over any
+        ``FROM`` / ``FROM NAMED`` in the query text, and ``GRAPH`` ranges over the named
+        ones only — so the read scope does not depend on how the query text is lexed.
+
+        Both lists must be non-empty: a request with no dataset parameter would read
+        every graph in the store, so an empty scope is refused here instead of sent
+        (the caller names a non-existent graph for "nothing").
+        """
+        if not default_graphs or not named_graphs:
+            raise ValueError("scoped read needs at least one default and one named graph")
+        form: list[tuple[str, str]] = [("query", query)]
+        form += [("default-graph-uri", g) for g in default_graphs]
+        form += [("named-graph-uri", g) for g in named_graphs]
+        r = await self._client.post(
+            "/query",
+            content=urlencode(form).encode("ascii"),
+            headers={
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/sparql-results+json",
+            },
+        )
+        r.raise_for_status()
         return r.json()  # type: ignore[no-any-return]
 
     async def sparql_construct(self, query: str) -> str:

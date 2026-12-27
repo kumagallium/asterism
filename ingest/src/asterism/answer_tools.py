@@ -40,10 +40,10 @@ from asterism.substrate import (
     ONTOLOGY_GRAPH_BASE,
     canonical_from_clauses,
     canonical_graphs,
-    canonical_merge_query,
     dataset_id_of_canonical_graph,
     meta_graph_iri,
     ontology_graphs,
+    run_read_escape,
     without_alignment_graph,
 )
 
@@ -1466,9 +1466,8 @@ async def sparql_query(
         )
     max_rows = max(1, min(int(max_rows), 2000))
 
-    effective = await canonical_merge_query(client, q)
+    effective, raw = await run_read_escape(client, q)
     extra = {"effective_query": effective} if effective != q else {}
-    raw = await client.sparql_select(effective)
 
     # ASK returns {"head": {}, "boolean": true/false} — no bindings.
     if isinstance(raw, dict) and "boolean" in raw:
