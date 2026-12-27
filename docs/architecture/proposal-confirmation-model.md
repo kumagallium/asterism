@@ -1094,9 +1094,9 @@ DROP SILENT GRAPH <https://kumagallium.github.io/asterism/graph/store-role>
 
 ### 16.4 配り方
 
-- **デスクトップ**: `bundle-backend.sh` が `build-outer-oxigraph.sh` を呼び、`backend/oxigraph-outer` を束ねる（版 0.5.13・`--locked`・Rust は 1.94.1 に固定・組んだ物を実際に起こして LOAD／SERVICE が届かない事を確かめてから置く）。内側は今までどおり公式の物（`backend/oxigraph`）。組む機械に cargo と clang が要る（CI の macOS ランナーには在る・約 3 分。cache は `OUTER_OXIGRAPH_CACHE_DIR` を渡せば効く作り（鍵＝Oxigraph の版・Rust の版・ターゲット・features・スクリプトのハッシュ。cache から出した物も置く前に必ず確かめる）。workflow からの cache の保存・復元は、新しい Action を足さない方針のため未配線）。**ターゲットはその機械のものだけ**（クロスのビルドはしない）。Windows の分岐は無い（`bundle-backend.sh` が元々 Windows を扱わない）。`lib.rs` が `ASTERISM_OXIGRAPH_OUTER_BIN` と `ASTERISM_OUTER_NET_POLICY=require` を渡す。`tauri.conf.json` の resources は `backend` ごとなので変更なし。署名は既存の走査（`Contents/Resources` の実行できる物を全部深く署名）に載る。
+- **デスクトップ**: `bundle-backend.sh` が `build-outer-oxigraph.sh` を呼び、`backend/oxigraph-outer` を束ねる（版 0.5.13・`--locked`・Rust は 1.94.1 に固定・組んだ物を実際に起こして LOAD／SERVICE が届かない事を確かめてから置く）。内側（`backend/oxigraph`）も、同じ 1 本の写し（口の合言葉を確かめるパッチ入り。2026-12-27）。組む機械に cargo・clang・`patch` が要る（CI の macOS ランナーには在る・約 3 分。cache は `OUTER_OXIGRAPH_CACHE_DIR` を渡せば効く作り（鍵＝Oxigraph の版・Rust の版・ターゲット・features・スクリプトのハッシュ。cache から出した物も置く前に必ず確かめる）。workflow（`ci.yml` の `outer-nohttp`・`desktop-build.yml`・`desktop-release.yml`）は `actions/cache` で保存・復元する）。**ターゲットはその機械のものだけ**（クロスのビルドはしない）。Windows の分岐は無い（`bundle-backend.sh` が元々 Windows を扱わない）。`lib.rs` が `ASTERISM_OXIGRAPH_OUTER_BIN` と `ASTERISM_OUTER_NET_POLICY=require` を渡す。`tauri.conf.json` の resources は `backend` ごとなので変更なし。署名は既存の走査（`Contents/Resources` の実行できる物を全部深く署名）に載る。
 - **サーバ**: 外側の image を自前の `infra/oxigraph-outer/Dockerfile`（多段・組む段と `distroless/cc` の動かすだけの段・基の image は digest まで固定）に。内側は `ghcr.io/oxigraph/oxigraph:0.5.13`（`latest` をやめた）。`compose.yaml`・`compose.prod.yaml`。`ENTRYPOINT` は公式の image と同じ形なので、`command:` はそのまま。
-- ライセンス: `desktop/third-party/oxigraph/`（MIT／Apache-2.0 の本文・依存の一覧）を `backend/licenses/oxigraph/` に同梱。
+- ライセンス: `desktop/third-party/oxigraph/`（MIT／Apache-2.0 の本文・依存の一覧・当てたパッチ）を `backend/licenses/oxigraph/` に同梱。
 
 ### 16.5 外から見えて変わる動き（前 → 後）
 
@@ -1138,7 +1138,7 @@ W1（守りが戸口 1 枚）は**開発の形だけ**になった。製品の�
 - 確かめは**いま動いている外側の Oxigraph が外へつなげないか**を見る。確かめたあとで、別の（つなげる）物に差し替えられて同じ URL で動いても、次の確認（最大 30 秒後）まで気づかない。見張りの起こし直し・届かなかったときの忘れる・`rebuild` は即時に取り直す。
 - `LOAD` の確かめは、宛先を loopback の閉じたポートにしている。機能が在る物は「接続の失敗」になる（外へは出ない）。確かめの瞬間にそのポートが別の物に開かれても、宛先は loopback のままで外へは出ない。
 - **`warn` を外せるのは開発の印があるときだけ**: サーバの形（単一ユーザーでない形・`asterism-api`・uvicorn の factory）で `ASTERISM_OUTER_NET_POLICY=warn` が渡されても、`ASTERISM_ALLOW_DEV_KEY=1`（開発の compose と開発のスクリプトだけが渡す）が無ければ起動を失敗にする（決まった文・終了コード 2。4c の開発の鍵と同じ流儀）。デスクトップの束ねた形は、殻が `Command::env` で `require` を渡すので、利用者の環境変数の `warn` は上書きされる（`lib.rs` の検査で固定）。手で起こす `asterism-local`（開発）は今までどおり `warn` に倒れる。
-- 内側の公式の Oxigraph は HTTP クライアントありのまま（内側は外へ読みに行く必要が無いが、内側の更新の口は外側の守りの対象外）。
+- サーバの形の内側の公式の Oxigraph は HTTP クライアントありのまま（内側は外へ読みに行く必要が無いが、内側の更新の口は外側の守りの対象外）。デスクトップの束は、内側も HTTP クライアントなし（2026-12-27）。
 - 単一ユーザーの形（`ASTERISM_SINGLE_USER=1`）では、開発の印なしで `warn` が通る（デスクトップを手で起こす形と同じ扱い。束ねた形は殻が `require` を渡す）。
 - 外側が重くて確かめが時間切れになる（各 10 秒）と `unknown` になり、外側の口が最大 30 秒閉じる（次の取り直しまで）。
 - サーバの最終のイメージ（`distroless/cc`）は root で動く。公式のイメージと同じかは未確認（確かめ方: `docker image inspect ghcr.io/oxigraph/oxigraph:0.5.13 --format '{{.Config.User}}'` と、自前の image の同じ値を比べる。既存のボリュームの持ち主を変えないため、今は root のまま）。
@@ -1154,6 +1154,10 @@ W1（守りが戸口 1 枚）は**開発の形だけ**になった。製品の�
 - 0.5.9 の事実として本文に書いた Oxigraph の挙動（同時の更新・`serve-read-only` など）は 0.5.9 で確かめた物。0.5.13 で変わっていないかは、上の検査（外側の関係・写す役）が通る範囲でだけ確かめた。
 - 外側が api と別の網にいて、api の受け口の住所へ届かない形では、公式の物でも受け口に来ず（誤りが返る）、かつ生きていれば `sealed` と判定されうる。compose の形は api と外側が同じ内部の網に居る前提（`ASTERISM_OUTER_NET_SINK_HOST` で外側から届く住所を渡せる）。届くかの確かめは、公式の物を外側に置いた LAN の形の検査（`test_lan_form_official_build_is_open_via_the_sink`）でだけ。
 - 本物の 2 種類の Oxigraph の判定は、受け口・誤りの返事・ふつうの問い、の 3 つの事実が同じ前提で成り立つ事に寄っている。外側の Oxigraph を偽る別のプロセス（ふつうの問いに答え、`LOAD`／`SERVICE` を誤りで返し、受け口へはつながない物）は、HTTP クライアントを持たない物と区別できない（そもそもストアの代わりをする物＝外側の差し替えは別の守りの範囲）。
+
+**追記（2026-12-27）**: デスクトップの束は、内側・外側とも、HTTP クライアントなし＋口の合言葉を確かめるパッチ入りの同じ 1 本を使う。
+サーバの形（compose）の Oxigraph は変えていない。
+合言葉の決まりと守りの範囲は [`local-first-distribution.md`](local-first-distribution.md) §3 の追補（2026-12-27）、組み方と版の上げ方は [`oxigraph-upgrade.md`](oxigraph-upgrade.md)。
 
 ### 16.11 ストアの外の守り（compose の秘密・デスクトップの子の環境・使用量・助言）
 
