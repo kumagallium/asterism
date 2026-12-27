@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import httpx
+from asterism import loopback_auth
 from fastapi import APIRouter, Request
 from starlette.responses import JSONResponse, Response
 
@@ -118,9 +119,13 @@ def create_demo_relay(
     記録し、画面へ渡す返事からは落とす**（返事の本文・状態は変えない）。ヘッダが無い・壊れている・
     記録が失敗するときは、記録しないだけで返事は壊さない。
     """
+    # ``auth``: デスクトップでは、子（demo-agent）の口に起動ごとの合言葉が掛かっている。宛先の
+    # 出どころが登録と同じときだけ付く（asterism.loopback_auth）。サーバの形では何も付かない。
     http = client or httpx.AsyncClient(
         base_url=demo_base_url,
         timeout=httpx.Timeout(connect=5.0, read=None, write=30.0, pool=None),
+        auth=loopback_auth.BearerAuth(),
+        mounts=loopback_auth.DIRECT_MOUNTS,
     )
     router = APIRouter()
 

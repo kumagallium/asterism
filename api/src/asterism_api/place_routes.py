@@ -39,6 +39,7 @@ from asterism.mapping_ir_read import MappingIRReadError
 from asterism.record_ticket import RecordTicket
 from asterism.rml_validate import RmlValidationError, read_csv_header, validate_rml_design
 from asterism.shape_match import (
+    MatchQueryRefusedError,
     MissingKeyColumnsError,
     TypeSignature,
     match_shape,
@@ -398,6 +399,13 @@ def register_place(app: FastAPI, cfg: Settings) -> None:
             }
         )
 
+    async def _match(signature: TypeSignature, values: list[str]) -> list[dict[str, Any]]:
+        """主語の照合。問いが読むだけの口の検査で断られたら、500 でなく理由つきの 400 で返す。"""
+        try:
+            return await match_subjects(app.state.client, signature, values)
+        except MatchQueryRefusedError as exc:
+            raise HTTPException(400, f"この型では主語の照合の問いを作れません: {exc}") from exc
+
     @app.post("/api/place/subjects", dependencies=_write_auth)
     async def place_subjects(body: PlaceSubjectsBody) -> JSONResponse:
         paths = _resolve_place_source(cfg.registry_root, body.staging_id, body.dataset_id)
@@ -418,7 +426,7 @@ def register_place(app: FastAPI, cfg: Settings) -> None:
             counts[v] = counts.get(v, 0) + 1
         dedup_values = order[:500]
 
-        matched = await match_subjects(app.state.client, signature, dedup_values)
+        matched = await _match(signature, dedup_values)
         by_value = {m["value"]: m for m in matched}
 
         items: list[dict[str, Any]] = []
@@ -450,7 +458,7 @@ def register_place(app: FastAPI, cfg: Settings) -> None:
         raw_values = _read_column_values(source_path, key_col) if key_col else []
         dedup_values = list(dict.fromkeys(v for v in raw_values if v))[:500]
 
-        matched = await match_subjects(app.state.client, signature, dedup_values) if key_col else []
+        matched = await _match(signature, dedup_values) if key_col else []
         by_value = {m["value"]: m for m in matched}
 
         # 置いたファイルの列 — signature の刈り込み（O5）と pruned_columns の

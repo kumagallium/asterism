@@ -1,0 +1,18 @@
+# asterism — override: publish the INNER store on the host (127.0.0.1:7878)
+#
+# compose.yaml does not publish the inner Oxigraph on the host. Add this file only
+# while you need to reach it from the host (local debugging, a seed load):
+#
+#   docker compose -f compose.yaml -f compose.inner-port.yaml up -d
+#   curl -G http://localhost:7878/query --data-urlencode 'query=ASK { ?s ?p ?o }'
+#
+# While it is published: Oxigraph has no authentication and a writable /update
+# endpoint. The port binds to 127.0.0.1, so other machines cannot reach it, but
+# every program on this machine can, and so can web pages open in a browser.
+# Start the stack without this file again when you are done:
+#
+#   docker compose up -d
+services:
+  oxigraph-inner:
+    ports:
+      - "127.0.0.1:7878:7878"   # 内側のストア (read + write) — localhost only

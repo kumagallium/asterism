@@ -36,6 +36,7 @@ from asterism import (
     chat_sessions,
     crosswalk_runtime,
     graph_diff,
+    loopback_auth,
     outer_marks,
     query_tools,
     record_store,
@@ -2794,7 +2795,14 @@ async def ask_remote(
     ``{"ok": False, "reason": "network"|"status"|"shape"}``（失敗は例外にしない・詳細はログ）。"""
     headers = {k: v for k, v in llm_headers.items() if k.lower() in _LLM_HEADERS and v}
     try:
-        async with httpx.AsyncClient(transport=transport, timeout=_ASK_TIMEOUT) as http:
+        # デスクトップでは、Ask の子の口に起動ごとの合言葉が掛かっている（loopback_auth）。
+        # 登録の在る宛先にだけ付く。サーバの形（compose の中の demo-agent）には何も付かない
+        async with httpx.AsyncClient(
+            transport=transport,
+            timeout=_ASK_TIMEOUT,
+            auth=loopback_auth.BearerAuth(),
+            mounts=loopback_auth.DIRECT_MOUNTS,
+        ) as http:
             res = await http.post(
                 url.rstrip("/") + "/demo/ask",
                 json={"question": question, "history": history},

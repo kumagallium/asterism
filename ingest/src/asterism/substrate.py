@@ -148,7 +148,7 @@ SHARED_VOCAB_GRAPH: str = LIFECYCLE_GRAPH_BASE + "vocab/shared"
 # catalog of relations / predicates, placed in the store (R0d). Like
 # :data:`SHARED_VOCAB_GRAPH` it is not canonical and is not listed by
 # :func:`readable_graph_iris` (so it never joins a dataset scope). The raw-SPARQL escape
-# (:func:`canonical_merge_query`, used by ``/api/sparql`` and MCP ``sparql_query``) accepts
+# (:func:`read_escape`, used by the Ask escape and the declared query tools) accepts
 # it only when the caller names it in ``FROM`` / ``FROM NAMED``.
 RELATION_CATALOG_GRAPH: str = LIFECYCLE_GRAPH_BASE + "vocab/relations"
 # The operation-catalog graph (ADR operation-catalog.md): the rows that DESCRIBE the
@@ -2050,7 +2050,58 @@ _SERVICE: re.Pattern[str] = re.compile(r"\bservice\b", re.IGNORECASE)
 _GRAPH_KEYWORD: re.Pattern[str] = re.compile(r"\bgraph\b", re.IGNORECASE)
 # FROM / FROM NAMED head; the IRI itself is read from the original (un-blanked) query.
 _FROM_HEAD: re.Pattern[str] = re.compile(r"\bfrom\b", re.IGNORECASE)
-_FROM_IRI: re.Pattern[str] = re.compile(r"\s*(?:named\b\s*)?<([^>\s]+)>", re.IGNORECASE)
+
+
+def _from_target(query: str, pos: int) -> tuple[bool, str] | None:
+    """``FROM`` の直後（``pos``）から ``(NAMED か, IRI)`` を読む。``<IRI>`` でなければ ``None``。
+
+    正規表現を使わずに 1 回だけ前へ進む（空白の長い入力でも、読む量は文字数に比例する）。
+    """
+    n = len(query)
+    while pos < n and query[pos].isspace():
+        pos += 1
+    named = False
+    if query[pos : pos + 5].lower() == "named" and not (
+        pos + 5 < n and (query[pos + 5].isalnum() or query[pos + 5] == "_")
+    ):
+        named = True
+        pos += 5
+        while pos < n and query[pos].isspace():
+            pos += 1
+    if pos >= n or query[pos] != "<":
+        return None
+    end = pos + 1
+    while end < n and query[end] != ">" and not query[end].isspace():
+        end += 1
+    if end >= n or query[end] != ">" or end == pos + 1:
+        return None
+    return named, query[pos + 1 : end]
+
+
+
+#: 読める範囲が空のときに、範囲の引数へ入れる「存在しない名前」。引数を 1 つも付けない要求は
+#: 全部のグラフが見えるので、空の範囲は必ずこの名前で表す。
+VOID_READ_GRAPH: str = GRAPH_BASE + "void/read-escape-empty"
+
+
+@dataclass(frozen=True)
+class ReadScope:
+    """読むだけの問いが見てよいグラフ。ストアへは、問いの文とは別に、SPARQL プロトコルの
+    引数（``default-graph-uri``／``named-graph-uri``）で渡す。
+
+    問いの文へ ``FROM`` を足すだけの範囲づけは、文の字句をこちらとストアが同じに切る事に
+    頼る。引数で渡した範囲は、問いの中の ``FROM``／``FROM NAMED`` より優先され、``GRAPH`` も
+    その中だけを動く（Oxigraph 0.5.13 で確かめた）ので、字句の切り方の違いに左右されない。
+    """
+
+    default_graphs: tuple[str, ...]
+    named_graphs: tuple[str, ...]
+
+    @classmethod
+    def of(cls, default: Iterable[str], named: Iterable[str]) -> ReadScope:
+        d = tuple(dict.fromkeys(default)) or (VOID_READ_GRAPH,)
+        n = tuple(dict.fromkeys(named)) or (VOID_READ_GRAPH,)
+        return cls(d, n)
 
 
 async def readable_graph_iris(client: SupportsSparql) -> set[str]:
@@ -2066,8 +2117,8 @@ async def readable_graph_iris(client: SupportsSparql) -> set[str]:
     )
 
 
-def _dataset_clause_iris(query: str) -> list[str] | None:
-    """IRIs named by the query's own ``FROM`` / ``FROM NAMED`` clauses.
+def _dataset_clauses(query: str) -> tuple[list[str], list[str]] | None:
+    """The query's own ``FROM`` / ``FROM NAMED`` IRIs, as ``(default, named)``.
 
     Returns ``None`` when a clause cannot be parsed as an explicit ``<IRI>`` (e.g. a
     prefixed name) — the caller treats that as "reject", since an unresolvable
@@ -2076,13 +2127,20 @@ def _dataset_clause_iris(query: str) -> list[str] | None:
     then reads the IRI from the original query at the same offset.
     """
     view = _scan_view(query)
-    iris: list[str] = []
+    default: list[str] = []
+    named: list[str] = []
     for m in _FROM_HEAD.finditer(view):
-        im = _FROM_IRI.match(query, m.end())
-        if im is None:
+        got = _from_target(query, m.end())
+        if got is None:
             return None
-        iris.append(im.group(1))
-    return iris
+        (named if got[0] else default).append(got[1])
+    return default, named
+
+
+def _dataset_clause_iris(query: str) -> list[str] | None:
+    """IRIs named by the query's own ``FROM`` / ``FROM NAMED`` clauses (both kinds)."""
+    got = _dataset_clauses(query)
+    return None if got is None else [*got[0], *got[1]]
 
 
 def _scan_view(query: str) -> str:
@@ -2173,47 +2231,162 @@ def scope_query_to_graph(query: str, graph_iri: str) -> str:
     return insert_dataset_clause(query, canonical_from_clauses([safe], named=True))
 
 
-async def canonical_merge_query(client: SupportsSparql, query: str) -> str:
-    """Rewrite a read-only SELECT/ASK to read the cross-dataset canonical scope.
+def _fold(query: str) -> str:
+    """大文字・小文字の畳み込みで同じ字になる物（``ſ``・``ı``・``İ`` など）を 1 つに寄せる。"""
+    return query.casefold().replace("\u0131", "i").replace("\u0307", "")
 
-    Injects ``FROM <c>`` + ``FROM NAMED <c>`` over every non-retracted canonical
-    graph so GRAPH-less patterns join ACROSS datasets through shared vocabulary,
-    and an explicit ``GRAPH ?g`` stays scoped to canonical graphs (never reaches
-    draft / control / ontology data).
 
-    Security (the read escape must NEVER let the caller choose an unreviewed graph):
+_ASCII_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyz")
+#: 直後に別の語がくっついても、ストアが 2 つの語として読む語（``trueSERVICE``・``ASKFROM``）
+_GLUE_BEFORE_KEYWORD = ("true", "false", "ask")
+#: IRIREF に入れない字（SPARQL の文法）。``<`` のあと ``>`` までにこれが在れば、``<`` は演算子
+_NOT_IN_IRIREF = frozenset('<"{}|^`\\')
 
-    * ``SERVICE`` (federation) is rejected outright — SSRF / exfiltration vector.
-    * When the caller supplies its OWN ``FROM`` / ``FROM NAMED``, it is NOT trusted
-      verbatim: every referenced graph must be in the canonical + ontology +
-      shared-vocab allowlist, else the query is rejected. This closes the ``FROM NAMED <draft>``
-      bypass.
-    * When no canonical graph exists yet, GRAPH-less reads hit the real default
-      graph (safe pre-migration behaviour), but any ``GRAPH`` pattern is rejected —
-      with no injected ``FROM NAMED`` it would otherwise range over every named
-      graph, drafts included.
+
+def _exact_view(query: str) -> str | None:
+    """``query`` と同じ長さで、コメント・文字列・IRI を空白にした写し。**ストアと同じ切り方に
+    なると言い切れるときだけ**返す（言い切れなければ ``None``）。
+
+    :func:`_scan_view` は、足す位置を探すための大まかな写し。こちらは「語が在るか」を決めるための
+    物で、切り方がストアと食い違いうる形を 1 つでも見たら諦める:
+
+    * ``<…>`` — 中に IRIREF に入れない字・空白が在れば、``<`` は演算子（空白にしない）。
+      入れる字だけでも、``//`` が（``#`` や引用符より前に）無ければ、比較の式とも読めるので諦める
+      （``scheme://…`` の形は、式としては読めない）
+    * 1 行で閉じない短い文字列・閉じない長い文字列 — 諦める
+    * コメントは ``\\n`` でも ``\\r`` でも終える
+    """
+    out = list(query)
+    i, n = 0, len(query)
+    while i < n:
+        ch = query[i]
+        if ch == "#":
+            while i < n and query[i] not in "\r\n":
+                out[i] = " "
+                i += 1
+        elif ch == "<":
+            j = i + 1
+            while j < n and query[j] != ">" and query[j] > " " and query[j] not in _NOT_IN_IRIREF:
+                j += 1
+            if j >= n or query[j] != ">":
+                i += 1  # IRI ではない（演算子）
+                continue
+            body = query[i + 1 : j]
+            head, sep, _tail = body.partition("//")
+            if not sep or any(c in head for c in "#'"):
+                return None
+            for k in range(i, j + 1):
+                out[k] = " "
+            i = j + 1
+        elif ch in "\"'":
+            long = query[i : i + 3] in ('"""', "'''")
+            quote = ch * 3 if long else ch
+            j = i + len(quote)
+            while True:
+                if j >= n or (not long and query[j] in "\r\n"):
+                    return None
+                if query[j] == "\\":
+                    j += 2
+                    continue
+                if query[j : j + len(quote)] == quote:
+                    j += len(quote)
+                    break
+                j += 1
+            for k in range(i, j):
+                out[k] = " "
+            i = j
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _glued_keyword_in(text: str, word: str) -> bool:
+    """``text`` に、ストアが ``word``（小文字で渡す）を語として読みうる並びが在るか。
+
+    語として読まれない事を Oxigraph 0.5.13 で確かめた並びだけを外す:
+
+    * 直前が ``:`` — 接頭辞つきの名前の続き（``dcat:service``）
+    * 直前が英字 — 名前・変数・言語タグの続き（``dcat:DataService``・``?myService``）。ただし
+      ``true``／``false``／``ask`` の直後は語として読まれる（``trueSERVICE <…> {…}``）ので外さない
+
+    数字・引用符・括弧・空白などの直後（``1SERVICE``・``"x"SERVICE``・``}SERVICE``）と、後ろに何が
+    続くか（``SERVICESILENT``）は、どれも語として読まれるので、在れば真。ストアはキーワードの中の
+    ``\\uXXXX`` を展開しないので、語は必ずこの並びで現れる。
+    """
+    text = _fold(text)
+    start = 0
+    while (i := text.find(word, start)) != -1:
+        start = i + 1
+        prev = text[i - 1] if i else ""
+        if prev == ":":
+            continue
+        if prev in _ASCII_LETTERS:
+            j = i
+            while j and text[j - 1] in _ASCII_LETTERS:
+                j -= 1
+            if not text[j:i].endswith(_GLUE_BEFORE_KEYWORD):
+                continue
+        return True
+    return False
+
+
+def _may_hold_keyword(query: str, word: str) -> bool:
+    """問いに、ストアが ``word`` を語として読みうる並びが在るか。
+
+    切り方がストアと同じと言い切れる問い（:func:`_exact_view`）は、コメント・文字列・IRI の外だけを
+    見る。言い切れない問いは、切らずに全文を見る（文字列・コメントの中の語でも断る事になる）。
+    """
+    view = _exact_view(query)
+    return _glued_keyword_in(query if view is None else view, word)
+
+
+async def _default_graph_is_empty(client: SupportsSparql) -> bool:
+    """素の既定グラフが空と**確かめられた**ときだけ真（確かめられなければ偽）。"""
+    data = await client.sparql_select("ASK { ?s ?p ?o }")
+    return isinstance(data, dict) and data.get("boolean") is False
+
+
+async def read_escape(client: SupportsSparql, query: str) -> tuple[str, ReadScope | None]:
+    """読むだけの SELECT/ASK の、実行する文と読める範囲を決める。
+
+    返す ``(effective, scope)``:
+
+    * ``effective`` — 開示する文。呼び手が範囲を書いていなければ、公開中の canonical グラフの
+      ``FROM`` + ``FROM NAMED`` を足した物（データセットをまたぐ結合が効く・再現できる）。
+    * ``scope`` — ストアへ引数で渡す範囲（:class:`ReadScope`）。**範囲を決めるのはこちら**で、
+      ``effective`` の中の ``FROM`` は表示と、引数を受けられない読み手（テストの代役）のための物。
+
+    守ること（読むだけの口は、未公開のグラフを呼び手に選ばせない）:
+
+    * ``SERVICE``（外への問い合わせ）は、語として読まれうる並びが在れば断る
+      （:func:`_may_hold_keyword`）。
+    * 呼び手の ``FROM``／``FROM NAMED`` は、全部が読める範囲（canonical・ontology・共通の語彙・
+      名前を挙げたときの関係の目録）に入っていなければ断る。入っていれば、その名前が範囲になる。
+    * 公開中の canonical グラフがまだ無いとき（範囲の引数を受けられる読み手＝本物のストアで）:
+      既定グラフが空と確かめられれば、範囲は空（:data:`VOID_READ_GRAPH`）。空と確かめられなければ
+      （移す前の古いストア）、今までどおり既定グラフを読ませるが、``GRAPH``／``FROM`` の語を含む
+      問いは断る（「素の既定グラフだけ」は引数で表せないため）。このとき ``scope`` は ``None``。
 
     Raises :class:`ValueError` on a rejected query (callers map it to a 4xx).
-    Returns the (possibly unchanged) query; callers disclose it as the effective
-    query actually executed, so the FROM-merge is visible and reproducible.
     """
-    view = _scan_view(query)
-    if _SERVICE.search(view):
+    if _may_hold_keyword(query, "service"):
         raise ValueError(
             "SERVICE (federated query) is not allowed on the read-only SPARQL escape"
         )
+    view = _scan_view(query)
     if _HAS_DATASET_CLAUSE.search(view):
         # The caller scoped the read with its own FROM/FROM NAMED — validate it
         # against the allowlist rather than honouring it blindly.
-        iris = _dataset_clause_iris(query)
-        if iris is None:
+        clauses = _dataset_clauses(query)
+        if clauses is None:
             raise ValueError(
                 "unsupported FROM clause on the read escape — use explicit <IRI> graphs"
             )
+        default, named = clauses
         # 関係の目録のグラフは、名前を挙げたときだけ読める（利用者の裁定「MCP からも引ける」）。
         # readable_graph_iris には入れない（データセットの範囲・カードの範囲に混ざらないように）。
         allowed = await readable_graph_iris(client) | {RELATION_CATALOG_GRAPH}
-        outside = sorted(g for g in iris if g not in allowed)
+        outside = sorted(g for g in {*default, *named} if g not in allowed)
         if outside:
             raise ValueError(
                 "FROM/FROM NAMED may only reference promoted canonical, ontology or "
@@ -2222,16 +2395,60 @@ async def canonical_merge_query(client: SupportsSparql, query: str) -> str:
                 "指定した範囲は、いま読める範囲にありません。"
                 "データセットの一覧を取り直してください"
             )
-        return query
-    clause = canonical_from_clauses(await canonical_graphs(client), named=True)
-    if not clause:
-        if _GRAPH_KEYWORD.search(view):
-            raise ValueError(
-                "no canonical graphs are published yet; GRAPH patterns are disabled "
-                "on the read escape until a dataset is promoted"
-            )
-        return query
-    return insert_dataset_clause(query, clause)
+        return query, ReadScope.of(default, named)
+    graphs = await canonical_graphs(client)
+    if graphs:
+        clause = canonical_from_clauses(graphs, named=True)
+        return insert_dataset_clause(query, clause), ReadScope.of(graphs, graphs)
+    if _GRAPH_KEYWORD.search(view):
+        raise ValueError(
+            "no canonical graphs are published yet; GRAPH patterns are disabled "
+            "on the read escape until a dataset is promoted"
+        )
+    if getattr(client, "sparql_select_scoped", None) is None:
+        # 範囲の引数を受けられない読み手（rdflib の代役・戸口越しの外側）。文がそのまま範囲。
+        return query, None
+    if await _default_graph_is_empty(client):
+        return query, ReadScope.of((), ())
+    if _may_hold_keyword(query, "graph") or _may_hold_keyword(query, "from"):
+        raise ValueError(
+            "no canonical graphs are published yet; GRAPH and FROM are disabled on the "
+            "read escape until a dataset is promoted"
+        )
+    return query, None
+
+
+async def canonical_merge_query(client: SupportsSparql, query: str) -> str:
+    """Rewrite a read-only SELECT/ASK to read the cross-dataset canonical scope.
+
+    :func:`read_escape` の ``effective`` だけを返す（開示・テスト用）。**実行は
+    :func:`run_read_escape` で**（範囲を引数でもストアへ渡す）。この文だけを素の
+    ``sparql_select`` へ送ると、範囲は文の中の ``FROM`` だけに頼ることになる。
+    """
+    effective, _scope = await read_escape(client, query)
+    return effective
+
+
+async def run_read_escape(client: SupportsSparql, query: str) -> tuple[str, dict]:
+    """読むだけの SELECT/ASK を、範囲つきで実行する。``(effective, 結果の JSON)`` を返す。
+
+    読み手が ``sparql_select_scoped`` を持てば（Oxigraph へ直に問う読み手）、範囲を SPARQL
+    プロトコルの引数で渡す。持たない読み手（rdflib を使うテストの代役・戸口越しの外側）は、
+    ``FROM`` を足した文をそのまま読む（戸口は自分で範囲を決め直す）。
+    """
+    effective, scope = await read_escape(client, query)
+    return effective, await select_in_scope(client, effective, scope)
+
+
+async def select_in_scope(client: SupportsSparql, effective: str, scope: ReadScope | None) -> dict:
+    """:func:`read_escape` が決めた文と範囲で読む（決めるのと読むのを分けたい呼び手用）。"""
+    scoped = getattr(client, "sparql_select_scoped", None)
+    if scope is None or scoped is None:
+        return await client.sparql_select(effective)
+    data: dict = await scoped(
+        effective, default_graphs=scope.default_graphs, named_graphs=scope.named_graphs
+    )
+    return data
 
 
 async def migrate_default_to_canonical(

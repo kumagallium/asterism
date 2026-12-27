@@ -38,6 +38,8 @@ from typing import Final
 
 import httpx
 
+from asterism import loopback_auth
+
 logger = logging.getLogger(__name__)
 
 SEALED: Final[str] = "sealed"
@@ -330,7 +332,15 @@ async def run_probe(base_url: str, *, sink_host: str | None = None) -> Verdict:
         sink_cm = _Sink(host)
         async with sink_cm as sink:
             load, service = probe_statements(host, sink.port)
-            async with httpx.AsyncClient(base_url=base_url, timeout=PROBE_TIMEOUT_S) as client:
+            # ``auth``: 外側の口に合言葉が掛かっている形（デスクトップ）では、3 つの要求の全部に同じ
+            # 合言葉を付ける（同じクライアント）。付かなければ 3 つとも断られ、ふつうの問いに
+            # 答えない＝``unknown``（閉じる側）。
+            async with httpx.AsyncClient(
+                base_url=base_url,
+                timeout=PROBE_TIMEOUT_S,
+                auth=loopback_auth.BearerAuth(),
+                mounts=loopback_auth.DIRECT_MOUNTS,
+            ) as client:
                 load_reply = await _post(client, "/update", "application/sparql-update", load)
                 service_reply = await _post(client, "/query", "application/sparql-query", service)
                 alive = await _alive(client)
@@ -371,9 +381,13 @@ class _Sentinel:
                 return None
             r, w = await asyncio.wait_for(asyncio.open_connection(u.host, u.port or 80), PROBE_TIMEOUT_S)
             body = b"ASK {}"
+            # 外側の口に合言葉が掛かっている形では、この接続にも付ける（表の値は見える ASCII だけ）
+            auth = "".join(f"{k}: {v}\r\n" for k, v in loopback_auth.headers_for(base_url).items())
             w.write(
                 b"POST /query HTTP/1.1\r\nHost: sentinel\r\nContent-Type: application/sparql-query\r\n"
-                b"Accept: application/sparql-results+json\r\nContent-Length: "
+                b"Accept: application/sparql-results+json\r\n"
+                + auth.encode("ascii")
+                + b"Content-Length: "
                 + str(len(body)).encode()
                 + b"\r\n\r\n"
                 + body

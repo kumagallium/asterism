@@ -21,6 +21,9 @@ export interface GraphiumCardProps {
   searching?: boolean
   /** 失敗の理由 1 行（無ければ null）。 */
   error: string | null
+  /** 畳んだ札: 欄も「つなぐ」も出さず、押すと欄が開くボタンだけ（アプリが見つからないとき）。 */
+  folded?: boolean
+  onOpen?: () => void
   /** つないでいないとき: 起動ファイルと vault の入力（出すものは showScript／showRoot）。 */
   form: { script: string; root: string } | null
   showScript?: boolean
@@ -39,6 +42,16 @@ export function GraphiumCard(p: GraphiumCardProps) {
   const { t } = useTranslation('importPlace')
   const showScript = p.showScript ?? true
   const showRoot = p.showRoot ?? true
+  if (p.folded)
+    return (
+      <section className="imp-card" data-testid="import-graphium">
+        <h2 className="imp-card-title">{t('graphium.title')}</h2>
+        <p className="imp-card-body">{t('graphium.body')}</p>
+        <button type="button" className="btn btn--sm btn--ghost" data-testid="import-graphium-open" onClick={p.onOpen}>
+          {t('graphium.open')}
+        </button>
+      </section>
+    )
   return (
     <section className="imp-card" data-testid="import-graphium">
       <h2 className="imp-card-title">{t('graphium.title')}</h2>

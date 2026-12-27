@@ -387,7 +387,7 @@ own 依存カードが束から落ちる（全部 own なら 409）。
 
 1 コマンド（`asterism-agent serve <束のフォルダ>`）が: ①束の最低限の形（
 `materials.json`・`facts/facts.trig`・`tools/`）を確認 → ②oxigraph バイナリを
-探す（`PATH` → `ASTERISM_OXIGRAPH_BIN` → 同梱パス）→ ③`oxigraph serve
+探す（`ASTERISM_OXIGRAPH_BIN` → 同梱パス → `PATH`）→ ③`oxigraph serve
 --location <束>/.store --bind 127.0.0.1:<空きポート>` を子プロセスで起動し ready
 を待つ → ④初回だけ `facts/*.trig` を Graph Store Protocol で投入（`.loaded`
 マーカー）→ ⑤`CSV2RDF_OXIGRAPH_URL`・`CSV2RDF_REGISTRY_ROOT=<束>/tools` などを
