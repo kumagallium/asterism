@@ -129,6 +129,9 @@ citable facts that join across datasets — with no engine change. See ADR
 ## Seed-load (local)
 
 ```bash
+# The inner store is not published on the host by default; add the override file first
+# (start without it again when done).
+docker compose -f ../../compose.yaml -f ../../compose.inner-port.yaml up -d oxigraph-inner
 python seed/load.py http://localhost:7878
 # -> loads mp.ttl into …/asterism/graph/canonical/materials_project
 ```

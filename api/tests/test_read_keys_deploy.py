@@ -57,6 +57,16 @@ def test_dev_compose_publishes_the_api_on_loopback_only() -> None:
     assert all(str(p).startswith("127.0.0.1:") for p in api["ports"])
 
 
+def test_dev_compose_does_not_publish_the_inner_store() -> None:
+    assert "ports" not in _load("compose.yaml")["services"]["oxigraph-inner"]
+
+
+def test_inner_port_override_publishes_the_inner_store_on_loopback_only() -> None:
+    services = _load("compose.inner-port.yaml")["services"]
+    assert set(services) == {"oxigraph-inner"}
+    assert services["oxigraph-inner"] == {"ports": ["127.0.0.1:7878:7878"]}
+
+
 def test_vite_proxy_adds_the_same_development_key() -> None:
     src = (ROOT / "ui" / "vite.config.ts").read_text(encoding="utf-8")
     assert "process.env.ASTERISM_API_TOKEN ?? 'local-dev'" in src

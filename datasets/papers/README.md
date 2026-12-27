@@ -99,6 +99,9 @@ only when both the curve overlay and the paper graph are in canonical scope.
 ## Seed-load (local)
 
 ```bash
+# The inner store is not published on the host by default; add the override file first
+# (start without it again when done).
+docker compose -f ../../compose.yaml -f ../../compose.inner-port.yaml up -d oxigraph-inner
 python seed/load.py http://localhost:7878
 # -> loads paper.ttl into …/asterism/graph/canonical/papers
 ```
