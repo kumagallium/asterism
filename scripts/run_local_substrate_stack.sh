@@ -12,7 +12,9 @@
 #
 # Env overrides:
 #   API_PORT            (default 8085)        port for the local api
-#   OXIGRAPH_URL        (default http://localhost:7878)
+#   OXIGRAPH_URL        (default http://localhost:7878; compose.yaml does not publish the
+#                       inner store on the host by default — add the override file:
+#                       docker compose -f compose.yaml -f compose.inner-port.yaml up -d oxigraph-inner)
 #   STATE_DIR           (default /tmp/asterism-local)  registry / drop / logs root
 #   ASTERISM_API_TOKEN  (default local-dev)   the api key (every read and write route
 #                       needs it; the api refuses to start without one). The vite dev
@@ -46,7 +48,7 @@ echo "==> checking Oxigraph at $OXIGRAPH_URL"
 if ! curl -fsS --max-time 5 -X POST "$OXIGRAPH_URL/query" \
   -H 'Content-Type: application/sparql-query' --data 'ASK{?s ?p ?o}' >/dev/null; then
   echo "error: Oxigraph not reachable at $OXIGRAPH_URL." >&2
-  echo "  start it with: docker compose -f compose.yaml up -d oxigraph-inner" >&2
+  echo "  start it with: docker compose -f compose.yaml -f compose.inner-port.yaml up -d oxigraph-inner" >&2
   exit 1
 fi
 

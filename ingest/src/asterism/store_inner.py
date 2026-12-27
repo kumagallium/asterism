@@ -8,6 +8,7 @@ ADR ``docs/architecture/proposal-confirmation-model.md`` §3。今のストア�
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
@@ -43,6 +44,13 @@ class InnerStore:
 
     async def sparql_select(self, query: str) -> dict[str, object]:
         return await self.__client.sparql_select(query)
+
+    async def sparql_select_scoped(
+        self, query: str, *, default_graphs: Sequence[str], named_graphs: Sequence[str]
+    ) -> dict[str, object]:
+        return await self.__client.sparql_select_scoped(
+            query, default_graphs=default_graphs, named_graphs=named_graphs
+        )
 
     async def sparql_construct(self, query: str) -> str:
         return await self.__client.sparql_construct(query)

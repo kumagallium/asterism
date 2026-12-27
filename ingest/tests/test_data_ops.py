@@ -190,9 +190,9 @@ async def test_run_query_tool_marks_a_query_limit_that_was_reached(monkeypatch) 
     (qt,) = parse_query_tools({"tools": [tool]})
 
     async def passthrough(_client, sparql):
-        return sparql
+        return sparql, None
 
-    monkeypatch.setattr(qt_mod, "canonical_merge_query", passthrough)
+    monkeypatch.setattr(qt_mod, "read_escape", passthrough)
 
     def rows(n: int) -> dict:
         b = {"type": "literal", "value": "1"}

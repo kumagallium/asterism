@@ -9,6 +9,10 @@
 の ``os.environ``／``getenv`` を洗って決めた。api の鍵（``ASTERISM_API_TOKEN``）・ゲートの合言葉
 （``ASTERISM_GATE_*``）・鍵のファイル（``ASTERISM_API_TOKEN_FILE``）・``*_PASSWORD`` など、``demo-agent`` が
 読まない物は含まない（親の環境にあっても渡らない）。
+
+loopback の口の合言葉（``ASTERISM_DOOR_TOKEN``・``ASTERISM_PEER_TOKENS``）は、この一覧に入れない。
+親の環境からは写さず、デスクトップの子を起こす所（``local.demo_agent_env``）が、起動ごとの値を
+明示して足す（``asterism.loopback_auth``）。compose の ``demo-agent`` には渡らない。
 """
 
 from __future__ import annotations

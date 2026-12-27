@@ -10,6 +10,7 @@
     "title": "Graphium とつなぐ",
     "body": "Graphium の知見とトピックを写し、用語と関係を作ります。",
     "connect": "つなぐ",
+    "open": "場所を入れてつなぐ",
     "import": "取り込む",
     "script": "Graphium の起動ファイル",
     "root": "Graphium の vault のフォルダ",

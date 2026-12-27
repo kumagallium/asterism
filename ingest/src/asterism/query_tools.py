@@ -49,7 +49,7 @@ import yaml
 
 from asterism.datasets import datasets_root
 from asterism.plot_points import PLOT_MAX_POINTS, PLOT_OUTPUT_KINDS, plot_result
-from asterism.substrate import _scan_view, canonical_merge_query
+from asterism.substrate import _scan_view, read_escape, select_in_scope
 
 _log = logging.getLogger(__name__)
 
@@ -1459,7 +1459,7 @@ async def run_query_tool(
     """Render ``tool`` with ``args`` and run it over the canonical FROM-merge.
 
     Read-only by construction: the template is validated SELECT/ASK at load and
-    the rendered query goes through ``canonical_merge_query`` (the same
+    the rendered query goes through ``read_escape`` (the same
     cross-dataset scope Ask uses). Returns
     ``{tool, count, items, truncated, sparql}`` where ``items`` are rows shaped
     per the tool's ``result.item`` mapping (or raw ``{var: value}`` if none).
@@ -1470,14 +1470,14 @@ async def run_query_tool(
     max_rows = max(1, min(int(max_rows), PLOT_MAX_POINTS if is_plot else 2000))
     sparql = render_query(tool, args)
     try:
-        effective = await canonical_merge_query(client, sparql)
+        effective, scope = await read_escape(client, sparql)
     except ValueError as exc:
         # The canonical read scope rejected the template (e.g. a GRAPH pattern
         # with no canonical graphs published yet) — a content/state problem the
         # caller can act on, not an opaque server failure.
         raise QueryToolError(f"tool {tool.name!r}: {exc}") from exc
     try:
-        raw = await client.sparql_select(effective)
+        raw = await select_in_scope(client, effective, scope)
     except Exception as exc:
         # If the template itself is broken (a pre-gate saved tool, or content
         # edited out-of-band), say WHY instead of leaking a bare store 400 —

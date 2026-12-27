@@ -1,0 +1,208 @@
+Asterism build of oxigraph-cli 0.5.13: an optional access token on the HTTP server.
+
+Applies to the oxigraph-cli 0.5.13 crate as published on crates.io.
+desktop/scripts/build-outer-oxigraph.sh fetches that crate, checks its SHA-256,
+applies this file with `patch -p1` and builds the result.
+
+What it changes:
+  * src/access_token.rs (new file): when the environment variable
+    ASTERISM_OXIGRAPH_ACCESS_TOKEN is set, every HTTP request must carry
+    `Authorization: Bearer <token>`; any other request is answered with 401.
+    When the variable is unset or empty, the server behaves like upstream.
+  * src/main.rs: wraps the request handler of `oxigraph serve` with that check.
+  * src/cli.rs: `oxigraph --version` prints `0.5.13+asterism.1`, so that this
+    build can be told apart from the upstream release.
+
+Oxigraph is dual-licensed under Apache-2.0 or MIT. The changes in this file are
+offered under the same terms. See THIRD-PARTY.md next to this file.
+
+--- /dev/null
++++ b/src/access_token.rs
+@@ -0,0 +1,97 @@
++//! Asterism build of the Oxigraph server: an optional access token.
++//!
++//! This file is not part of upstream Oxigraph. It is added by the patch kept in the
++//! Asterism repository (<https://github.com/kumagallium/asterism>,
++//! `desktop/third-party/oxigraph/access-token.patch`).
++//!
++//! When the environment variable [`ACCESS_TOKEN_ENV`] holds a non-empty value, every HTTP
++//! request must carry `Authorization: Bearer <that value>`. Any other request is answered
++//! with `401 Unauthorized` before it reaches the SPARQL or Graph Store handlers. When the
++//! variable is unset or empty, the server behaves exactly like upstream.
++//!
++//! The token is read from the environment and not from the command line, so that it does
++//! not show up in the process list.
++use anyhow::{bail, ensure};
++use oxhttp::model::header::{AUTHORIZATION, CONTENT_TYPE, WWW_AUTHENTICATE};
++use oxhttp::model::{Body, Request, Response, StatusCode};
++use std::env::{VarError, var};
++use std::hint::black_box;
++
++/// Name of the environment variable that carries the access token.
++pub const ACCESS_TOKEN_ENV: &str = "ASTERISM_OXIGRAPH_ACCESS_TOKEN";
++
++/// Shorter values are refused at startup: a guessable token is worse than a clear error.
++const MIN_TOKEN_LEN: usize = 32;
++
++/// The `Authorization` header value a request must carry.
++pub struct AccessToken {
++    expected_header: Vec<u8>,
++}
++
++impl AccessToken {
++    /// Reads the token from the environment. `Ok(None)` means "no token configured".
++    pub fn from_env() -> anyhow::Result<Option<Self>> {
++        let token = match var(ACCESS_TOKEN_ENV) {
++            Ok(token) => token,
++            Err(VarError::NotPresent) => return Ok(None),
++            Err(VarError::NotUnicode(_)) => bail!("{ACCESS_TOKEN_ENV} is not valid Unicode"),
++        };
++        if token.is_empty() {
++            return Ok(None);
++        }
++        ensure!(
++            token.len() >= MIN_TOKEN_LEN && token.bytes().all(|b| b.is_ascii_graphic()),
++            "{ACCESS_TOKEN_ENV} must be at least {MIN_TOKEN_LEN} visible ASCII characters"
++        );
++        Ok(Some(Self {
++            expected_header: format!("Bearer {token}").into_bytes(),
++        }))
++    }
++
++    /// A request passes only with exactly one `Authorization` header holding the token.
++    fn allows(&self, request: &Request<Body>) -> bool {
++        let mut values = request.headers().get_all(AUTHORIZATION).iter();
++        match (values.next(), values.next()) {
++            (Some(value), None) => same_bytes(value.as_bytes(), &self.expected_header),
++            _ => false,
++        }
++    }
++}
++
++/// Compares without stopping at the first difference, so that the time taken does not
++/// tell how many leading bytes of a guess were right.
++fn same_bytes(left: &[u8], right: &[u8]) -> bool {
++    if left.len() != right.len() {
++        return false;
++    }
++    let mut difference = 0_u8;
++    for (l, r) in left.iter().zip(right) {
++        difference |= l ^ r;
++    }
++    black_box(difference) == 0
++}
++
++fn unauthorized() -> Response<Body> {
++    Response::builder()
++        .status(StatusCode::UNAUTHORIZED)
++        .header(WWW_AUTHENTICATE, "Bearer")
++        .header(CONTENT_TYPE, "text/plain; charset=utf-8")
++        .body("An access token is required".into())
++        .unwrap()
++}
++
++/// Wraps the request handler: with a token configured, nothing reaches `on_request`
++/// (not even the HTML page, the static files or a CORS preflight) without the token.
++pub fn require_access_token(
++    token: Option<AccessToken>,
++    on_request: impl Fn(&mut Request<Body>) -> Response<Body> + Send + Sync + 'static,
++) -> impl Fn(&mut Request<Body>) -> Response<Body> + Send + Sync + 'static {
++    move |request| {
++        if let Some(token) = &token {
++            if !token.allows(request) {
++                return unauthorized();
++            }
++        }
++        on_request(request)
++    }
++}
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -2,7 +2,11 @@
+ use std::path::PathBuf;
+ 
+ #[derive(Parser)]
+-#[command(about, version, name = "oxigraph")]
++#[command(
++    about,
++    version = concat!(env!("CARGO_PKG_VERSION"), "+asterism.1"),
++    name = "oxigraph"
++)]
+ /// Oxigraph command line toolkit and SPARQL HTTP server
+ pub struct Args {
+     #[command(subcommand)]
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,4 +1,5 @@
+ #![allow(clippy::print_stderr, clippy::cast_precision_loss, clippy::use_debug)]
++use crate::access_token::{AccessToken, require_access_token};
+ use crate::cli::{Args, Command};
+ use crate::service_description::{EndpointKind, generate_service_description};
+ use anyhow::{Context, bail, ensure};
+@@ -44,6 +45,7 @@
+ use std::{fmt, fs, str, thread};
+ use url::{Url, form_urlencoded};
+ 
++mod access_token;
+ mod cli;
+ mod service_description;
+ 
+@@ -757,20 +759,27 @@
+ ) -> anyhow::Result<()> {
+     let sparql_evaluator = default_sparql_evaluator();
+     let timeout = timeout_s.map(Duration::from_secs);
++    // Asterism build: see access_token.rs. The check sits outside the CORS handling, so a
++    // preflight without the token is refused as well.
++    let access_token = AccessToken::from_env()?;
++    let access_token_required = access_token.is_some();
+     let mut server = if cors {
+-        Server::new(cors_middleware(move |request| {
+-            handle_request(
+-                request,
+-                store.clone(),
+-                sparql_evaluator.clone(),
+-                read_only,
+-                union_default_graph,
+-                timeout,
+-            )
+-            .unwrap_or_else(|(status, message)| error(status, message))
+-        }))
++        Server::new(require_access_token(
++            access_token,
++            cors_middleware(move |request| {
++                handle_request(
++                    request,
++                    store.clone(),
++                    sparql_evaluator.clone(),
++                    read_only,
++                    union_default_graph,
++                    timeout,
++                )
++                .unwrap_or_else(|(status, message)| error(status, message))
++            }),
++        ))
+     } else {
+-        Server::new(move |request| {
++        Server::new(require_access_token(access_token, move |request| {
+             handle_request(
+                 request,
+                 store.clone(),
+@@ -780,7 +789,7 @@
+                 timeout,
+             )
+             .unwrap_or_else(|(status, message)| error(status, message))
+-        })
++        }))
+     }
+     .with_global_timeout(timeout.unwrap_or(HTTP_TIMEOUT))
+     .with_server_name(concat!("Oxigraph/", env!("CARGO_PKG_VERSION")))?
+@@ -792,6 +801,9 @@
+     #[cfg(target_os = "linux")]
+     systemd_notify_ready()?;
+     eprintln!("Listening for requests at http://{bind}");
++    if access_token_required {
++        eprintln!("An access token is required on every request");
++    }
+     server.join()?;
+     Ok(())
+ }
