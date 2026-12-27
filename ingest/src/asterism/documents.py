@@ -733,11 +733,24 @@ def convert_pdf_to_jats(
         raise ConversionError("PDF is too large to convert")
     import httpx
 
+    from asterism import loopback_auth
+
     url = sidecar_url.rstrip("/") + "/convert"
     try:
-        resp = httpx.post(
-            url, content=pdf_bytes, headers={"content-type": "application/pdf"}, timeout=timeout
-        )
+        # ``auth``: デスクトップが起こした子（loopback）の口には、起動ごとの合言葉が掛かっている。
+        # 宛先の出どころが登録と同じときだけ付く。compose の sidecar には何も付かない。
+        # ``mounts``: loopback の子へは、環境のプロキシ設定に関わらず直につなぐ（合言葉を
+        # プロキシへ送らない）。外のサーバ（ASTERISM_DOCLING_URL）への道は変えない。
+        with httpx.Client(
+            timeout=timeout,
+            auth=loopback_auth.BearerAuth(),
+            mounts=loopback_auth.DIRECT_MOUNTS,
+        ) as http:
+            resp = http.post(
+                url,
+                content=pdf_bytes,
+                headers={"content-type": "application/pdf"},
+            )
     except httpx.HTTPError as exc:
         raise ConversionError(
             f"could not reach the Docling sidecar at {sidecar_url}: {exc}"

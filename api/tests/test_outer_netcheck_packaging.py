@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from asterism import loopback_auth
 
 from tests.outer_real import nohttp_binary, oxigraph_binary
 
@@ -51,11 +52,69 @@ def test_dockerfile_matches_the_script() -> None:
         assert "@sha256:" in m.group(2), m.group(0)
 
 
-def test_bundle_script_builds_the_outer_binary_and_keeps_the_inner_official() -> None:
+def test_bundle_script_builds_one_oxigraph_and_uses_it_for_both_stores() -> None:
     src = _read("desktop/scripts/bundle-backend.sh")
-    assert f'OXI_VERSION="v{VERSION}"' in src  # 内側は今までどおり公式の物・同じ版
+    assert f'OXI_VERSION="v{VERSION}"' in src
     assert 'build-outer-oxigraph.sh" "$DEST/oxigraph-outer"' in src
-    assert "releases/download/${OXI_VERSION}" in src
+    # 公式の Oxigraph の配布物は取得しない（pandoc など別の物の配布物は、この限りでない）
+    assert "oxigraph/oxigraph/releases/download" not in src
+    assert 'cp "$DEST/oxigraph-outer" "$DEST/oxigraph.tmp"' in src  # 内側用は、組んだ物の写し
+    # 2 つとも、版の行に自前の組みの印がある事を確かめる
+    assert "for f in oxigraph oxigraph-outer; do" in src
+    assert '"oxigraph ${OXI_VERSION#v}+asterism."*)' in src
+    # 当てたパッチも、許諾の置き場に入る
+    assert re.search(r'third-party/oxigraph/access-token\.patch "\$DEST/licenses/oxigraph/"', src)
+
+
+def test_build_script_pins_the_patch_the_tag_and_the_source() -> None:
+    script = _read("desktop/scripts/build-outer-oxigraph.sh")
+    patch_path = ROOT / "desktop/third-party/oxigraph/access-token.patch"
+
+    def const(name: str) -> str:
+        m = re.search(rf'^{name}="([^"]*)"', script, re.M)
+        assert m is not None, name
+        return m.group(1)
+
+    # パッチを変えてスクリプトを直し忘れると、ここで落ちる
+    assert const("OXI_PATCH_SHA256") == hashlib.sha256(patch_path.read_bytes()).hexdigest()
+    tag = re.fullmatch(r"asterism\.(\d+)", const("OXI_BUILD_TAG"))
+    assert tag is not None
+    marks = re.findall(r'^\+\s*version = concat!\(env!\("CARGO_PKG_VERSION"\), "\+asterism\.(\d+)"\)', patch_path.read_text(), re.M)
+    assert marks == [tag.group(1)]
+    assert re.fullmatch(r"[0-9a-f]{64}", const("OXI_CRATE_SHA256"))
+    urls = re.findall(r"https://[^\s\"']*crates[^\s\"']*", script)
+    assert urls and all(u.startswith("https://static.crates.io/crates/oxigraph-cli/") for u in urls), urls
+    assert "patch -p1 -F0" in script
+    assert "unset ASTERISM_OXIGRAPH_ACCESS_TOKEN" in script
+    body = re.search(r"^verify_built\(\) \{\n(.*?)\n\}", script, re.M | re.S)
+    assert body is not None
+    assert 'verify_no_http "$bin"' in body.group(1)
+    assert 'verify_requires_token "$bin"' in body.group(1)
+
+
+#: 組みの印（`--version` の `+asterism.N`）→ その印で組むパッチの SHA-256。パッチを変えたら、印を上げて
+#: ここに 1 行足す（前の行は消さない）。印を上げ忘れると、手元に残った前の組み（版の行が同じ）が、
+#: 既に在る物としてそのまま束に入る。
+PATCH_BY_BUILD_TAG = {
+    "asterism.1": "50b4d3d957c33e91aab26658f31f52a3815d3ef225ba53dfe75c767576e75bf6",
+}
+
+
+def test_a_changed_patch_needs_a_new_build_tag() -> None:
+    script = _read("desktop/scripts/build-outer-oxigraph.sh")
+    tag = re.search(r'^OXI_BUILD_TAG="([^"]*)"', script, re.M)
+    pinned = re.search(r'^OXI_PATCH_SHA256="([^"]*)"', script, re.M)
+    assert tag is not None and pinned is not None
+    assert PATCH_BY_BUILD_TAG.get(tag.group(1)) == pinned.group(1), (
+        "パッチを変えたら OXI_BUILD_TAG（スクリプトとパッチの両方）を上げ、PATCH_BY_BUILD_TAG に足す"
+    )
+    assert len(set(PATCH_BY_BUILD_TAG.values())) == len(PATCH_BY_BUILD_TAG)  # 同じパッチに 2 つの印は無い
+
+
+def test_patch_and_python_agree_on_the_variable_and_the_minimum_length() -> None:
+    patch = _read("desktop/third-party/oxigraph/access-token.patch")
+    assert re.findall(r'^\+pub const ACCESS_TOKEN_ENV: &str = "(\w+)";', patch, re.M) == [loopback_auth.OXIGRAPH_TOKEN_ENV]
+    assert re.findall(r"^\+const MIN_TOKEN_LEN: usize = (\d+);", patch, re.M) == [str(loopback_auth.MIN_TOKEN_LEN)]
 
 
 def test_tauri_shell_demands_the_policy_and_passes_the_binary() -> None:
@@ -218,6 +277,23 @@ needs_both = pytest.mark.skipif(
 )
 
 
+def _crate_for_the_script() -> str:
+    """スクリプトへ渡す ``oxigraph-cli`` の .crate の置き場。この検査のためには取得しない。
+
+    手元に在る物（``OXIGRAPH_CLI_CRATE``・cargo の cache）を使う。``OXIGRAPH_CLI_CRATE`` が指す先に
+    まだ無く、ほかにも無いときは、指定のまま渡す（スクリプトがそこへ取得して残す・CI の形）。
+    """
+    given = os.environ.get("OXIGRAPH_CLI_CRATE") or ""
+    if given and Path(given).is_file():
+        return given
+    cached = sorted(Path.home().glob(f".cargo/registry/cache/*/oxigraph-cli-{VERSION}.crate"))
+    if cached:
+        return str(cached[0])
+    if given:
+        return given
+    pytest.skip("oxigraph-cli の .crate が手元に無い（OXIGRAPH_CLI_CRATE・cargo の cache）。この検査は取得しない")
+
+
 @needs_both
 def test_cache_path_uses_a_good_cached_build_and_discards_an_official_one(tmp_path: Path) -> None:
     """組みの所（cargo・rustc）を差し替えて、cache から出す経路を確かめる。(1) 1 回目は組んで cache に置く
@@ -225,6 +301,10 @@ def test_cache_path_uses_a_good_cached_build_and_discards_an_official_one(tmp_pa
     組み直す（公式の物は置かない）。"""
     good, official = nohttp_binary(), oxigraph_binary()
     assert good and official
+    version = subprocess.run([good, "--version"], capture_output=True, text=True, timeout=30).stdout
+    if not version.startswith(f"oxigraph {VERSION}+asterism."):
+        pytest.skip("ASTERISM_OXIGRAPH_OUTER_BIN が今の組みではない（版の行に +asterism. が無い）。組み直して渡す")
+    crate = _crate_for_the_script()
     fake = tmp_path / "bin"
     fake.mkdir()
     count = tmp_path / "cargo-calls"
@@ -241,6 +321,7 @@ def test_cache_path_uses_a_good_cached_build_and_discards_an_official_one(tmp_pa
     for f in ("rustc", "cargo"):
         (fake / f).chmod(0o755)
     env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "OUTER_OXIGRAPH_CACHE_DIR": str(tmp_path / "cache")}
+    env["OXIGRAPH_CLI_CRATE"] = crate
     script = ROOT / "desktop/scripts/build-outer-oxigraph.sh"
 
     def run(out: Path) -> subprocess.CompletedProcess[str]:
@@ -267,6 +348,47 @@ def test_cache_path_uses_a_good_cached_build_and_discards_an_official_one(tmp_pa
     assert "failed verification" in r3.stderr  # 確かめで捨てた
     assert calls() == 2  # 組み直した
     assert sha(tmp_path / "out3") == sha(Path(good)) != sha(Path(official))
+
+
+@needs_both
+def test_a_build_that_answers_without_the_token_is_not_accepted(tmp_path: Path) -> None:
+    """版の行が合い、外へもつなげないが、渡された合言葉を読まない物（組んだ物を、合言葉の環境変数を
+    外して起こす包みで代える）は、既に在る物として受け取らない: 実際に起こす確かめで見つけて、組み直す。"""
+    good = nohttp_binary()
+    assert good
+    version = subprocess.run([good, "--version"], capture_output=True, text=True, timeout=30).stdout
+    if not version.startswith(f"oxigraph {VERSION}+asterism."):
+        pytest.skip("ASTERISM_OXIGRAPH_OUTER_BIN が今の組みではない（版の行に +asterism. が無い）。組み直して渡す")
+    crate = _crate_for_the_script()
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    count = tmp_path / "cargo-calls"
+    (fake / "rustc").write_text(
+        "#!/bin/sh\n"
+        'case "$1" in --version) echo "rustc 1.94.1 (test 2026-01-01)";; -vV) echo "host: test-triple";; esac\n'
+    )
+    (fake / "cargo").write_text(
+        "#!/bin/sh\n"
+        f'echo x >> "{count}"\n'
+        'while [ $# -gt 0 ]; do [ "$1" = "--root" ] && root="$2"; shift; done\n'
+        f'mkdir -p "$root/bin" && cp "{good}" "$root/bin/oxigraph"\n'
+    )
+    out = tmp_path / "out"
+    out.write_text(f'#!/bin/sh\nunset {loopback_auth.OXIGRAPH_TOKEN_ENV}\nexec "{good}" "$@"\n')
+    for f in (fake / "rustc", fake / "cargo", out):
+        f.chmod(0o755)
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "OXIGRAPH_CLI_CRATE": crate}
+    env.pop("OUTER_OXIGRAPH_CACHE_DIR", None)
+    script = ROOT / "desktop/scripts/build-outer-oxigraph.sh"
+    r = subprocess.run(["bash", str(script), str(out)], env=env, capture_output=True, text=True, timeout=180)
+    assert r.returncode == 0, r.stderr
+    # 見つけたのは、合言葉の確かめ（版の行・外への道の確かめは通る物）
+    assert "verify: GET / without the token: HTTP 200 (want 401)" in r.stderr, r.stderr
+    for other in ("verify: --version says", "verify: LOAD reply", "verify: SERVICE reply"):
+        assert other not in r.stderr, r.stderr
+    assert "the existing binary is not the expected build" in r.stderr
+    assert len(count.read_text().splitlines()) == 1  # 組み直した
+    assert out.read_bytes() == Path(good).read_bytes()  # 置いたのは、組んだ物
 
 
 def _cache_key(name: str) -> str:

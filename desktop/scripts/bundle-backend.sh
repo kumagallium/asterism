@@ -5,13 +5,15 @@
 #   backend/uv-python/cpython-3.11*/   standalone CPython (uv-managed,
 #                                      python-build-standalone: relocatable)
 #   backend/…/site-packages            asterism api+ingest[substrate]+step0+mcp
-#   backend/oxigraph                   single-binary Oxigraph server (official release; the INNER store)
-#   backend/oxigraph-outer             the same Oxigraph 0.5.13 built WITHOUT the HTTP client (the OUTER
-#                                      store; SERVICE/LOAD cannot reach other servers). Built from source by
-#                                      build-outer-oxigraph.sh — needs cargo + clang (P0 Step 4d)
+#   backend/oxigraph                   Oxigraph 0.5.13 built from source by build-outer-oxigraph.sh (needs
+#   backend/oxigraph-outer             cargo + clang): WITHOUT the HTTP client (SERVICE/LOAD cannot reach
+#                                      other servers; P0 Step 4d) and WITH the access-token patch
+#                                      (third-party/oxigraph/access-token.patch: requests without the
+#                                      per-launch token are refused). The same file twice: `oxigraph`
+#                                      runs the INNER store, `oxigraph-outer` the OUTER one
 #   backend/pandoc                     pandoc (unmodified official release; Word -> JATS)
 #   backend/licenses/                  third-party license texts (pandoc: GPL-2.0-or-later;
-#                                      oxigraph: MIT OR Apache-2.0 + the dependency list of the outer build)
+#                                      oxigraph: MIT OR Apache-2.0 + the patch + the dependency list)
 #   backend/demo-agent/app.py          Ask agent (spawned by asterism-local)
 #   backend/docling-sidecar/app.py     PDF sidecar (infra/docling-sidecar/app.py, unmodified).
 #                                      Docling itself is NOT bundled: the user installs it on
@@ -19,8 +21,9 @@
 #   backend/datasets/                  bundled example dataset content
 #   backend/ui-dist/                   built SPA (live Ask mode)
 #
-# Idempotent; network only for the first python/oxigraph download and wheel
-# resolution. macOS arm64/x86_64 (Linux later; Windows needs the .exe asset).
+# Idempotent; network only for the first python download, the Oxigraph source
+# (crates.io) and wheel resolution. macOS arm64/x86_64 (Linux later; Windows
+# is not handled here).
 set -euo pipefail
 cd "$(dirname "$0")/.."          # desktop/
 REPO="$(cd .. && pwd)"
@@ -111,37 +114,30 @@ if grep -rlE '^#!/.*(runner|/home/|/Users/)' "$BINDIR" 2>/dev/null | grep -q .; 
   exit 1
 fi
 
-# --- oxigraph single binary ------------------------------------------------
-# 手元に残った別の版の物をそのまま束ねない: 在る物の --version が OXI_VERSION と違えば取り直す。
-if [ -x "$DEST/oxigraph" ] && [ "$("$DEST/oxigraph" --version 2>/dev/null)" != "oxigraph ${OXI_VERSION#v}" ]; then
-  echo "bundled oxigraph is not ${OXI_VERSION} — re-downloading"
-  rm -f "$DEST/oxigraph"
-fi
-if [ ! -x "$DEST/oxigraph" ]; then
-  case "$(uname -sm)" in
-    "Darwin arm64")  ASSET="oxigraph_${OXI_VERSION}_aarch64_apple" ;;
-    "Darwin x86_64") ASSET="oxigraph_${OXI_VERSION}_x86_64_apple" ;;
-    "Linux aarch64") ASSET="oxigraph_${OXI_VERSION}_aarch64_linux_gnu" ;;
-    "Linux x86_64")  ASSET="oxigraph_${OXI_VERSION}_x86_64_linux_gnu" ;;
-    *) echo "unsupported platform: $(uname -sm)" >&2; exit 1 ;;
-  esac
-  URL="https://github.com/oxigraph/oxigraph/releases/download/${OXI_VERSION}/${ASSET}"
-  echo "downloading ${URL}"
-  curl -fL --retry 3 -o "$DEST/oxigraph.tmp" "$URL"
-  chmod +x "$DEST/oxigraph.tmp"
-  mv "$DEST/oxigraph.tmp" "$DEST/oxigraph"
-fi
-[ "$("$DEST/oxigraph" --version)" = "oxigraph ${OXI_VERSION#v}" ] \
-  || { echo "bundled oxigraph is not ${OXI_VERSION}" >&2; exit 1; }
-
-# --- oxigraph for the OUTER store: built without the HTTP client -------------
-# 外側のストアは、SPARQL の SERVICE／LOAD で他のサーバ（内側のストアを含む）へ届いてはならない。
-# 公式の配布物には HTTP クライアントが入っているので、同じ版を機能なしで組んだ物を別に束ねる。
-# 組み方（版・--locked・機能）と、組んだ物が実際に外へつなげないかの確かめは build-outer-oxigraph.sh。
-# 組めない（cargo／clang が無い）ときは、ここで失敗にする（外側用が無いまま束ねない）。
-# Windows の分岐はこのスクリプトに無い（上の分岐と同じ。Windows 版を出すときに足す）。
+# --- oxigraph: one build, both stores ----------------------------------------
+# 内側・外側のストアは、同じ 1 本の Oxigraph で起こす。公式の配布物ではなく、同じ版をソースから組んだ物:
+#   * HTTP クライアントなし: SPARQL の SERVICE／LOAD で他のサーバ（もう片方のストアを含む）へ届かない
+#     （P0 Step 4d）
+#   * 口の合言葉を確かめる: 起こす側（asterism-local）が渡した合言葉を持たない要求を断る
+#     （third-party/oxigraph/access-token.patch。ストアの口は loopback で、同じ機械のほかのプログラム
+#     からも、ブラウザで開いたよそのページからも届く）
+# 組み方（版・ハッシュ・パッチ・--locked・機能）と、組んだ物を実際に起こす確かめ（外へつなげない・
+# 合言葉の無い要求を断る）は build-outer-oxigraph.sh。組めない（cargo／clang が無い）ときは、ここで
+# 失敗にする（守りの無い物を束ねない）。Windows の分岐はこのスクリプトに無い（Windows 版を出すときに足す）。
 bash "$PWD/scripts/build-outer-oxigraph.sh" "$DEST/oxigraph-outer"
 [ -x "$DEST/oxigraph-outer" ] || { echo "oxigraph-outer missing from the bundle" >&2; exit 1; }
+# 内側用（backend/oxigraph）は、いま確かめた物の写し。前の束ねで残った物（公式の配布物・別の版）は、
+# ここで置き換わる。
+cp "$DEST/oxigraph-outer" "$DEST/oxigraph.tmp"
+chmod +x "$DEST/oxigraph.tmp"
+mv "$DEST/oxigraph.tmp" "$DEST/oxigraph"
+# 束ねた 2 つは、OXI_VERSION の、このリポジトリで組んだ物（`--version` に `+asterism.N` の印）
+for f in oxigraph oxigraph-outer; do
+  case "$("$DEST/$f" --version)" in
+    "oxigraph ${OXI_VERSION#v}+asterism."*) ;;
+    *) echo "bundled $f is not the Asterism build of Oxigraph ${OXI_VERSION}" >&2; exit 1 ;;
+  esac
+done
 
 # --- pandoc (Word -> JATS; GPL-2.0-or-later, run as a child process only) ---
 # Pinned official release, sha256-verified. Only bin/pandoc is taken from the
@@ -188,9 +184,10 @@ fi
 rm -rf "$DEST/licenses"
 mkdir -p "$DEST/licenses/pandoc"
 cp third-party/pandoc/COPYING.md third-party/pandoc/COPYRIGHT third-party/pandoc/README.md "$DEST/licenses/pandoc/"
-# Oxigraph（MIT OR Apache-2.0）: 外側用に自前で組んだ物と、その依存の一覧（P0 Step 4d）
+# Oxigraph（MIT OR Apache-2.0）: 自前で組んだ物の許諾・当てたパッチ（何を変えたか）・依存の一覧
 mkdir -p "$DEST/licenses/oxigraph"
-cp third-party/oxigraph/LICENSE-MIT third-party/oxigraph/LICENSE-APACHE third-party/oxigraph/THIRD-PARTY.md "$DEST/licenses/oxigraph/"
+cp third-party/oxigraph/LICENSE-MIT third-party/oxigraph/LICENSE-APACHE third-party/oxigraph/THIRD-PARTY.md \
+  third-party/oxigraph/access-token.patch "$DEST/licenses/oxigraph/"
 
 # --- repo payloads ---------------------------------------------------------
 rm -rf "$DEST/demo-agent" "$DEST/docling-sidecar" "$DEST/datasets" "$DEST/ui-dist" "$DEST/manual"

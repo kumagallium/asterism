@@ -17,6 +17,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from asterism import loopback_auth
 
 
 def oxigraph_binary() -> str | None:
@@ -37,6 +38,18 @@ def nohttp_binary() -> str | None:
     return str(path) if path.is_file() else None
 
 
+def token_binary() -> str | None:
+    """合言葉を確かめる組みの Oxigraph（:func:`nohttp_binary` のうち、版に ``+asterism.`` が
+    付く物）。無ければ None。"""
+    binary = nohttp_binary()
+    if binary is None:
+        return None
+    out = subprocess.run(
+        [binary, "--version"], capture_output=True, text=True, timeout=10, check=False
+    )
+    return binary if "+asterism." in out.stdout + out.stderr else None
+
+
 class Proc:
     def __init__(
         self,
@@ -46,6 +59,7 @@ class Proc:
         binary: str | None = None,
         lan_ip: str | None = None,
         port: int | None = None,
+        access_token: str | None = None,
     ) -> None:
         binary = binary or oxigraph_binary()
         assert binary is not None
@@ -56,6 +70,12 @@ class Proc:
         # URL は LAN の住所で指す
         self.url = f"http://{lan_ip or '127.0.0.1'}:{self.port}"
         bind_host = "0.0.0.0" if lan_ip else "127.0.0.1"
+        # 合言葉は引数でなく環境変数で渡す。親の環境に在る分は写さない
+        env = {k: v for k, v in os.environ.items() if k != loopback_auth.OXIGRAPH_TOKEN_ENV}
+        self.headers: dict[str, str] = {}
+        if access_token is not None:
+            env[loopback_auth.OXIGRAPH_TOKEN_ENV] = access_token
+            self.headers = {"Authorization": f"Bearer {access_token}"}
         self.proc = subprocess.Popen(
             [
                 binary,
@@ -68,6 +88,7 @@ class Proc:
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env,
         )
         deadline = time.monotonic() + 20.0
         while time.monotonic() < deadline:
@@ -83,7 +104,7 @@ class Proc:
         httpx.post(
             self.url + "/update",
             content=q,
-            headers={"Content-Type": "application/sparql-update"},
+            headers={"Content-Type": "application/sparql-update", **self.headers},
             timeout=60,
         ).raise_for_status()
 
@@ -94,6 +115,7 @@ class Proc:
             headers={
                 "Content-Type": "application/sparql-query",
                 "Accept": "application/sparql-results+json",
+                **self.headers,
             },
             timeout=60,
         )

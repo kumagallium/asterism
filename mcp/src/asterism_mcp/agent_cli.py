@@ -50,6 +50,7 @@ from typing import Final
 
 import httpx
 import yaml
+from asterism import loopback_auth
 from asterism.query_tools import QueryToolError, lint_query_tool, parse_query_tools
 
 from asterism_mcp.server import _main as _server_main
@@ -92,6 +93,17 @@ _NO_OXIGRAPH_MSG = (
     "            cargo install oxigraph-cli       (any platform)\n"
     "            https://github.com/oxigraph/oxigraph/releases\n"
     "  (ASTERISM_OXIGRAPH_BIN overrides binary discovery)"
+)
+
+# Printed (to stderr) when the Oxigraph child answers a request that carries no
+# access token. The official Oxigraph release has no access control at all; the
+# build bundled with the Asterism desktop app checks the token this CLI hands it.
+_OPEN_STORE_MSG = (
+    "warning: this Oxigraph build does not check the access token, so other "
+    "programs on this computer, and web pages open in a browser, can read and "
+    "change this bundle's store at {url} while the agent runs.\n"
+    "  To close it, use the Oxigraph that ships inside the Asterism desktop app "
+    "(set ASTERISM_OXIGRAPH_BIN to its path)."
 )
 
 
@@ -200,10 +212,13 @@ def _bundled_oxigraph_candidates() -> list[Path]:
 
 
 def find_oxigraph_binary() -> str | None:
-    """``shutil.which`` → ``ASTERISM_OXIGRAPH_BIN`` → bundled-app candidates."""
-    which = shutil.which("oxigraph")
-    if which:
-        return which
+    """``ASTERISM_OXIGRAPH_BIN`` → bundled-app candidates → ``shutil.which``.
+
+    The explicit override wins (that is what "overrides binary discovery"
+    promises), and a build bundled next to this interpreter comes before
+    whatever ``oxigraph`` happens to be on ``PATH``: the bundled build checks
+    the store's access token, the official release on ``PATH`` does not.
+    """
     override = (os.environ.get("ASTERISM_OXIGRAPH_BIN") or "").strip()
     if override:
         path = Path(override).expanduser()
@@ -212,7 +227,7 @@ def find_oxigraph_binary() -> str | None:
     for candidate in _bundled_oxigraph_candidates():
         if candidate.is_file():
             return str(candidate)
-    return None
+    return shutil.which("oxigraph")
 
 
 def _free_port() -> int:
@@ -222,15 +237,29 @@ def _free_port() -> int:
 
 
 def spawn_oxigraph(
-    binary: str, store_dir: Path, log_path: Path, port: int
+    binary: str,
+    store_dir: Path,
+    log_path: Path,
+    port: int,
+    *,
+    access_token: str | None = None,
 ) -> subprocess.Popen[bytes]:
-    """Start ``oxigraph serve`` on loopback (fixed argv, no shell)."""
+    """Start ``oxigraph serve`` on loopback (fixed argv, no shell).
+
+    ``access_token`` is handed to the child in its environment, never on the
+    command line (arguments show up in the process list). Only an Oxigraph
+    build that checks it reads it (see ``asterism.loopback_auth``).
+    """
     store_dir.mkdir(parents=True, exist_ok=True)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     argv = [binary, "serve", "--location", str(store_dir), "--bind", f"127.0.0.1:{port}"]
     with open(log_path, "ab") as log_file:
         return subprocess.Popen(
-            argv, stdout=log_file, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL
+            argv,
+            stdout=log_file,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+            env=loopback_auth.oxigraph_env(access_token),
         )
 
 
@@ -251,6 +280,8 @@ def wait_oxigraph_ready(
                     "Accept": "application/sparql-results+json",
                 },
                 timeout=2.0,
+                auth=loopback_auth.BearerAuth(),
+                trust_env=False,  # straight to the child we started (never via a proxy)
             )
             if response.status_code == 200:
                 return True
@@ -294,6 +325,8 @@ def load_facts(oxigraph_url: str, directory: Path) -> int:
             content=payload,
             headers={"Content-Type": "application/trig"},
             timeout=httpx.Timeout(20.0, read=120.0, write=120.0),
+            auth=loopback_auth.BearerAuth(),
+            trust_env=False,  # straight to the child we started (never via a proxy)
         )
         response.raise_for_status()
         total += len(payload)
@@ -370,11 +403,19 @@ def cmd_serve(directory: Path, port: int | None, check_only: bool) -> int:
     oxi_port = port if port is not None else _free_port()
     oxigraph_url = f"http://127.0.0.1:{oxi_port}"
     log_path = store_dir / "oxigraph.log"
-    child = spawn_oxigraph(binary, store_dir, log_path, oxi_port)
+    # The store listens on loopback, which other local programs — and web pages
+    # open in a browser — can reach too. Put a per-run access token on it; every
+    # client in this process attaches it via ``asterism.loopback_auth``.
+    token = loopback_auth.new_token()
+    child = spawn_oxigraph(binary, store_dir, log_path, oxi_port, access_token=token)
+    loopback_auth.register(oxigraph_url, token)
     try:
         if not wait_oxigraph_ready(oxigraph_url, child):
             print(f"oxigraph did not become ready — see {log_path}", file=sys.stderr)
             return EXIT_OXIGRAPH_FAILED
+        if loopback_auth.door_state(oxigraph_url) != loopback_auth.DOOR_CLOSED:
+            # stdout is the MCP transport, so this goes to stderr.
+            print(_OPEN_STORE_MSG.format(url=oxigraph_url), file=sys.stderr)
 
         loaded_marker = store_dir / ".loaded"
         if not loaded_marker.is_file():
@@ -391,6 +432,7 @@ def cmd_serve(directory: Path, port: int | None, check_only: bool) -> int:
             return EXIT_OK
     finally:
         _terminate(child)
+        loopback_auth.forget(oxigraph_url)
 
 
 def main(argv: list[str] | None = None) -> int:

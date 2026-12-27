@@ -45,7 +45,7 @@ from typing import Any, Final, Protocol
 from urllib.parse import parse_qs
 
 import httpx
-from asterism import substrate
+from asterism import loopback_auth, substrate
 from asterism.outer_errors import refusal_for, retry_after, set_retry_after
 from asterism.sparql_canon import (
     DEFAULT_MAX_DEPTH,
@@ -964,9 +964,13 @@ class OuterDoor:
             if client is not None:
                 self._client = client
             else:
+                # ``auth``: デスクトップでは、外側のストアの口に起動ごとの合言葉が掛かっている
+                # （asterism.loopback_auth。宛先の出どころが登録と同じときだけ付く）
                 self._client = httpx.AsyncClient(
                     base_url=settings.outer_url,
                     timeout=httpx.Timeout(settings.upstream_timeout_s + 15.0, connect=5.0),
+                    auth=loopback_auth.BearerAuth(),
+                    mounts=loopback_auth.DIRECT_MOUNTS,
                 )
                 self._owns = True
         self._active = 0

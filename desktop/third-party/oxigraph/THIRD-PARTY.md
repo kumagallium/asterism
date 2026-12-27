@@ -1,12 +1,17 @@
-# Oxigraph（外側のストア用・HTTP クライアントなしの組み）— 第三者のライセンス
+# Oxigraph（デスクトップの束のストア用・HTTP クライアントなしの組み）— 第三者のライセンス
 
-`desktop/scripts/build-outer-oxigraph.sh` が、crates.io の `oxigraph-cli` **0.5.13** を
-`--locked --no-default-features --features geosparql,rdf-12` で組んだ物（アプリの
-`Contents/Resources/backend/oxigraph-outer`）。内側のストア用の `backend/oxigraph` は
-同じ版の公式の配布物で、依存の集合は HTTP クライアント分だけ多い（このバイナリの依存はその部分集合）。
+`desktop/scripts/build-outer-oxigraph.sh` が、crates.io の `oxigraph-cli` **0.5.13** の `.crate` を取得して
+SHA-256 を確かめ、下のパッチを当てて、`--locked --no-default-features --features geosparql,rdf-12` で組んだ物。
+アプリの束では、内側のストア（`Contents/Resources/backend/oxigraph`）と外側のストア
+（`Contents/Resources/backend/oxigraph-outer`）の両方が、この同じ 1 本。
 
 - Oxigraph 本体: **MIT OR Apache-2.0**（`LICENSE-MIT`・`LICENSE-APACHE`＝同じ版の上流の写し）。
-  ソースは <https://github.com/oxigraph/oxigraph>（タグ `v0.5.13`）。**改変はしていない**（機能の選択だけ）。
+  ソースは <https://github.com/oxigraph/oxigraph>（タグ `v0.5.13`）。
+- **改変している**（Asterism による変更）: [`access-token.patch`](access-token.patch) を当てて組む。変えたファイルは
+  `src/access_token.rs`（新規）・`src/cli.rs`（版の行）・`src/main.rs`（サーバを包む所）の 3 つ。
+  環境変数 `ASTERISM_OXIGRAPH_ACCESS_TOKEN` が在れば、全部の要求に `Authorization: Bearer <その値>` を求める
+  （無ければ 401。環境変数が無ければ上流と同じ動き）。`--version` は `oxigraph 0.5.13+asterism.1`。
+  変更の許諾は上流と同じ **Apache-2.0 OR MIT**（パッチの冒頭にも書いてある）。パッチは、束の許諾の置き場にも写す。
 - `oxrocksdb-sys` が C/C++ のソースを同梱して組み込む: RocksDB（**Apache-2.0 OR GPL-2.0-only** の二重
   ライセンス。ここでは **Apache-2.0** を選ぶ）・LevelDB 由来の部分（BSD-3-Clause）・LZ4（ライブラリ部分は
   BSD-2-Clause）。これらは cargo のライセンス欄には出ないので、下の一覧に別に書く。
@@ -14,7 +19,7 @@
 
 ## 依存の一覧（`cargo tree -e normal` の出力から作った。組んだ構成で実際に入る物）
 
-作り直し方: 組む元のソース（`cargo install oxigraph-cli --version 0.5.13 --locked` が取る物）の
+作り直し方: 組む元のソース（`oxigraph-cli` 0.5.13 の `.crate` を展開した物。パッチは依存を足さない）の
 フォルダで `cargo tree --offline --locked --no-default-features --features geosparql,rdf-12 -e normal --prefix none --format "{p}|{l}"`。
 Oxigraph の版を上げるときは、この表も作り直す（`docs/architecture/oxigraph-upgrade.md`）。
 

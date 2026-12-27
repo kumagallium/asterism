@@ -22,6 +22,7 @@ Run:  uvicorn app:app --host 0.0.0.0 --port 8090   (single worker — see /conve
 from __future__ import annotations
 
 import asyncio
+import hmac
 import os
 import tempfile
 from contextlib import suppress
@@ -36,6 +37,60 @@ _MAX_PDF_BYTES = int(os.environ.get("DOCLING_MAX_PDF_BYTES", str(64 * 1024 * 102
 _CONVERT_TIMEOUT_S = float(os.environ.get("DOCLING_CONVERT_TIMEOUT_S", "600"))
 
 app = FastAPI(title="asterism docling sidecar")
+
+
+class _RequireBearer:
+    """ASGI gate: let a request through only with ``Authorization: Bearer <token>``.
+
+    The desktop app (``asterism-local``) starts this service as a child on a free loopback
+    port. Loopback is reachable by every program on the machine and by web pages open in a
+    browser, so the parent hands this child a per-launch token (``ASTERISM_DOOR_TOKEN``) and
+    sends it on every call. Anything without it is answered 401 before FastAPI sees it —
+    ``/health`` and CORS preflights included.
+
+    This service does not import ``asterism``, so the gate lives here; it mirrors
+    ``asterism.loopback_auth.RequireBearer`` (the tests hold the two to the same behaviour).
+    """
+
+    _BODY = b"An access token is required"
+
+    def __init__(self, app, token: str) -> None:
+        self._app = app
+        self._expected = f"Bearer {token}".encode("ascii")
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] not in ("http", "websocket"):
+            await self._app(scope, receive, send)
+            return
+        values = [v for k, v in scope.get("headers") or () if k.lower() == b"authorization"]
+        if len(values) == 1 and hmac.compare_digest(values[0], self._expected):
+            await self._app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 401,
+                "headers": [
+                    (b"www-authenticate", b"Bearer"),
+                    (b"content-type", b"text/plain; charset=utf-8"),
+                    (b"content-length", str(len(self._BODY)).encode("ascii")),
+                ],
+            }
+        )
+        await send({"type": "http.response.body", "body": self._BODY})
+
+
+# Take the token out of the environment right away, so nothing started later inherits it.
+# Unset (compose, or a stand-alone run) means no gate, as before. A value that is set but
+# weak is refused: better not to start than to run with a guessable token.
+_DOOR_TOKEN = os.environ.pop("ASTERISM_DOOR_TOKEN", "")
+if _DOOR_TOKEN:
+    if len(_DOOR_TOKEN) < 32 or not all(0x21 <= ord(c) <= 0x7E for c in _DOOR_TOKEN):
+        raise RuntimeError("ASTERISM_DOOR_TOKEN must be at least 32 visible ASCII characters")
+    app.add_middleware(_RequireBearer, token=_DOOR_TOKEN)
 
 # Bound concurrency to ONE conversion at a time so peak RAM (model + inference) is
 # fixed regardless of request load — the lever that keeps the spec requirement small.
