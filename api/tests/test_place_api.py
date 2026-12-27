@@ -206,6 +206,26 @@ def test_place_subjects_three_states(tmp_path: Path) -> None:
         assert items["P-02"]["rows"] == 1
 
 
+def test_place_subjects_answers_400_when_the_match_query_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 読むだけの口の検査が照合の問いを断ったとき、500 でなく理由つきの 400 を返す
+    from asterism import shape_match
+
+    async def refuse(_client: object, _query: str) -> object:
+        raise ValueError("SERVICE is not allowed in the read-only escape")
+
+    monkeypatch.setattr(shape_match, "run_read_escape", refuse)
+    app, _cfg = _build(tmp_path, _subjects_store_client())
+    with TestClient(app, headers=_AUTH) as client:
+        sid = _stage(client)
+        r = client.post(
+            "/api/place/subjects", json={"staging_id": sid, "type_id": _PLANT_CLASS}
+        )
+        assert r.status_code == 400, r.text
+        assert "SERVICE is not allowed" in r.json()["detail"]
+
+
 def test_place_subjects_unknown_type_id_is_404(
     tmp_path: Path, healthy_client: OxigraphClient
 ) -> None:

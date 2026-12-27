@@ -2432,9 +2432,9 @@ async def canonical_merge_query(client: SupportsSparql, query: str) -> str:
 async def run_read_escape(client: SupportsSparql, query: str) -> tuple[str, dict]:
     """読むだけの SELECT/ASK を、範囲つきで実行する。``(effective, 結果の JSON)`` を返す。
 
-    読み手が ``sparql_select_scoped`` を持てば（内側の Oxigraph の読み手）、範囲を SPARQL
-    プロトコルの引数で渡す。持たない読み手（rdflib を使うテストの代役・外側のストア）は、
-    ``FROM`` を足した文をそのまま読む（外側は公開データだけを持ち、戸口は自分で範囲を決め直す）。
+    読み手が ``sparql_select_scoped`` を持てば（Oxigraph へ直に問う読み手）、範囲を SPARQL
+    プロトコルの引数で渡す。持たない読み手（rdflib を使うテストの代役・戸口越しの外側）は、
+    ``FROM`` を足した文をそのまま読む（戸口は自分で範囲を決め直す）。
     """
     effective, scope = await read_escape(client, query)
     return effective, await select_in_scope(client, effective, scope)

@@ -264,6 +264,22 @@ async def test_the_declared_tools_the_shape_match_and_the_home_count_read_scoped
         assert fake.plain == []
 
 
+async def test_the_outer_store_asked_directly_reads_scoped_and_the_door_does_not() -> None:
+    # 束の手元のストア（直に問う作り方）は範囲を引数でも渡す。戸口越しは問いの文をそのまま渡す
+    from asterism.store_outer import OuterStore
+
+    direct = OuterStore.raw("http://127.0.0.1:1")
+    try:
+        assert callable(direct.sparql_select_scoped)
+    finally:
+        await direct.aclose()
+    door = OuterStore.via_door("http://127.0.0.1:1")
+    try:
+        assert door.sparql_select_scoped is None
+    finally:
+        await door.aclose()
+
+
 def test_the_real_inner_readers_take_a_scope() -> None:
     # 本物の内側の読み手が範囲つきの口を失うと、範囲は文の中の FROM だけに戻る
     assert callable(getattr(OxigraphClient, "sparql_select_scoped", None))
