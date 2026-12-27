@@ -17,10 +17,12 @@ dependencies = [
     "defusedxml>=0.7",
     # query_tools lint gate: parse a declared SPARQL template with the SAME
     # parser the store runs (rdflib's SPARQL parser accepts undeclared prefixes,
-    # so it cannot catch the class of bug this gate exists for). >=0.3 because
-    # morph-kgc (the substrate extra) pins pyoxigraph<0.4 — the parse API and
-    # error reporting we rely on exist in both lines.
-    "pyoxigraph>=0.3",
+    # so it cannot catch the class of bug this gate exists for).
+    # <0.4 is our own cap: morph-kgc used to pin pyoxigraph<0.4 for us, but
+    # 2.11.0 dropped that pin and the resolver moved to 0.5.14, whose API differs
+    # (Store.load() has no mime_type=, an ASK result has no .variables). Lift the
+    # cap only together with the code that calls those.
+    "pyoxigraph>=0.3,<0.4",
     # Excel (.xlsx) → CSV conversion at the ingestion boundary (kantan-mode K6):
     # asterism.tabularize.xlsx_to_csvs reads the workbook directly (no pandas).
     "openpyxl>=3.1",

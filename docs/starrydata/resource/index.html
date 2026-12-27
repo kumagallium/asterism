@@ -42,7 +42,7 @@ for humans, content-negotiated).</p>
 
 <ul>
   <li><strong>Public hosted SPARQL endpoint</strong>: <em>(none yet — Phase 1 deployments are self-hosted on closed servers per the sovereignty-first design)</em></li>
-  <li><strong>Run locally</strong>: <code>docker compose up -d --build</code> on the <a href="https://github.com/kumagallium/asterism">asterism</a> repository, then POST a Turtle file to <code>http://localhost:7878/store?default</code></li>
+  <li><strong>Run locally</strong>: <code>docker compose -f compose.yaml -f compose.inner-port.yaml up -d --build</code> on the <a href="https://github.com/kumagallium/asterism">asterism</a> repository, then POST a Turtle file to <code>http://localhost:7878/store?default</code></li>
   <li><strong>Query via MCP</strong>: register the togomcp container in any MCP-aware AI client (Claude Code, Cursor, Dify) — see the <a href="https://github.com/kumagallium/asterism/blob/main/docs/architecture/crucible-registration.md">Crucible registration recipe</a></li>
 </ul>
 

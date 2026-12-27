@@ -65,9 +65,13 @@ curl -F file=@papers.csv -H "X-Asterism-Token: $ASTERISM_API_TOKEN" \
 curl -H "X-Asterism-Token: $ASTERISM_API_TOKEN" http://localhost:8080/jobs | jq
 
 # SPARQL directly against the (loopback-only) inner store — for local debugging.
-# compose.yaml runs two Oxigraph stores: the inner store (today's store, host port 7878)
-# and the outer store (host port 7879, empty until it is built).
-# Oxigraph itself has no auth; never publish these ports on a shared network.
+# compose.yaml runs two Oxigraph stores: the inner store (today's store) and the outer
+# store (empty until it is built). Neither store is published on the host by default;
+# host port 7879 is a read-only relay (/query only) to the outer data.
+# Oxigraph itself has no auth; never publish a store port on a shared network.
+# To reach the inner store on 127.0.0.1:7878, add the override file (start without it
+# again when done; don't use it on a shared machine):
+docker compose -f compose.yaml -f compose.inner-port.yaml up -d oxigraph-inner
 curl -G http://localhost:7878/query \
   --data-urlencode 'query=SELECT (COUNT(*) AS ?c) WHERE { ?s ?p ?o }'
 
@@ -172,12 +176,14 @@ togomcp catalog so its own `find_databases` finds it — is
 The quickstart above is for **local, single-user** use. Asterism is designed to be
 self-hosted over confidential, unpublished data, so the defaults are safe-by-default:
 
-- **Loopback by default.** Every published port in `compose.yaml` (Oxigraph inner `7878`,
-  Oxigraph outer `7879`, upload-api `8080`, togomcp `8000`, MCP front `8002`) and
-  `compose.demo.yaml` (`8090`) binds to `127.0.0.1`. Oxigraph has *no* authentication
-  and a writable `/update` endpoint — never publish `7878`/`7879` on a shared network.
-  Sibling services reach the stores in-network via `http://oxigraph-inner:7878` (inner)
-  and `http://oxigraph:7878` (outer).
+- **Loopback by default.** Every published port in `compose.yaml` (the read-only outer
+  relay `7879`, upload-api `8080`, togomcp `8000`, MCP front `8002`) and
+  `compose.demo.yaml` (`8090`) binds to `127.0.0.1`. The Oxigraph stores themselves are
+  not published on the host by default; `compose.inner-port.yaml` publishes the inner one
+  on `127.0.0.1:7878` while you need it. Oxigraph has *no* authentication
+  and a writable `/update` endpoint — never publish a store port on a shared network.
+  Sibling services reach the inner store in-network via `http://oxigraph-inner:7878`
+  and read the outer data through the relay at `http://oxigraph:7878`.
 - **Raw SPARQL is off by default.** The arbitrary read-only SPARQL escape (MCP
   `sparql_query`, `/api/sparql`, `/demo/sparql`) is withheld unless you set
   `ASTERISM_EXPOSE_RAW_SPARQL=1`. Typed, human-vetted query tools are always on.

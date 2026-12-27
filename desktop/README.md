@@ -54,6 +54,11 @@ cd ui && npm ci && VITE_DEMO_MODE=live VITE_DEMO_AGENT_URL=/ npm run build && cd
 cd api && uv venv .venv && uv pip install -e ../ingest && uv pip install -e '.[local]' && cd ..
 ```
 
+An official Oxigraph build (Homebrew, `cargo install`) does not check the per-launch access
+token the backend gives each store, so in this form the two store ports stay open on
+loopback and the backend logs a warning and continues. The self-contained bundle below
+ships a build that does check it.
+
 Then:
 
 ```bash
@@ -76,12 +81,14 @@ Backend output goes to the app log dir (macOS:
 
 - standalone CPython (uv-managed, relocatable) with the asterism packages
   installed non-editable (`ingest[substrate]` / `step0` / `mcp` / `api`),
-- the Oxigraph single binary (pinned release, per-arch download; the INNER store),
-- `oxigraph-outer`: the same Oxigraph version built **without its HTTP client**
-  (`scripts/build-outer-oxigraph.sh`; the OUTER store — SPARQL `SERVICE`/`LOAD` cannot
-  reach other servers, and the backend re-checks that on every start before it opens the
-  outer doors). Building it needs `cargo` and a C compiler (clang) and takes ~3 minutes;
-  the shell passes it as `ASTERISM_OXIGRAPH_OUTER_BIN` with `ASTERISM_OUTER_NET_POLICY=require`.
+- `oxigraph` (the INNER store) and `oxigraph-outer` (the OUTER store): the same single binary,
+  built from the pinned Oxigraph source (`scripts/build-outer-oxigraph.sh`) **without its HTTP
+  client** (SPARQL `SERVICE`/`LOAD` cannot reach other servers, and the backend re-checks that
+  for the outer store on every start before it opens the outer doors) and **with a small
+  access-token patch** (`third-party/oxigraph/access-token.patch`: the backend gives each store
+  a new token on every launch, and requests without it are answered 401). Building it needs
+  `cargo`, a C compiler (clang) and `patch`, and takes ~3 minutes; the shell passes the outer one
+  as `ASTERISM_OXIGRAPH_OUTER_BIN` with `ASTERISM_OUTER_NET_POLICY=require`.
   Version upgrades: `docs/architecture/oxigraph-upgrade.md`,
 - the pandoc binary (pinned official release, sha256-verified; Word import — the
   shell passes it to the backend as `ASTERISM_PANDOC_BIN`) and `licenses/`

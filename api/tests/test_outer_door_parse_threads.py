@@ -106,8 +106,9 @@ def test_unlocked_concurrent_parse_is_unsafe_and_guard_recovers() -> None:
         by_race = bool(failing())
         if not by_race:  # 運で壊れなかった: 壊れた形を直に置く
             class _B:
-                def parseString(self, *a, **kw):
+                def parse_string(self, *a, **kw):
                     raise TypeError("<lambda>() missing 1 required positional argument: 'x'")
+                parseString = parse_string
             RP.Query = _B()
         victims = failing()
         assert victims, "壊れた状態を作れなかった"
@@ -185,11 +186,15 @@ def _put_the_broken_shape(*, only_graph_forms: bool) -> None:
     real = rdflib_parser.Query
 
     class _Broken:
-        def parseString(self, text, *a, **kw):
+        # rdflib 7.6 の parseQuery は parse_string を呼ぶ（古い名前は parseString）。片方しか持たないと、
+        # 読めるはずの SELECT まで AttributeError で落ち、部分的な壊れを作れない。両方の名前で受ける
+        def parse_string(self, text, *a, **kw):
             head = text.lstrip()[:9].upper()
             if only_graph_forms and not head.startswith(("DESCRIBE", "CONSTRUCT")):
-                return real.parseString(text, *a, **kw)
+                return real.parse_string(text, *a, **kw)
             raise TypeError("<lambda>() missing 1 required positional argument: 'x'")
+
+        parseString = parse_string
 
     rdflib_parser.Query = _Broken()
 

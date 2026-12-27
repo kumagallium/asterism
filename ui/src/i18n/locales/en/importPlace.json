@@ -10,6 +10,7 @@
     "title": "Connect to Graphium",
     "body": "Copy Graphium's findings and topics, and build terms and relations.",
     "connect": "Connect",
+    "open": "Enter location to connect",
     "import": "Import",
     "script": "Graphium start file",
     "root": "Graphium vault folder",

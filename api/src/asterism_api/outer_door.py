@@ -12,9 +12,10 @@
 * 利用者の ``FROM``／``FROM NAMED`` を含まない
 * 長さが上限以下・同時に走る数が上限以下
 
-読み範囲は、戸口が ``FROM``／``FROM NAMED`` を、種類ごとの正しい位置へ足して決める（E1: プロトコルの
-引数は複数付けても最後の 1 つしか効かない・E6: 今までの足し方は ``CONSTRUCT`` で構文エラー・
-``DESCRIBE <iri>`` に付かない）。範囲が空でも、存在しない名前を捨て値として必ず付ける（E3: 引数も
+読み範囲は、戸口が ``FROM``／``FROM NAMED`` を、種類ごとの正しい位置へ足して決める（E1: 設計の時点では
+「プロトコルの引数は複数付けても最後の 1 つしか効かない」と記録した。2026-12-27 に Oxigraph 0.5.13
+（内側用・外側用のビルド・GET と POST）で測り直すと、複数の引数は全部効いた。戸口の方式は変えていない・
+E6: 今までの足し方は ``CONSTRUCT`` で構文エラー・``DESCRIBE <iri>`` に付かない）。範囲が空でも、存在しない名前を捨て値として必ず付ける（E3: 引数も
 ``FROM`` も無い問いは全部のグラフが見える）。足したあとは、``rdflib`` で読み直して、足した
 ``FROM``／``FROM NAMED`` がちょうど範囲どおりかを確かめる（足し間違いは通さない）。
 
@@ -45,7 +46,7 @@ from typing import Any, Final, Protocol
 from urllib.parse import parse_qs
 
 import httpx
-from asterism import substrate
+from asterism import loopback_auth, substrate
 from asterism.outer_errors import refusal_for, retry_after, set_retry_after
 from asterism.sparql_canon import (
     DEFAULT_MAX_DEPTH,
@@ -964,9 +965,13 @@ class OuterDoor:
             if client is not None:
                 self._client = client
             else:
+                # ``auth``: デスクトップでは、外側のストアの口に起動ごとの合言葉が掛かっている
+                # （asterism.loopback_auth。宛先の出どころが登録と同じときだけ付く）
                 self._client = httpx.AsyncClient(
                     base_url=settings.outer_url,
                     timeout=httpx.Timeout(settings.upstream_timeout_s + 15.0, connect=5.0),
+                    auth=loopback_auth.BearerAuth(),
+                    mounts=loopback_auth.DIRECT_MOUNTS,
                 )
                 self._owns = True
         self._active = 0

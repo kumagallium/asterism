@@ -216,6 +216,16 @@ class OuterStore:
         body, _ctype = await self.__transport.query(query, ntriples=ntriples)
         return body
 
+    @property
+    def sparql_select_scoped(self) -> Any:
+        """直に問う作り方（束の手元のストア・写す役）のときだけ、範囲を引数で渡す口を出す。
+
+        戸口越しのとき・包んだ読み手がその口を持たないときは ``None``（問いの文をそのまま渡す。
+        戸口は自分で範囲を決める）。:func:`asterism.substrate.select_in_scope` は、この口が
+        在るときだけ範囲を引数で渡す。
+        """
+        return getattr(self.__client, "sparql_select_scoped", None)
+
     async def sparql_select(self, query: str) -> dict[str, object]:
         if self.__client is not None:
             return await self.__client.sparql_select(query)

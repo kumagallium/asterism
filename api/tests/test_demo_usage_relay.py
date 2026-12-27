@@ -165,7 +165,11 @@ def test_the_desktop_child_environment_has_no_key() -> None:
 
 def test_local_main_builds_the_child_env_through_the_filter() -> None:
     src = (ROOT / "api/src/asterism_api/local.py").read_text(encoding="utf-8")
-    assert "child_env = demo_agent_env(os.environ)" in src
+    assert re.search(
+        r"child_env = demo_agent_env\(\s*os\.environ, door_token=token, store_urls=\[store_url\]\s*\)",
+        src,
+    )
+    assert re.search(r"spawn_demo_agent\([^)]*\bchild_env\s*\)", src)
     assert not re.search(r'child_env\["ASTERISM_API_(URL|TOKEN)"\]', src)
 
 
