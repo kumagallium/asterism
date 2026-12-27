@@ -1,5 +1,13 @@
 # Changelog
 
+## [v0.79.6](https://github.com/kumagallium/asterism/compare/v0.79.5...v0.79.6) - 2026-12-27
+
+- fix: scope the directly-asked outer store and answer 400 when a match query is refused by @kumagallium in https://github.com/kumagallium/asterism/pull/933
+- chore(deps): bump the actions group across 1 directory with 4 updates by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/922
+- chore(deps): bump transformers from 5.23.0 to 5.25.0 in /api/src/asterism_api/pdf_runtime in the python-security group across 1 directory by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/923
+- fix(deps): bump es-toolkit to 1.54.0 in ui (GHSA-mc5p-3gj7-h877) by @kumagallium in https://github.com/kumagallium/asterism/pull/925
+- chore(deps-dev): bump semver from 6.3.1 to 6.3.2 in /ui in the ui-security group across 1 directory by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/924
+
 ## [v0.79.5](https://github.com/kumagallium/asterism/compare/v0.79.4...v0.79.5) - 2026-12-27
 
 - docs(manual): add the v0.79.4 milestone to the roadmap by @kumagallium in https://github.com/kumagallium/asterism/pull/930
