@@ -30,6 +30,7 @@ from asterism.substrate import SupportsSparql, run_read_escape
 
 __all__ = [
     "ColumnSignature",
+    "MatchQueryRefusedError",
     "MissingKeyColumnsError",
     "ShapeMatch",
     "TypeSignature",
@@ -389,8 +390,15 @@ def _safe_iris(iris: set[str]) -> list[str]:
     return sorted(iri for iri in iris if _safe_iri(iri) is not None)
 
 
+class MatchQueryRefusedError(ValueError):
+    """照合の問いが、読むだけの口の検査で断られた（型の定義や置いた表が、通せない形の問いを作った）。"""
+
+
 async def _run_select(client: SupportsSparql, query: str) -> list[dict[str, dict[str, Any]]]:
-    _effective, data = await run_read_escape(client, query)
+    try:
+        _effective, data = await run_read_escape(client, query)
+    except ValueError as exc:
+        raise MatchQueryRefusedError(str(exc)) from exc
     results = data.get("results", {}) if isinstance(data, dict) else {}
     return results.get("bindings", []) if isinstance(results, dict) else []
 
