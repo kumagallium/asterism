@@ -26,7 +26,7 @@ from asterism.mapping_ir_read import (
     template_placeholders,
 )
 from asterism.subjects import label_union_clause, pick_label
-from asterism.substrate import SupportsSparql, canonical_merge_query
+from asterism.substrate import SupportsSparql, run_read_escape
 
 __all__ = [
     "ColumnSignature",
@@ -390,8 +390,7 @@ def _safe_iris(iris: set[str]) -> list[str]:
 
 
 async def _run_select(client: SupportsSparql, query: str) -> list[dict[str, dict[str, Any]]]:
-    scoped = await canonical_merge_query(client, query)
-    data = await client.sparql_select(scoped)
+    _effective, data = await run_read_escape(client, query)
     results = data.get("results", {}) if isinstance(data, dict) else {}
     return results.get("bindings", []) if isinstance(results, dict) else []
 
