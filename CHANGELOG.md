@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.79.5](https://github.com/kumagallium/asterism/compare/v0.79.4...v0.79.5) - 2026-12-27
+
+- docs(manual): add the v0.79.4 milestone to the roadmap by @kumagallium in https://github.com/kumagallium/asterism/pull/930
+- fix(ingest): pass the read scope to the store as protocol dataset parameters by @kumagallium in https://github.com/kumagallium/asterism/pull/932
+
 ## [v0.79.4](https://github.com/kumagallium/asterism/compare/v0.79.3...v0.79.4) - 2026-12-27
 
 - test(netcheck): accept both wordings for a connection the sink closed by @kumagallium in https://github.com/kumagallium/asterism/pull/920
