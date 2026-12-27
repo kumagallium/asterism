@@ -2050,7 +2050,33 @@ _SERVICE: re.Pattern[str] = re.compile(r"\bservice\b", re.IGNORECASE)
 _GRAPH_KEYWORD: re.Pattern[str] = re.compile(r"\bgraph\b", re.IGNORECASE)
 # FROM / FROM NAMED head; the IRI itself is read from the original (un-blanked) query.
 _FROM_HEAD: re.Pattern[str] = re.compile(r"\bfrom\b", re.IGNORECASE)
-_FROM_IRI: re.Pattern[str] = re.compile(r"\s*(named\b\s*)?<([^>\s]+)>", re.IGNORECASE)
+
+
+def _from_target(query: str, pos: int) -> tuple[bool, str] | None:
+    """``FROM`` の直後（``pos``）から ``(NAMED か, IRI)`` を読む。``<IRI>`` でなければ ``None``。
+
+    正規表現を使わずに 1 回だけ前へ進む（空白の長い入力でも、読む量は文字数に比例する）。
+    """
+    n = len(query)
+    while pos < n and query[pos].isspace():
+        pos += 1
+    named = False
+    if query[pos : pos + 5].lower() == "named" and not (
+        pos + 5 < n and (query[pos + 5].isalnum() or query[pos + 5] == "_")
+    ):
+        named = True
+        pos += 5
+        while pos < n and query[pos].isspace():
+            pos += 1
+    if pos >= n or query[pos] != "<":
+        return None
+    end = pos + 1
+    while end < n and query[end] != ">" and not query[end].isspace():
+        end += 1
+    if end >= n or query[end] != ">" or end == pos + 1:
+        return None
+    return named, query[pos + 1 : end]
+
 
 
 #: 読める範囲が空のときに、範囲の引数へ入れる「存在しない名前」。引数を 1 つも付けない要求は
@@ -2104,10 +2130,10 @@ def _dataset_clauses(query: str) -> tuple[list[str], list[str]] | None:
     default: list[str] = []
     named: list[str] = []
     for m in _FROM_HEAD.finditer(view):
-        im = _FROM_IRI.match(query, m.end())
-        if im is None:
+        got = _from_target(query, m.end())
+        if got is None:
             return None
-        (named if im.group(1) else default).append(im.group(2))
+        (named if got[0] else default).append(got[1])
     return default, named
 
 

@@ -82,6 +82,25 @@ async def test_the_callers_from_becomes_the_scope_split_by_kind() -> None:
     assert scope == ReadScope((A,), (B,))
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f"<{A}> WHERE", (False, A)),
+        (f"  \n NAMED\t<{A}>", (True, A)),
+        (f"named<{A}>", (True, A)),
+        (f"namedx <{A}>", None),
+        ("ex:g WHERE", None),
+        ("<> WHERE", None),
+        ("<https://ex/a b>", None),
+        ("<https://ex/unclosed", None),
+        ("", None),
+        (" " * 5000, None),
+    ],
+)
+def test_from_target_reads_one_explicit_iri(text: str, expected: tuple[bool, str] | None) -> None:
+    assert substrate._from_target("FROM" + text, 4) == expected
+
+
 async def test_a_missing_kind_is_the_void_graph_never_an_absent_parameter() -> None:
     # FROM だけ・FROM NAMED だけの問いでも、両方の引数が必ず付く（付かない側は全部が見える）
     _, only_default = await read_escape(_Fake([A]), f"SELECT ?s FROM <{A}> WHERE {{ ?s ?p ?o }}")
