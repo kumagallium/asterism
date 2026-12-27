@@ -215,8 +215,8 @@ jobs:
   # 外側の Oxigraph を HTTP クライアントなしで組み、本物の 2 種類（公式の物・組んだ物）で
   # 起動時の確かめ（外へつなげないか）を走らせる（P0 Step 4d）。api ジョブの pytest では、組んだ物が
   # 要る検査は理由つきで飛ばされる（ASTERISM_OXIGRAPH_OUTER_BIN が無い）ので、ここで実際に走らせる。
-  # 新しい action は足さない（GitHub のランナーに入っている cargo・clang を使う）。キャッシュ無し
-  # （毎回組む。実測は初回の実行のあとにここへ書く）。
+  # 新しい action は足さない（GitHub のランナーに入っている cargo・clang を使う）。組んだ物は cache に
+  # 置き、鍵が完全に一致したときだけ使う（下の cache の段。実測は初回の実行のあとにここへ書く）。
   outer-nohttp:
     name: outer store without HTTP client (build + net check)
     runs-on: ubuntu-latest
@@ -257,19 +257,28 @@ jobs:
       # 外側用の Oxigraph（HTTP クライアントなし）の組みの cache。鍵が**完全に一致**したときだけ使う
       # （restore-keys は付けない＝古い物を拾わない）。cache から出した物も、置く前に必ず
       # build-outer-oxigraph.sh が verify_no_http を通す。cache が無くても組める。
+      # ソース（oxigraph-cli の .crate）も一緒に置く: 組みが cache から出たときも、下の検査（組みの
+      # 経路）が同じファイルを使えて、検査の中で取得しない（SHA-256 はスクリプトが毎回確かめる）。
       - name: Cache the outer-store Oxigraph build
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/outer-oxigraph-cache
+          path: |
+            ${{ runner.temp }}/outer-oxigraph-cache
+            ${{ runner.temp }}/oxigraph-cli.crate
           key: outer-oxigraph-${{ runner.os }}-${{ runner.arch }}-oxigraph-0.5.13-rust-1.94.1-features-geosparql+rdf-12-${{ hashFiles('desktop/scripts/build-outer-oxigraph.sh') }}
 
-      # 組んだ後（cache から出した物も）、スクリプトが実際に起こして LOAD／SERVICE が届かない事を確かめてから置く。
+      # 組んだ後（cache から出した物も）、スクリプトが実際に起こして、LOAD／SERVICE が届かない事と、
+      # 合言葉の無い要求を断る事を確かめてから置く。
+      # OXIGRAPH_CLI_CRATE: ソース（oxigraph-cli の .crate）の置き場。スクリプトが、無ければここへ取得して
+      # 残す（SHA-256 は毎回確かめる）。下の検査（組みの経路）が同じファイルを使う。
       - name: Build Oxigraph without the HTTP client
         env:
           OUTER_OXIGRAPH_CACHE_DIR: ${{ runner.temp }}/outer-oxigraph-cache
+          OXIGRAPH_CLI_CRATE: ${{ runner.temp }}/oxigraph-cli.crate
         run: |
           bash desktop/scripts/build-outer-oxigraph.sh "$RUNNER_TEMP/oxigraph-outer-bin/oxigraph"
           echo "ASTERISM_OXIGRAPH_OUTER_BIN=$RUNNER_TEMP/oxigraph-outer-bin/oxigraph" >> "$GITHUB_ENV"
+          echo "OXIGRAPH_CLI_CRATE=$OXIGRAPH_CLI_CRATE" >> "$GITHUB_ENV"
 
       - name: Net check tests (both Oxigraph builds)
         working-directory: api
@@ -277,7 +286,7 @@ jobs:
         # 検査が、黙って飛ばされない）。
         run: |
           set -o pipefail
-          uv run pytest tests/test_outer_netcheck.py tests/test_outer_netcheck_packaging.py tests/test_outer_launch.py -v -rs | tee "$RUNNER_TEMP/netcheck.log"
+          uv run pytest tests/test_outer_netcheck.py tests/test_outer_netcheck_packaging.py tests/test_outer_launch.py tests/test_loopback_door.py tests/test_loopback_door_real.py -v -rs | tee "$RUNNER_TEMP/netcheck.log"
           if grep -qE "^SKIPPED|[0-9]+ skipped" "$RUNNER_TEMP/netcheck.log"; then
             echo "::error::skipped tests found in the net check job (the outer-store build must run all of them)"
             grep -E "^SKIPPED" "$RUNNER_TEMP/netcheck.log" || true

@@ -4,6 +4,10 @@
   grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
   gap: var(--space-3);
 }
+/* 並びが決まるまでの一瞬。場所は取ったまま隠す（下の一覧が動かないように） */
+.imp-cards.is-waiting {
+  visibility: hidden;
+}
 .imp-card {
   display: flex;
   flex-direction: column;

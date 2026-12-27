@@ -45,14 +45,14 @@ import threading
 import time
 import uuid
 import webbrowser
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 import httpx
-from asterism import outer_netcheck, record_store, records, substrate
+from asterism import loopback_auth, outer_netcheck, record_store, records, substrate
 from asterism import subjects as subjects_mod
 from asterism.dataset_summary import DEMO_DATASET_ID
 from asterism.oxigraph_client import OxigraphClient, OxigraphConfig
@@ -227,12 +227,22 @@ def local_env(
 _EMPTY_MEANS_UNSET = frozenset({"ASTERISM_API_TOKEN"})
 
 
-def demo_agent_env(environ: Any) -> dict[str, str]:
+def demo_agent_env(
+    environ: Any, *, door_token: str | None = None, store_urls: Sequence[str] = ()
+) -> dict[str, str]:
     """demo-agent の子へ渡す環境。**渡す一覧**（``asterism_api.demo_env``）に在る名前だけを、
     親の環境から写す。アプリの鍵（``ASTERISM_API_TOKEN``）・鍵のファイル・ゲートの合言葉・
     ``*_PASSWORD`` など、demo-agent が読まない物は、親の環境にあっても渡らない
-    （除く一覧ではない）。"""
-    return {k: v for k, v in dict(environ).items() if demo_env.passes(k)}
+    （除く一覧ではない）。
+
+    loopback の口の合言葉（``asterism.loopback_auth``）は親の環境には無いので、ここで足す:
+    ``door_token``＝子が自分の口に掛ける合言葉。``store_urls``＝子がつなぐストア。登録の在る
+    出どころの合言葉だけが、出どころと対で渡る。"""
+    env = {k: v for k, v in dict(environ).items() if demo_env.passes(k)}
+    if door_token is not None:
+        env[loopback_auth.DOOR_TOKEN_ENV] = door_token
+    env.update(loopback_auth.peer_tokens_env(store_urls))
+    return env
 
 
 def apply_env_defaults(values: dict[str, str], environ: Any) -> None:
@@ -476,6 +486,22 @@ def resolve_outer_net_policy(environ: Any = None) -> str:
     return outer_netcheck.POLICY_WARN
 
 
+def resolve_door_policy(environ: Any = None) -> str:
+    """起こした子の口（loopback）の合言葉の方針（``require``／``warn``）。
+
+    * 製品の入口（デスクトップの殻）が ``ASTERISM_OUTER_NET_POLICY`` を**明示**して渡したときは、
+      その値（読めない値は ``require``＝閉じる側）。``require`` では、合言葉なしの要求を断らない
+      子を使わない（内側のストアなら起動しない）。
+    * 明示が無いとき（手元でソースから起こす開発の形）は ``warn``。外側用バイナリだけを渡した形
+      （:func:`resolve_outer_net_policy` が ``require`` を返す）でも ``warn`` のまま: 内側に公式の
+      Oxigraph を使う今までの開発の起こし方を、起動できなくしない。警告は出る。
+    """
+    env = os.environ if environ is None else environ
+    if (env.get(NET_POLICY_ENV) or "").strip():
+        return resolve_outer_net_policy(env)
+    return outer_netcheck.POLICY_WARN
+
+
 def find_outer_oxigraph_binary(
     inner_binary: str, policy: str, environ: Any = None
 ) -> str | None:
@@ -528,8 +554,13 @@ def spawn_oxigraph(
     port: int,
     *,
     extra_args: Sequence[str] = (),
+    access_token: str | None = None,
 ) -> subprocess.Popen[bytes]:
-    """Start ``oxigraph serve`` on loopback (fixed argv, no shell)."""
+    """Start ``oxigraph serve`` on loopback (fixed argv, no shell).
+
+    ``access_token``: この子の口に掛ける合言葉。**引数ではなく環境変数で渡す**（引数は、同じ機械の
+    ほかの利用者にもプロセスの一覧で見える）。合言葉の名前は、親の環境に在っても子へ写さない。
+    """
     store_dir.mkdir(parents=True, exist_ok=True)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     argv = [
@@ -547,6 +578,7 @@ def spawn_oxigraph(
             stdout=log_file,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
+            env=loopback_auth.oxigraph_env(access_token),
         )
 
 
@@ -567,6 +599,8 @@ def wait_oxigraph_ready(
                     "Accept": "application/sparql-results+json",
                 },
                 timeout=2.0,
+                auth=loopback_auth.BearerAuth(),
+                trust_env=False,  # 起こした子へは直に（合言葉をプロキシへ送らない）
             )
             if response.status_code == 200:
                 return True
@@ -576,32 +610,118 @@ def wait_oxigraph_ready(
     return False
 
 
+_STORE_DOOR_HINT = (
+    "The bundled app ships an Oxigraph build that requires the token; point "
+    "ASTERISM_OXIGRAPH_BIN / ASTERISM_OXIGRAPH_OUTER_BIN at such a build to close it."
+)
+
+
+def child_door_ok(url: str, policy: str, label: str, hint: str = "") -> bool:
+    """起こした子の口が、合言葉なしの要求を**本当に断るか**を確かめる。続けてよければ True。
+
+    名前や版では信じず、合言葉を付けない要求を 1 回送って決める（``loopback_auth.door_state``）。
+    ``label`` は、ログに出す子の名前（``inner-store``・``outer-store``・``demo-agent``。
+    文ではなく識別子）。
+
+    * 断られた（401）→ True。
+    * 断られなかった・確かめられなかった →
+      ``require``（製品の形）なら False（呼び手はこの子を使わない）。
+      ``warn``（手元でソースから起こす開発の形）なら、警告を出して True。
+    """
+    return _door_verdict(url, policy, label, hint)[0]
+
+
+def _door_verdict(url: str, policy: str, label: str, hint: str) -> tuple[bool, str]:
+    """:func:`child_door_ok` の中身。続けてよいかと、見えた口の状態（``loopback_auth.DOOR_*``）。"""
+    state = loopback_auth.door_state(url)
+    if state == loopback_auth.DOOR_CLOSED:
+        return True, state
+    if policy == outer_netcheck.POLICY_REQUIRE:
+        logger.error(
+            "%s: answers without the access token (check: %s) — not using it. %s",
+            label,
+            state,
+            hint,
+        )
+        return False, state
+    logger.warning(
+        "%s: does not check the access token (check: %s), so other programs on this computer, "
+        "and web pages open in a browser, can reach %s while this runs (dev form). %s",
+        label,
+        state,
+        url,
+        hint,
+    )
+    return True, state
+
+
+def store_door_ok(url: str, policy: str, label: str) -> bool:
+    """:func:`child_door_ok` の Oxigraph 版。
+
+    合言葉を確かめるのは、そのように組んだ Oxigraph（束ねた物）だけ。公式の配布物は環境変数を
+    読まないので、合言葉を渡しても口は開いたままになる。
+    """
+    return child_door_ok(url, policy, label, _STORE_DOOR_HINT)
+
+
 def outer_store_args() -> list[str]:
     """外側の Oxigraph へ付ける引数（時間の上限だけ。``--union-default-graph`` は付けない）。"""
     return ["--timeout-s", str(OUTER_QUERY_TIMEOUT_S)]
 
 
 def spawn_outer_store(
-    binary: str, home: Path, *, port: int | None = None
+    binary: str,
+    home: Path,
+    *,
+    port: int | None = None,
+    door_policy: str | None = None,
+    on_open_door: Callable[[], None] | None = None,
 ) -> tuple[str | None, subprocess.Popen[bytes] | None]:
     """外側のストア（2 つ目の Oxigraph）を起こす。起きなければ警告して ``(None, None)``。
 
     置き場は ``<データの家>/oxigraph_outer``・loopback の別の空きポート。内側（今の
     ``oxigraph_store``）には触れない。外側が起きなくても、外側なしで続ける（今の動きを変えない）。
+
+    口には、起こすたびに作る合言葉を掛ける（起こし直しのたびに替わる。つなぐ側は
+    ``loopback_auth`` の表から読むので、替わっても次の要求から付く）。``door_policy``（``require``／
+    ``warn``。無ければ :func:`resolve_door_policy`）が ``require`` で、合言葉なしの要求が断られない
+    ときは、止めて ``(None, None)``。
+
+    ``on_open_door`` は、合言葉なしの要求に**答えた**ために止めたときに呼ぶ（同じ物をもう一度
+    起こしても結果は変わらない。見張りは、これで起こし直しをやめる）。確かめが届かなかっただけ
+    （``unknown``）のときは呼ばない。
     """
     try:
         port = port or _free_port()
         url = f"http://127.0.0.1:{port}"
         log = home / "logs" / "oxigraph_outer.log"
+        token = loopback_auth.new_token()
         child = spawn_oxigraph(
-            binary, home / "oxigraph_outer", log, port, extra_args=outer_store_args()
+            binary,
+            home / "oxigraph_outer",
+            log,
+            port,
+            extra_args=outer_store_args(),
+            access_token=token,
         )
+        loopback_auth.register(url, token)
     except OSError as exc:
         logger.warning("outer store: could not start (%s) — continuing without it", exc)
         return None, None
     if not wait_oxigraph_ready(url, child):
         _terminate(child)
+        loopback_auth.forget(url)
         logger.warning("outer store did not become ready — continuing without it (see %s)", log)
+        return None, None
+    ok, state = _door_verdict(
+        url, door_policy or resolve_door_policy(), "outer-store", _STORE_DOOR_HINT
+    )
+    if not ok:
+        _terminate(child)
+        loopback_auth.forget(url)
+        logger.warning("outer store: stopped — continuing without it")
+        if state == loopback_auth.DOOR_OPEN and on_open_door is not None:
+            on_open_door()
         return None, None
     logger.info(
         "outer store: %s (pid %d, store %s)", url, child.pid, home / "oxigraph_outer"
@@ -623,10 +743,13 @@ class OuterSupervisor:
         child: subprocess.Popen[bytes],
         *,
         interval_s: float = 2.0,
+        door_policy: str | None = None,
     ) -> None:
         self._binary = binary
         self._home = home
         self._url = url
+        #: 起こし直した外側にも、最初と同じ方針で口の確かめを掛ける
+        self._door_policy = door_policy
         self._port = int(url.rsplit(":", 1)[1])
         self.child = child
         self.restarts = 0
@@ -642,23 +765,37 @@ class OuterSupervisor:
             if self.child.poll() is None:
                 continue
             logger.warning("outer store exited (code %s) — restarting", self.child.returncode)
+            # 終わった子の合言葉は、もう使わない（起こし直せなかったときに、表に残さない）
+            loopback_auth.forget(self._url)
             # 終わったと分かった時点で、覚えた「外へつなげない」を無効にする（起こし直すまでの間も、
             # 古い結果を使わない）。起こし直した後にも、もう 1 度進める
             # （別の物に替わったかもしれない）。
             outer_netcheck.note_store_replaced()
-            url, child = spawn_outer_store(self._binary, self._home, port=self._port)
+            url, child = spawn_outer_store(
+                self._binary,
+                self._home,
+                port=self._port,
+                door_policy=self._door_policy,
+                on_open_door=self._give_up,
+            )
             if child is None:
-                continue  # 次の周期でもう一度
+                continue  # 次の周期でもう一度（_give_up が呼ばれていれば、ここで終わる）
             self.child = child
             self.restarts += 1
             # 差し替わった物の「外へつなげない」を、覚えたまま信じない（次の確認で取り直す）
             outer_netcheck.note_store_replaced()
             logger.info("outer store restarted at %s", url)
 
+    def _give_up(self) -> None:
+        """合言葉なしの要求に答える物は、起こし直さない（外側なしで続ける）。"""
+        logger.error("outer store: not restarting it (it answers without the access token)")
+        self._stop.set()
+
     def stop(self) -> None:
         self._stop.set()
         self._thread.join(timeout=self._interval + 1.0)
         _terminate(self.child)
+        loopback_auth.forget(self._url)
 
 
 def _terminate(process: subprocess.Popen[bytes]) -> None:
@@ -747,7 +884,13 @@ def wait_demo_agent_ready(
         if process.poll() is not None:
             return False
         try:
-            if httpx.get(url + "/health", timeout=2.0).status_code == 200:
+            health = httpx.get(
+                url + "/health",
+                timeout=2.0,
+                auth=loopback_auth.BearerAuth(),
+                trust_env=False,  # 起こした子へは直に（合言葉をプロキシへ送らない）
+            )
+            if health.status_code == 200:
                 return True
         except httpx.HTTPError:
             pass
@@ -755,6 +898,35 @@ def wait_demo_agent_ready(
     return False
 
 
+def start_demo_agent(
+    demo_dir: Path, home: Path, store_url: str, door_policy: str
+) -> tuple[str | None, subprocess.Popen[bytes] | None]:
+    """Ask の子（demo-agent）を loopback の空きポートで起こす。使えなければ ``(None, None)``。
+
+    子にアプリの鍵・api の在りかは渡さない（P0 Step 4c。使用量は api の中継が返事から読んで
+    記録する）。口には、起こすたびに作る合言葉を掛ける（届くのは api の中継だけ）。子がつなぐのは
+    内側のストア（``store_url``）だけなので、その合言葉だけを渡す。起動を待ったあと、合言葉なしの
+    要求が断られる事を確かめる（:func:`child_door_ok`）。
+    """
+    port = _free_port()
+    url = f"http://127.0.0.1:{port}"
+    log = home / "logs" / "demo-agent.log"
+    token = loopback_auth.new_token()
+    child_env = demo_agent_env(os.environ, door_token=token, store_urls=[store_url])
+    child = spawn_demo_agent(demo_dir, log, port, child_env)
+    loopback_auth.register(url, token)
+    if not wait_demo_agent_ready(url, child):
+        _terminate(child)
+        loopback_auth.forget(url)
+        logger.warning("demo-agent did not become ready — Ask relay disabled (see %s)", log)
+        return None, None
+    if not child_door_ok(url, door_policy, "demo-agent"):
+        _terminate(child)
+        loopback_auth.forget(url)
+        logger.warning("demo-agent: stopped — Ask relay disabled")
+        return None, None
+    logger.info("demo-agent: %s (pid %d)", url, child.pid)
+    return url, child
 
 
 # ---------------------------------------------------------------------------
@@ -1608,6 +1780,7 @@ def _run_local(args: Any, home: Path) -> int:
         args.outer_store_url or (os.environ.get("ASTERISM_OUTER_STORE_URL") or "").strip() or None
     )
     outer_net_policy = resolve_outer_net_policy()
+    door_policy = resolve_door_policy()
     child: subprocess.Popen[bytes] | None = None
     outer_child: subprocess.Popen[bytes] | None = None
     outer_supervisor: OuterSupervisor | None = None
@@ -1619,10 +1792,23 @@ def _run_local(args: Any, home: Path) -> int:
         oxi_port = _free_port()
         oxigraph_url = f"http://127.0.0.1:{oxi_port}"
         oxi_log = home / "logs" / "oxigraph.log"
-        child = spawn_oxigraph(binary, home / "oxigraph_store", oxi_log, oxi_port)
+        # 内側の口には、この起動だけの合言葉を掛ける（loopback の口には、ほかのプログラムも
+        # ブラウザで開いたよそのページも届く）。つなぐ側は loopback_auth の表から読んで付ける。
+        inner_token = loopback_auth.new_token()
+        child = spawn_oxigraph(
+            binary, home / "oxigraph_store", oxi_log, oxi_port, access_token=inner_token
+        )
+        loopback_auth.register(oxigraph_url, inner_token)
         if not wait_oxigraph_ready(oxigraph_url, child):
             _terminate(child)
+            loopback_auth.forget(oxigraph_url)
             logger.error("oxigraph did not become ready — see %s", oxi_log)
+            return 2
+        # 合言葉なしの要求が本当に断られるかを確かめる。製品の形（require）で断られなければ、
+        # 内側（未公開の物も入る）を開けたまま動かさない＝起動しない。
+        if not store_door_ok(oxigraph_url, door_policy, "inner-store"):
+            _terminate(child)
+            loopback_auth.forget(oxigraph_url)
             return 2
         logger.info(
             "oxigraph: %s (pid %d, store %s)",
@@ -1634,9 +1820,13 @@ def _run_local(args: Any, home: Path) -> int:
         if not outer_url:
             outer_binary = find_outer_oxigraph_binary(binary, outer_net_policy)
             if outer_binary is not None:
-                outer_url, outer_child = spawn_outer_store(outer_binary, home)
+                outer_url, outer_child = spawn_outer_store(
+                    outer_binary, home, door_policy=door_policy
+                )
                 if outer_child is not None and outer_url:
-                    outer_supervisor = OuterSupervisor(outer_binary, home, outer_url, outer_child)
+                    outer_supervisor = OuterSupervisor(
+                        outer_binary, home, outer_url, outer_child, door_policy=door_policy
+                    )
                     outer_supervisor.start()
 
     mcp_url = None if args.no_mcp else f"http://127.0.0.1:{args.port}{MCP_PATH}"
@@ -1671,24 +1861,7 @@ def _run_local(args: Any, home: Path) -> int:
                 "uv pip install -e '.[local]' — Ask relay disabled"
             )
         else:
-            demo_port = _free_port()
-            # 子（demo-agent）にアプリの鍵・api の在りかを渡さない（P0 Step 4c）。使用量は api の
-            # 中継が返事から読んで記録する。
-            child_env = demo_agent_env(os.environ)
-            demo_child = spawn_demo_agent(
-                demo_dir, home / "logs" / "demo-agent.log", demo_port, child_env
-            )
-            demo_url = f"http://127.0.0.1:{demo_port}"
-            if not wait_demo_agent_ready(demo_url, demo_child):
-                _terminate(demo_child)
-                demo_child = None
-                demo_url = None
-                logger.warning(
-                    "demo-agent did not become ready — Ask relay disabled (see %s)",
-                    home / "logs" / "demo-agent.log",
-                )
-            else:
-                logger.info("demo-agent: %s (pid %d)", demo_url, demo_child.pid)
+            demo_url, demo_child = start_demo_agent(demo_dir, home, oxigraph_url, door_policy)
 
     pdf_runtime: PdfRuntime | None = None
     try:
@@ -1774,14 +1947,20 @@ def _run_local(args: Any, home: Path) -> int:
             open_url=None if args.no_browser else url,
         )
     finally:
+        # 止めた子の合言葉は、表にも残さない
         if demo_child is not None:
             _terminate(demo_child)
+            if demo_url:
+                loopback_auth.forget(demo_url)
         if outer_supervisor is not None:
             outer_supervisor.stop()
         elif outer_child is not None:
             _terminate(outer_child)
+            if outer_url:
+                loopback_auth.forget(outer_url)
         if child is not None:
             _terminate(child)
+            loopback_auth.forget(oxigraph_url)
         # Oxigraph の穏やかな停止を待たせないよう、部品の停止は最後(shutdown は 2 秒ほどで返る)。
         if pdf_runtime is not None:
             try:

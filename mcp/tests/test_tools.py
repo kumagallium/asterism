@@ -8,6 +8,7 @@ wiring into FastMCP separately.
 from __future__ import annotations
 
 import json
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -337,10 +338,11 @@ async def test_sparql_query_escape_injects_from_and_from_named() -> None:
     from asterism.substrate import canonical_graph_iri
 
     g_a = canonical_graph_iri("a")
-    captured: dict[str, str] = {}
+    captured: dict[str, list[str]] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
-        captured["q"] = request.content.decode()
+        # 読むだけの口は、範囲を引数でも渡す（form の本文: query + 範囲の引数）
+        captured.update(parse_qs(request.content.decode()))
         return httpx.Response(
             200,
             text=json.dumps({"head": {"vars": ["s"]}, "results": {"bindings": []}}),
@@ -350,9 +352,12 @@ async def test_sparql_query_escape_injects_from_and_from_named() -> None:
     async with _make_client(handler, canonical_graphs=[g_a]) as client:
         out = await sparql_query("SELECT ?s WHERE { ?s ?p ?o }", client)
 
-    assert f"FROM <{g_a}>" in captured["q"]
-    assert f"FROM NAMED <{g_a}>" in captured["q"]  # escape supports GRAPH ?g
-    assert out["effective_query"] == captured["q"]
+    (sent,) = captured["query"]
+    assert f"FROM <{g_a}>" in sent
+    assert f"FROM NAMED <{g_a}>" in sent  # escape supports GRAPH ?g
+    assert out["effective_query"] == sent
+    assert captured["default-graph-uri"] == [g_a]
+    assert captured["named-graph-uri"] == [g_a]
 
 
 async def test_sample_search_with_property_filter_joins_curve() -> None:

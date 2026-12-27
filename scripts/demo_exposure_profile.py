@@ -22,6 +22,9 @@ Run against a REAL Oxigraph (the genuine end-to-end)::
     CSV2RDF_OXIGRAPH_URL=http://localhost:7878 mcp/.venv/bin/python \
         scripts/demo_exposure_profile.py
 
+(the dev compose publishes the inner store on 7878 only when started with
+``-f compose.yaml -f compose.inner-port.yaml``)
+
 The compose counterpart is ``compose.mcp-front.yaml`` (no oxigraph, no togomcp).
 """
 from __future__ import annotations
