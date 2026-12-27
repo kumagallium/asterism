@@ -23,6 +23,8 @@ Contract (also in ../handoff_to_claude_code_arise_demo.md §3):
 
 Run (mock):  uvicorn app:app --port 8090 --reload
 Run (real):  CSV2RDF_OXIGRAPH_URL=http://localhost:7878 uvicorn app:app --port 8090
+             (the dev compose publishes the inner store on 7878 only when started with
+             ``-f compose.yaml -f compose.inner-port.yaml``)
 """
 
 from __future__ import annotations
@@ -34,10 +36,19 @@ import os
 import re
 
 import httpx
+from asterism import loopback_auth
 from asterism.exposure import raw_sparql_enabled
 from fastapi import FastAPI, Header, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+
+# デスクトップの子として起こされたとき（asterism-local）だけ、親が 2 つの合言葉を環境で渡す。
+# どちらも、ほかの物が読む前・孫のプロセスを起こす前に取り出して、環境から消す。
+#   - つなぐ先（内側のストア）の合言葉 → loopback_auth の表へ（OxigraphClient が付ける）
+#   - この口に掛ける合言葉 → 下で RequireBearer に渡す
+# サーバの形（compose）・単体で起こす形では、どちらも無い＝今までどおり。
+loopback_auth.adopt_env()
+_DOOR_TOKEN = loopback_auth.take_door_token()
 
 _OXIGRAPH_URL = os.environ.get("CSV2RDF_OXIGRAPH_URL")
 _REAL = bool(_OXIGRAPH_URL)
@@ -136,6 +147,11 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
+# いちばん外側（最後に足した物が最初に要求を受ける）。デスクトップでは、この口は loopback の
+# 空きポートで、届いてよいのは api の中継だけ。合言葉の無い要求は、CORS の下調べも /health も
+# 含めて、アプリへ渡さずに断る（合言葉を知っているのは、この子を起こした api だけ）。
+if _DOOR_TOKEN is not None:
+    app.add_middleware(loopback_auth.RequireBearer, token=_DOOR_TOKEN)
 
 
 class HistoryTurn(BaseModel):

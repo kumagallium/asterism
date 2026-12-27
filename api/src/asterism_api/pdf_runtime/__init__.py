@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from asterism import loopback_auth
 
 logger = logging.getLogger(__name__)
 
@@ -164,8 +165,25 @@ def _wait_health(
         if process.poll() is not None:
             return False
         try:
-            if httpx.get(url + "/health", timeout=2.0).status_code == 200:
-                return True
+            health = httpx.get(
+                url + "/health",
+                timeout=2.0,
+                auth=loopback_auth.BearerAuth(),
+                trust_env=False,  # 起こした子へは直に(合言葉をプロキシへ送らない)
+            )
+            if health.status_code == 200:
+                # 口に合言葉を掛けた子は、合言葉なしの要求を本当に断るかも確かめる（名前や版では
+                # 信じない）。断らない子は「起きなかった」として使わない。
+                if loopback_auth.token_for(url) is None:
+                    return True
+                state = loopback_auth.door_state(url)
+                if state != loopback_auth.DOOR_CLOSED:
+                    logger.error(
+                        "pdf-runtime: the docling sidecar answers without the access token "
+                        "(check: %s) — not using it",
+                        state,
+                    )
+                return state == loopback_auth.DOOR_CLOSED
         except httpx.HTTPError:
             pass
         time.sleep(0.2)
@@ -365,7 +383,9 @@ class PdfRuntime:
                     setattr(self, "_" + key, value)
 
     def _set_url(self, url: str | None) -> None:
-        self._url = url
+        old, self._url = self._url, url
+        if old is not None and old != url:
+            loopback_auth.forget(old)  # 外した子（止めた・落ちた）の合言葉は、もう使わない
         if self._on_url is not None:
             try:
                 self._on_url(url)
@@ -832,18 +852,31 @@ class PdfRuntime:
             "warning",
         ]
         env = self._child_env(self.root / "models", offline=True)
+        # この子の口（loopback の空きポート）に、起こすたびの合言葉を掛ける。届いてよいのは api
+        # だけ（ほかのプログラム・ブラウザで開いたよそのページからの要求を、子が断る）。
+        # 合言葉は許可リストの外から、この 1 つだけを足す。api の側は loopback_auth の表から付ける。
+        token = loopback_auth.new_token()
+        env[loopback_auth.DOOR_TOKEN_ENV] = token
         self._rotate_sidecar_log()
         process = self._spawn(argv, env, self.sidecar_log)
+        # 表に入れるのは、子が起きてから（起こせなかったときに、合言葉だけが残らないように）
+        loopback_auth.register(url, token)
         job.child = process
         try:
             ok = self._wait_health(url, process, self._ready_timeout_s, job.cancel.is_set)
+        except BaseException:
+            _terminate(process)
+            loopback_auth.forget(url)
+            raise
         finally:
             job.child = None
         if job.cancel.is_set():
             _terminate(process)
+            loopback_auth.forget(url)
             raise _Cancelled
         if not ok:
             _terminate(process)
+            loopback_auth.forget(url)
             raise _Failed("読み取りの部品を起動できませんでした。", self.sidecar_log)
         with self._lock:
             if self._job is not job:  # 追い越された
@@ -855,6 +888,7 @@ class PdfRuntime:
                 self._set_url(url)
         if superseded:
             _terminate(process)
+            loopback_auth.forget(url)
             raise _Cancelled
         threading.Thread(
             target=self._watch_sidecar, args=(process,), name="pdf-runtime-watch", daemon=True

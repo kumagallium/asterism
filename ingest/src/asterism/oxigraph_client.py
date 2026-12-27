@@ -27,6 +27,8 @@ from typing import Final
 
 import httpx
 
+from asterism import loopback_auth
+
 DEFAULT_TIMEOUT_S: Final[float] = 30.0
 # A Graph Store ``POST /store`` for an ingest can carry a large Turtle payload
 # (a sizable subset materializes to many MB). The default 30s write/read timeout
@@ -56,9 +58,14 @@ class OxigraphClient:
     ) -> None:
         self.config = config or OxigraphConfig()
         # Injectable client lets tests pass an httpx.MockTransport.
+        # ``auth``: このプロセスが起こしたストア（loopback の子）へは、起動ごとの合言葉を付ける。
+        # 宛先の出どころが登録と同じときだけ付く（asterism.loopback_auth）。差し込まれた
+        # クライアントには付けない。
         self._client = client or httpx.AsyncClient(
             base_url=self.config.base_url,
             timeout=self.config.timeout_s,
+            auth=loopback_auth.BearerAuth(),
+            mounts=loopback_auth.DIRECT_MOUNTS,
         )
         self._owns_client = client is None
         #: 外側へ書くクライアント（外側へ書く型が立てる）。実行時の見張りの対象外
