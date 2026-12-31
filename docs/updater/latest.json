@@ -1,11 +1,11 @@
 {
-  "version": "0.79.6",
-  "notes": "<!-- Release notes generated using configuration in .github/release.yml at 460a8d9af0b76f9942bb63da20143ab7909d9872 -->\n\n## What's Changed\n* fix: scope the directly-asked outer store and answer 400 when a match query is refused by @kumagallium in https://github.com/kumagallium/asterism/pull/933\n* chore(deps): bump the actions group across 1 directory with 4 updates by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/922\n* chore(deps): bump transformers from 5.23.0 to 5.25.0 in /api/src/asterism_api/pdf_runtime in the python-security group across 1 directory by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/923\n* fix(deps): bump es-toolkit to 1.54.0 in ui (GHSA-mc5p-3gj7-h877) by @kumagallium in https://github.com/kumagallium/asterism/pull/925\n* chore(deps-dev): bump semver from 6.3.1 to 6.3.2 in /ui in the ui-security group across 1 directory by @dependabot[bot] in https://github.com/kumagallium/asterism/pull/924\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.79.5...v0.79.6",
-  "pub_date": "2026-12-27T22:47:42Z",
+  "version": "0.79.7",
+  "notes": "<!-- Release notes generated using configuration in .github/release.yml at 1df543ee70cafc354c1e492b3f358474517e6019 -->\n\n## What's Changed\n* fix(deps): bump minimatch to 11.0.31 in ui (GHSA-p9q2-3w37-w9wr) by @kumagallium in https://github.com/kumagallium/asterism/pull/935\n* fix(deps): make the PDF runtime lock installable again by @kumagallium in https://github.com/kumagallium/asterism/pull/936\n\n\n**Full Changelog**: https://github.com/kumagallium/asterism/compare/v0.79.6...v0.79.7",
+  "pub_date": "2026-12-31T06:47:50Z",
   "platforms": {
     "darwin-aarch64": {
-      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcWIwYkhlbWdKSW1hWS9VdUk3QW9MQXIzd3VuTGZzUzkvcWNoZGZJUzJoWlVqUTJuOVNURWdpS1FnNWJONVU0S1FDMUZueXNwVThlWk56Q1l6MXlKclFFPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NDExNjYyCWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6ClNUMjI3RnlEbzF3c1hzVXVLTFU4N3VNdzNrOFpXbHpVS2NvSGtveC9XblEzYnJxNHA0OUs2M0JHWllOaFllWW5tajZUNlBEbkFqQ0ZXOUVBdWx5ZkR3PT0K",
-      "url": "https://github.com/kumagallium/asterism/releases/download/v0.79.6/Asterism_aarch64.app.tar.gz"
+      "signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRYjh5VFNRQk5vcVlLRm1wUTQxdlV5eTdiN2lxQXNUT2xFZFBSVFZjbkZuWVQwa3NMUEZsUG44dlhSZGlxeVV2aTdwbDN1QVIzdTdhK0RwSGhjUW9oREVzcGFEZC85WEFRPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4Njk5NjcwCWZpbGU6QXN0ZXJpc21fYWFyY2g2NC5hcHAudGFyLmd6CnM4WURNUEZYeUIwMmFHQzFKNlJnWk12bVY4bXhBRUR5WEdLNDhHUzdrdm5FeFlNOENkOHluZTBjbUF1TXZCOEhKb2ZjOStuZ0RaYXlHLzhaWmxNWENBPT0K",
+      "url": "https://github.com/kumagallium/asterism/releases/download/v0.79.7/Asterism_aarch64.app.tar.gz"
     }
   }
 }
