@@ -1,5 +1,10 @@
 # Changelog
 
+## [v0.79.7](https://github.com/kumagallium/asterism/compare/v0.79.6...v0.79.7) - 2026-12-31
+
+- fix(deps): bump minimatch to 11.0.31 in ui (GHSA-p9q2-3w37-w9wr) by @kumagallium in https://github.com/kumagallium/asterism/pull/935
+- fix(deps): make the PDF runtime lock installable again by @kumagallium in https://github.com/kumagallium/asterism/pull/936
+
 ## [v0.79.6](https://github.com/kumagallium/asterism/compare/v0.79.5...v0.79.6) - 2026-12-27
 
 - fix: scope the directly-asked outer store and answer 400 when a match query is refused by @kumagallium in https://github.com/kumagallium/asterism/pull/933
